@@ -2047,6 +2047,16 @@ pub(crate) struct Ready {
     /// That mark's path even when it is there (`None` with the warm-up restart):
     /// a cache without made pipelines is preloaded too ([`preload_needed`]).
     pub(crate) preload_mark: Option<PathBuf>,
+    log: PathBuf,
+}
+
+impl Ready {
+    pub(crate) fn log_run_error(&self, error: &anyhow::Error) -> Result<()> {
+        let mut log = std::fs::OpenOptions::new().append(true).open(&self.log)
+            .with_context(|| format!("opening the play log {}", self.log.display()))?;
+        writeln!(log, "Error: {error:#}")
+            .with_context(|| format!("writing to the play log {}", self.log.display()))
+    }
 }
 
 /// The mark to preload with: this exe's first start, or a shader cache whose
@@ -2215,7 +2225,8 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
     // Where the menu saves, and how it starts the title again: with this start's options.
     s.insert("DARNER_MENU_FILE".to_owned(), menu_file.to_string_lossy().into_owned());
     set_restart(&mut s, &program, &exe, o);
-    let log = log_file(&home.join("logs"))?;
+    let logs = std::path::absolute(home.join("logs")).context("resolving the play log directory")?;
+    let log = log_file(&logs)?;
     let console = if series_s { "series-s" } else { "series-x" };
     let line: Vec<String> = s.iter().map(|(k, v)| format!("{k}={v}")).collect();
     let mods_line = if mods.is_empty() {
@@ -2244,7 +2255,7 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
         }
     }
     keep_ram();
-    Ok(Ready { exe, series_s, warmup_mark, preload_mark })
+    Ok(Ready { exe, series_s, warmup_mark, preload_mark, log })
 }
 
 /// `DARNER_KEEP_RAM_GB=<n>` (unset: nothing): a hard minimum of `n` GB for
