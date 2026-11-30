@@ -2996,7 +2996,9 @@ impl State {
                 unsafe { l.SetDescriptorHeaps(&heaps[..n_heaps]) };
             }
             self.host_heaps = self.heaps;
-            self.host_heaps_set = true;
+            // A fallback heap that could not be made is tried again at the
+            // next draw or dispatch, not only when the title's heaps change.
+            self.host_heaps_set = n_heaps == 2;
             self.host_roots = [0; 2];
         }
         // A mesh pipeline is not left bound under a pipeline of another

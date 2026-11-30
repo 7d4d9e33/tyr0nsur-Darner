@@ -66,8 +66,9 @@ pub(crate) struct Host {
     adapter: Option<IDXGIAdapter3>,
     /// 1-descriptor shader-visible fallback heaps bound when a command list
     /// omits a view or sampler heap while using directly-indexed root signatures.
-    fallback_view: OnceLock<Option<ID3D12DescriptorHeap>>,
-    fallback_sampler: OnceLock<Option<ID3D12DescriptorHeap>>,
+    /// Only a heap made is kept ([`made_once`]): an allocation failure can be retried.
+    fallback_view: OnceLock<ID3D12DescriptorHeap>,
+    fallback_sampler: OnceLock<ID3D12DescriptorHeap>,
     /// With [`relay_copy`]: the card's copy queue and the list for it, made
     /// once ([`Host::relay_copying`]); `None` inside if they could not be.
     relay_copying: OnceLock<Option<(Prelude, ID3D12CommandQueue)>>,
@@ -12174,69 +12175,132 @@ impl Host {
 
     /// 1-descriptor shader-visible CBV/SRV/UAV fallback heap for directly-indexed root signatures.
     pub(crate) fn fallback_view_heap(&self) -> Option<&ID3D12DescriptorHeap> {
-        self.fallback_view
-            .get_or_init(|| {
-                // SAFETY: plain 1-descriptor shader-visible heap + null SRV initialization.
-                unsafe {
-                    let heap: ID3D12DescriptorHeap = self
-                        .device
-                        .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
-                            Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-                            NumDescriptors: 1,
-                            Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
-                            NodeMask: 0,
-                        })
-                        .ok()?;
-                    crate::cardledger::descriptors(&heap);
-                    let desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
-                        Format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R32_UINT,
-                        ViewDimension: D3D12_SRV_DIMENSION_BUFFER,
-                        Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-                        Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
-                            Buffer: D3D12_BUFFER_SRV::default(),
-                        },
-                    };
-                    self.device.CreateShaderResourceView(
-                        None,
-                        Some(&desc),
-                        heap.GetCPUDescriptorHandleForHeapStart(),
-                    );
-                    Some(heap)
-                }
-            })
-            .as_ref()
+        made_once(&self.fallback_view, || {
+            // SAFETY: plain 1-descriptor shader-visible heap + null SRV initialization.
+            unsafe {
+                let heap: ID3D12DescriptorHeap = self
+                    .device
+                    .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                        Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                        NumDescriptors: 1,
+                        Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+                        NodeMask: 0,
+                    })
+                    .ok()?;
+                crate::cardledger::descriptors(&heap);
+                let desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
+                    Format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R32_UINT,
+                    ViewDimension: D3D12_SRV_DIMENSION_BUFFER,
+                    Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                    Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                        Buffer: D3D12_BUFFER_SRV::default(),
+                    },
+                };
+                self.device.CreateShaderResourceView(
+                    None,
+                    Some(&desc),
+                    heap.GetCPUDescriptorHandleForHeapStart(),
+                );
+                Some(heap)
+            }
+        })
     }
 
     /// 1-descriptor shader-visible Sampler fallback heap for directly-indexed root signatures.
     pub(crate) fn fallback_sampler_heap(&self) -> Option<&ID3D12DescriptorHeap> {
-        self.fallback_sampler
-            .get_or_init(|| {
-                // SAFETY: plain 1-descriptor shader-visible sampler heap initialization.
-                unsafe {
-                    let heap: ID3D12DescriptorHeap = self
-                        .device
-                        .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
-                            Type: D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER,
-                            NumDescriptors: 1,
-                            Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
-                            NodeMask: 0,
-                        })
-                        .ok()?;
-                    crate::cardledger::descriptors(&heap);
-                    let desc = D3D12_SAMPLER_DESC {
-                        Filter: D3D12_FILTER_MIN_MAG_MIP_POINT,
-                        AddressU: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
-                        AddressV: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
-                        AddressW: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
-                        MaxLOD: f32::MAX,
-                        ..Default::default()
-                    };
-                    self.device
-                        .CreateSampler(&desc, heap.GetCPUDescriptorHandleForHeapStart());
-                    Some(heap)
-                }
-            })
-            .as_ref()
+        made_once(&self.fallback_sampler, || {
+            // SAFETY: plain 1-descriptor shader-visible sampler heap initialization.
+            unsafe {
+                let heap: ID3D12DescriptorHeap = self
+                    .device
+                    .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                        Type: D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER,
+                        NumDescriptors: 1,
+                        Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+                        NodeMask: 0,
+                    })
+                    .ok()?;
+                crate::cardledger::descriptors(&heap);
+                let desc = D3D12_SAMPLER_DESC {
+                    Filter: D3D12_FILTER_MIN_MAG_MIP_POINT,
+                    AddressU: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+                    AddressV: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+                    AddressW: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+                    MaxLOD: f32::MAX,
+                    ..Default::default()
+                };
+                self.device
+                    .CreateSampler(&desc, heap.GetCPUDescriptorHandleForHeapStart());
+                Some(heap)
+            }
+        })
+    }
+}
+
+/// What `cell` holds, or what `make` makes, kept only if made: unlike
+/// `OnceLock<Option<T>>`, which keeps the first failure for the rest of the
+/// run, a failed attempt (a heap allocation refused under memory pressure)
+/// leaves `cell` empty and the next caller tries again. Callers racing to
+/// make it all get the value published first; the others' are dropped.
+fn made_once<T>(cell: &OnceLock<T>, make: impl FnOnce() -> Option<T>) -> Option<&T> {
+    if let Some(value) = cell.get() {
+        return Some(value);
+    }
+    match make() {
+        Some(value) => Some(cell.get_or_init(|| value)),
+        // Another caller may have published one while this one failed.
+        None => cell.get(),
+    }
+}
+
+#[cfg(test)]
+mod made_once_tests {
+    use super::made_once;
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A failed attempt is not kept: the next call tries again, and once
+    /// one succeeds its value is kept and nothing is made again.
+    #[test]
+    fn a_failure_is_tried_again_and_a_success_is_kept() {
+        let cell = OnceLock::new();
+        let tries = AtomicUsize::new(0);
+        let make = |ok: bool| {
+            tries.fetch_add(1, Ordering::Relaxed);
+            ok.then_some(7)
+        };
+        assert_eq!(made_once(&cell, || make(false)), None);
+        assert_eq!(made_once(&cell, || make(false)), None);
+        assert_eq!(made_once(&cell, || make(true)), Some(&7));
+        assert_eq!(made_once(&cell, || make(true)), Some(&7));
+        assert_eq!(made_once(&cell, || make(false)), Some(&7));
+        assert_eq!(tries.load(Ordering::Relaxed), 3, "made until it was made, then kept");
+    }
+
+    /// A caller whose attempt fails while another's succeeds gets the one
+    /// published, and racing successes all get the same one.
+    #[test]
+    fn racing_callers_all_get_the_value_published_first() {
+        let cell = OnceLock::new();
+        // Published during this caller's failed attempt.
+        assert_eq!(
+            made_once(&cell, || {
+                cell.set(1).unwrap();
+                None
+            }),
+            Some(&1)
+        );
+        let cell = OnceLock::new();
+        let got: Vec<usize> = std::thread::scope(|s| {
+            let cell = &cell;
+            let threads: Vec<_> = (1..=8)
+                .map(|n| s.spawn(move || *made_once(cell, || (n % 2 == 0).then_some(n)).unwrap_or(&0)))
+                .collect();
+            threads.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        let kept = *cell.get().expect("an even thread made one");
+        assert!(got.iter().all(|&g| g == kept || g == 0), "{got:?} kept {kept}");
+        assert!(got.iter().enumerate().all(|(i, &g)| (i + 1) % 2 == 1 || g == kept), "every success sees the kept value: {got:?}");
     }
 }
 
