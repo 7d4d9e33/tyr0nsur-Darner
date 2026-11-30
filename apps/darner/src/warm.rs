@@ -26,6 +26,10 @@ fn folder() -> Result<PathBuf> {
     Ok(cfg.cache_subdir("shaders")?.with_file_name("pipelines"))
 }
 
+fn pipeline_keys(dir: &Path) -> Result<Vec<String>> {
+    known::try_keys(dir).with_context(|| format!("reading {}", dir.join("known-pipelines.bin").display()))
+}
+
 /// What the pipelines made here are made for (`known::fingerprint`'s translator
 /// and driver, this program's path and the card), as 16 hex digits, and the
 /// card's name. The driver keeps what is made here by program path and card:
@@ -136,6 +140,7 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
     let began = Instant::now();
     // (A first preload on a PC no run has written pipelines down on yet: none known.)
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    let keys = pipeline_keys(&dir)?;
     darner_hle::known_pipelines::use_translations(dir.with_file_name("shaders"));
     // The driver keeps what is made here by program path and card: made by
     // another copy of this program, or on the other card of a PC with two, a
@@ -160,7 +165,6 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
     }
     let done_file = dir.join("warm-done.txt");
     let bad_file = dir.join("warm-bad.txt");
-    let keys = known::keys(&dir);
     let listed = std::fs::read_to_string(&done_file).unwrap_or_default();
     // A shared mark means "stored in the library": without the library's file it is not trusted.
     let library_dir = library_folder(&dir, std::env::var_os("DARNER_LIBRARY_DIR"));
@@ -449,9 +453,9 @@ fn spawn_library_worker<'scope, 'env>(
 /// pipelines is what `AT_ONCE` keeps `run` from.
 pub fn into_library(jobs: Option<usize>) -> Result<()> {
     let dir = folder()?;
+    let keys = pipeline_keys(&dir)?;
     let cfg = darner_core::Config::load()?;
     known::use_library(cfg.cache_subdir("shaders")?);
-    let keys = known::keys(&dir);
     let read = |file: &str| std::fs::read_to_string(dir.join(file)).unwrap_or_default();
     let (bad, early, slow) = (read("warm-bad.txt"), read("early-pipelines.txt"), read("slow-pipelines.txt"));
     // As `run` took them: one that ended a process for another translator,
