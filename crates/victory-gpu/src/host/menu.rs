@@ -167,7 +167,7 @@ const PAGE: &str = "VICTORY_MENU_PAGE";
 /// The page a row is on (PRESETS and PAGE are on every page).
 fn page_of(var: &str) -> &'static str {
     match var {
-        X_RES | S_RES | CONSOLE | DLSS | RT | ADAPTER | "VICTORY_DLSS_PRESET" | "VICTORY_MENU_FPS" => "picture",
+        X_RES | S_RES | CONSOLE | DLSS | RT | ADAPTER | "VICTORY_DLSS_PRESET" | SHARPEN | "VICTORY_MENU_FPS" => "picture",
         "VICTORY_AMBIENT" | "VICTORY_SHADOW_LIFT" | "VICTORY_PROBE_NEUTRAL" | "VICTORY_AMBIENT_SPECULAR"
         | "VICTORY_AMBIENT_AIR" | "VICTORY_WATER_LIGHT" | "VICTORY_LEAVE_OUT" | "VICTORY_PAINTED_EVERY" => "lighting",
         "VICTORY_INPLACE_VIEW" | "VICTORY_VRAM_BUDGET_MB" | "VICTORY_SOFT_VIEWS" | "VICTORY_TEXTURE_NO_WAIT"
@@ -249,6 +249,8 @@ fn adapters() -> &'static [(&'static str, &'static str)] {
     })
 }
 
+/// NIS sharpening after DLSS (`crate::sharpen`), live.
+const SHARPEN: &str = crate::sharpen::SWITCH;
 const ON_UNSET: &[(&str, &str)] = &[("1", "ON"), ("", "OFF")];
 const UNSET_ON: &[(&str, &str)] = &[("", "OFF"), ("1", "ON")];
 /// A part of the stats panel: shown unless turned off.
@@ -348,6 +350,8 @@ const ITEMS: &[Item] = &[
     // is actually upscaled at (M for performance, L for ultra performance,
     // K for the rest); DEFAULT is the model the game ships with.
     Item { var: "VICTORY_DLSS_PRESET", label: "DLSS MODEL", values: &[("", "DEFAULT"), ("auto", "AUTO (BY MODE)"), ("k", "K"), ("j", "J"), ("m", "M"), ("l", "L")], live: false },
+    // NIS sharpening of the DLSS output (crate::sharpen); nothing without DLSS.
+    Item { var: SHARPEN, label: "SHARPEN (NIS)", values: &[("0", "OFF"), ("0.2", "0.2"), ("0.35", "0.35"), ("0.5", "0.5"), ("0.7", "0.7"), ("1", "1.0 (MAX)")], live: true },
     Item { var: "VICTORY_AMBIENT", label: "LIGHT ESTIMATE", values: &[("0.8", "0.8"), ("1", "1"), ("0.5", "0.5"), ("", "OFF")], live: false },
     Item { var: "VICTORY_SHADOW_LIFT", label: "GRAY SHADOW LIFT", values: &[("0", "0% (OFF)"), ("0.03", "10%"), ("0.06", "20%"), ("0.09", "30%"), ("0.12", "40%"), ("0.15", "50%"), ("0.18", "60%"), ("0.21", "70%"), ("0.24", "80%"), ("0.27", "90%"), ("0.3", "100% (MAX)")], live: true },
     Item { var: "VICTORY_PROBE_NEUTRAL", label: "NEUTRAL PROBE LIGHT", values: &[("0.3", "ON"), ("0", "OFF")], live: false },
@@ -679,6 +683,11 @@ fn about_item(var: &str) -> [&'static str; 3] {
         MFG => ABOUT_MFG,
         FORCE_MFG => ABOUT_FORCE_MFG,
         "VICTORY_SHADOW_LIFT" => ABOUT_SHADOW_LIFT,
+        SHARPEN => [
+            "SHARPENS THE PICTURE DLSS MAKES (NVIDIA IMAGE SCALING),",
+            "BEFORE THE INTERFACE IS DRAWN. HIGHER IS SHARPER. ONLY",
+            "WITH DLSS ON. APPLIES LIVE AND SAVES WITHOUT RESTARTING.",
+        ],
         _ => [""; 3],
     }
 }
@@ -895,7 +904,7 @@ fn fps_line() -> Option<String> {
 /// The index of `value` among the item's values (an unknown value: shown as
 /// itself, at the end).
 fn index_of(item: &Item, value: &str) -> Option<usize> {
-    if item.var == "VICTORY_SHADOW_LIFT" && value.is_empty() {
+    if matches!(item.var, "VICTORY_SHADOW_LIFT" | SHARPEN) && value.is_empty() {
         return Some(0);
     }
     item.values().iter().position(|(v, _)| *v == value)
@@ -1879,6 +1888,7 @@ impl Menu {
             "VICTORY_PANEL" => super::panel::shown().store(value == "1", Ordering::Relaxed),
             "VICTORY_ADVISOR" => super::panel::advisor_shown().store(value == "1", Ordering::Relaxed),
             "VICTORY_KEY_STICK_MENU" => crate::set_key_stick_menu(value),
+            SHARPEN => crate::sharpen::set(value),
             _ => {}
         }
     }
@@ -2971,6 +2981,56 @@ mod tests {
         assert!(std::fs::read_to_string(&file).unwrap().contains("VICTORY_SHADOW_LIFT=0\r\n"));
         menu.change_and_save(row, -1);
         assert_eq!(crate::compose::shadow_lift(), 0.3);
+    }
+
+    /// SHARPEN (NIS) is on the PICTURE page and live: each value sets what the next DLSS
+    /// upscaling reads (`crate::sharpen::strength`) and is saved at once; OFF is 0, and an
+    /// unset value shows as OFF.
+    #[test]
+    fn sharpen_is_live_saved_and_off_by_default() {
+        struct Restore(Vec<(&'static str, Option<std::ffi::OsString>)>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                for (key, value) in &self.0 {
+                    // SAFETY: restore the two variables changed by this Windows-only test.
+                    unsafe {
+                        match value {
+                            Some(value) => std::env::set_var(key, value),
+                            None => std::env::remove_var(key),
+                        }
+                    }
+                }
+                crate::sharpen::set("0");
+            }
+        }
+        // Declared before `_restore`: the variables are put back while it is still held.
+        let _env = test_env_lock();
+        let _restore = Restore(["VICTORY_MENU_FILE", SHARPEN].map(|key| (key, std::env::var_os(key))).into());
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("victory-settings.txt");
+        // SAFETY: the variables are changed under the settings-file lock; Windows serializes environment access.
+        unsafe {
+            std::env::set_var("VICTORY_MENU_FILE", &file);
+            std::env::remove_var(SHARPEN);
+        }
+        let row = ITEMS.iter().position(|i| i.var == SHARPEN).unwrap();
+        assert_eq!(page_of(SHARPEN), "picture");
+        assert_eq!(ITEMS[row].values()[0].0, "0", "the launcher starts with it off");
+        assert_eq!(shown_value(&ITEMS[row], ""), "OFF");
+        assert!(live(&ITEMS[row]));
+        let values: Vec<String> = ITEMS.iter().map(|i| get(i.var)).collect();
+        let mut menu = Menu { started: values.clone(), launched: values.clone(), values, at: row, note: String::new(), changed: true, painted: None, buffers: None, failed: false, failed_at: None, imports: Vec::new(), import_at: 0, picking: false, binds: None, backbuffer: (0, 0), last_cursor: None };
+        turn_to(&mut menu, "picture");
+        assert!(menu.rows().contains(&row));
+        for (value, expected) in [("0.2", 0.2), ("0.35", 0.35), ("0.5", 0.5), ("0.7", 0.7), ("1", 1.0), ("0", 0.0)] {
+            menu.change_and_save(row, 1);
+            assert_eq!(menu.values[row], value);
+            assert_eq!(crate::sharpen::strength(), expected);
+            assert_eq!(std::env::var(SHARPEN).as_deref(), Ok(value));
+            assert_eq!(menu.note, "SAVED. ON NOW");
+            let saved = std::fs::read_to_string(&file).unwrap();
+            assert!(saved.lines().any(|line| line == format!("{SHARPEN}={value}")), "{saved}");
+        }
     }
 
     /// A mark that lands ends the warm-up; one that cannot (here, beside a

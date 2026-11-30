@@ -267,6 +267,8 @@ pub mod start_notice;
 pub mod streamline;
 #[cfg(windows)]
 pub mod upscale_fallback;
+#[cfg(windows)]
+mod sharpen;
 mod switch;
 mod hot;
 // Also in builds with the `ab` feature alone (A/B in a release build).

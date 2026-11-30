@@ -84,6 +84,7 @@ the logs and what to include.
 | `VICTORY_DLSS_REACTIVE` | `0` | on | `0`: the title's reactive mask is not given to DLSS |
 | `VICTORY_FSR_PATH` | `1` | off | the title's FidelityFX path at `VICTORY_DLSS_MODE`'s scale with its own FidelityFX (no Streamline): the comparison for DLSS; Series S only, at `quality` or `dlaa` (see Frame generation alone) |
 | `VICTORY_FRAMEGEN_HUDLESS` | `0` | on (with `VICTORY_FRAMEGEN=1`) | `0`: no colour without the interface is copied or tagged on Series X (generated frames then warp the interface) |
+| `VICTORY_SHARPEN` | `0`..`1` | `0` (off) | NIS NVSharpen on the DLSS output, before the title's tone mapping and interface (`sharpen.rs`); live (F1 PICTURE page, SHARPEN (NIS); saved at once); nothing without DLSS. The output is linear HDR here, so NIS's HDR linear mode is used (`VICTORY_SHARPEN_HDR=0`: the SDR mode) |
 | `VICTORY_STREAMLINE_PRESENT` | `1` | off | DLSS without frame generation: our swap chain is Streamline's proxy of it, so Streamline sees the presents (no "presentCommon() was not observed") |
 
 ## How it works
