@@ -598,7 +598,9 @@ fn windows() -> bool {
 /// dispatch writes is not there for a later command without a wait, and
 /// dispatches the title runs side by side (its tile classes, up to 92 at a
 /// time) are not held up by waits of ours. Off: whether the title has ways
-/// to wait that do not pass through its lists' methods is not known.
+/// to wait that do not pass through its lists' methods is not known. An
+/// execution whose record lies in a range shaders were declared to write
+/// since the pass ([`HostList::batch_written`]) opens a new batch here too.
 ///
 /// `DARNER_INDIRECT_BATCH=3`: as 2, but neither the title's waits nor its
 /// draws end the batch: an execution whose record lies in a range shaders
@@ -7386,7 +7388,12 @@ impl State {
         if kind != DISPATCH {
             self.synced();
         }
-        if batches() == 3 && self.batch.is_some() && list.batch_written(arguments, len) {
+        // (Also with 2: a record a shader since the pass is declared to write is clamped after
+        // that shader. The title's meshlet culling runs three indirect dispatches with no wait
+        // between them, the last reading arguments the first two write; clamped in their batch,
+        // it read stale ones, and an Arc A770 lost its device there, about 110 s in, in both
+        // fast runs, but not with each dispatch clamped on its own (docs/arc-a770.md).)
+        if batches() >= 2 && self.batch.is_some() && list.batch_written(arguments, len) {
             self.batch = None;
             #[cfg(feature = "diagnostics")]
             crate::copystat::add(crate::copystat::C::BatchArgsWritten, 1);
@@ -7406,7 +7413,7 @@ impl State {
         self.host_roots[1] = 0;
         let at = table.place(id, offset, kind)?;
         self.batch = Some(Batch { table, scratch: scratch.clone(), wrote: false, anywhere: false });
-        if batches() == 3 {
+        if batches() >= 2 {
             list.batch_opened();
         }
         Some((scratch, at, SLOT, true))
