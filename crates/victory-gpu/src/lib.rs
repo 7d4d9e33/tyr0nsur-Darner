@@ -108,6 +108,38 @@ pub fn settings_pad_mode() -> SettingsPadMode {
 /// The F1 settings menu is shown (`host/menu.rs`): the title gets no keyboard meanwhile
 /// (read by the input module).
 pub static SETTINGS_MENU_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `VICTORY_KEY_STICK_MENU` (0.1..1.0, default 0.5; 1 = the full push, as before): the factor for the stick values
+/// that keys produce while a menu, the map or the pause screen is up (read by the input
+/// module through [`key_stick_menu`]; F1's MAP KEY SPEED changes it live through
+/// [`set_key_stick_menu`]). Holds f32 bits; 0 = not read from the environment yet.
+static KEY_STICK_MENU_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The factor when the switch is unset or invalid: half a push, which one player found right
+/// for the map and menus with keys (1.0 moved the selection too fast to stop on a point).
+const KEY_STICK_MENU_DEFAULT: f32 = 0.5;
+
+fn parse_key_stick_menu(v: Option<&str>) -> f32 {
+    v.and_then(|s| s.trim().parse::<f32>().ok()).filter(|f| f.is_finite()).map_or(KEY_STICK_MENU_DEFAULT, |f| f.clamp(0.1, 1.0))
+}
+
+/// The live factor for key-driven sticks in menus (0.5 when unset or invalid).
+pub fn key_stick_menu() -> f32 {
+    use std::sync::atomic::Ordering::Relaxed;
+    let bits = KEY_STICK_MENU_BITS.load(Relaxed);
+    if bits != 0 {
+        return f32::from_bits(bits);
+    }
+    let f = parse_key_stick_menu(std::env::var("VICTORY_KEY_STICK_MENU").ok().as_deref());
+    KEY_STICK_MENU_BITS.store(f.to_bits(), Relaxed);
+    f
+}
+
+/// Sets the factor from a settings value (empty or invalid = 0.5).
+pub fn set_key_stick_menu(value: &str) {
+    let f = parse_key_stick_menu(Some(value));
+    KEY_STICK_MENU_BITS.store(f.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
 /// Counts the times F1's KEY BINDINGS wrote the mouse and keyboard bindings file: the input
 /// module reads the file again when it changes.
 pub static MNK_BINDINGS_CHANGED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -387,5 +419,26 @@ mod world_tests {
         assert!(super::world_reached(10_000, 10_600));
         // A counter that went back (never expected) is not a world frame.
         assert!(!super::world_reached(10_000, 20));
+    }
+}
+
+#[cfg(test)]
+mod key_stick_menu_tests {
+    use super::parse_key_stick_menu;
+
+    #[test]
+    fn unset_or_invalid_is_half_a_push() {
+        assert_eq!(parse_key_stick_menu(None), 0.5);
+        assert_eq!(parse_key_stick_menu(Some("")), 0.5);
+        assert_eq!(parse_key_stick_menu(Some("fast")), 0.5);
+        assert_eq!(parse_key_stick_menu(Some("NaN")), 0.5);
+    }
+
+    #[test]
+    fn set_values_are_kept_within_bounds() {
+        assert_eq!(parse_key_stick_menu(Some("1")), 1.0);
+        assert_eq!(parse_key_stick_menu(Some(" 0.25 ")), 0.25);
+        assert_eq!(parse_key_stick_menu(Some("0")), 0.1);
+        assert_eq!(parse_key_stick_menu(Some("7")), 1.0);
     }
 }

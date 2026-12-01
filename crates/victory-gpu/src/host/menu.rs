@@ -176,7 +176,7 @@ fn page_of(var: &str) -> &'static str {
         "VICTORY_ADVISOR" | "VICTORY_FPS_LINE" | "VICTORY_FULLSCREEN" => "display",
         v if v == "VICTORY_PANEL" || v.starts_with("VICTORY_PANEL_") => "stats",
         "VICTORY_CONTROLS" | "VICTORY_MOUSE_CAPTURE" | "VICTORY_MNK" | BINDS | "VICTORY_VEHICLE_AUTO_CENTER"
-        | "VICTORY_IME_ENGLISH" => "controls",
+        | "VICTORY_IME_ENGLISH" | "VICTORY_KEY_STICK_MENU" => "controls",
         _ => "advanced",
     }
 }
@@ -339,6 +339,7 @@ const ITEMS: &[Item] = &[
     Item { var: "VICTORY_MNK", label: "MOUSE AND KEYBOARD", values: UNSET_ON, live: false },
     Item { var: BINDS, label: "KEY BINDINGS", values: &[("", "ENTER OPENS")], live: false },
     Item { var: "VICTORY_VEHICLE_AUTO_CENTER", label: "VEHICLE AUTO-CENTER", values: UNSET_ON, live: true },
+    Item { var: "VICTORY_KEY_STICK_MENU", label: "MAP KEY SPEED", values: &[("0.25", "0.25"), ("0.4", "0.4"), ("", "0.5 (DEFAULT)"), ("0.75", "0.75"), ("1", "1 (FULL)")], live: true },
     Item { var: "VICTORY_IME_ENGLISH", label: "ENGLISH KEYBOARD", values: UNSET_ON, live: false },
     // The PC's cards (`adapters`): the list here is only a stand-in.
     Item { var: ADAPTER, label: "GPU", values: &[("", "AUTO")], live: false },
@@ -528,6 +529,11 @@ fn about_item(var: &str) -> [&'static str; 3] {
             "ON: THE GAME SWINGS THE CAMERA BACK BEHIND A VEHICLE",
             "YOU DRIVE. OFF: THE CAMERA STAYS WHERE YOU TURNED IT.",
             "",
+        ],
+        "VICTORY_KEY_STICK_MENU" => [
+            "HOW FAR THE KEYS PUSH THE STICK IN THE MAP AND MENUS, SO",
+            "WASD MOVES THE SELECTION SLOWER. 1 IS FULL SPEED, AS THE",
+            "GAME HAS IT. DEFAULT 0.5. ON FOOT KEYS ARE NOT CHANGED.",
         ],
         "VICTORY_IME_ENGLISH" => [
             "ON: AN ENGLISH KEYBOARD LAYOUT IS USED IN THE GAME",
@@ -1872,6 +1878,7 @@ impl Menu {
             "VICTORY_FPS_LINE" => fps_line_on().store(value != "0", Ordering::Relaxed),
             "VICTORY_PANEL" => super::panel::shown().store(value == "1", Ordering::Relaxed),
             "VICTORY_ADVISOR" => super::panel::advisor_shown().store(value == "1", Ordering::Relaxed),
+            "VICTORY_KEY_STICK_MENU" => crate::set_key_stick_menu(value),
             _ => {}
         }
     }
