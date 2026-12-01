@@ -738,6 +738,9 @@ pub(crate) struct State {
     recording: u64,
     /// See [`State::rebinds`].
     rebinds: [u64; 2],
+    /// `DARNER_ROOT_ARG_SKIP`: the graphics root arguments the host list
+    /// holds since its root signature was last set ([`crate::root_args`]).
+    root_args: crate::root_args::RootArgs,
     /// Calls to `SetGraphicsRootSignature` / `SetComputeRootSignature` on the host list (tests).
     #[cfg(test)]
     pub(crate) root_binds: [u64; 2],
@@ -2499,6 +2502,7 @@ impl State {
         self.last_depth_state = 0;
         self.host_pipeline = 0;
         self.host_roots = [0; 2];
+        self.root_args.clear();
         self.host_heaps = [0; 2];
         self.host_heaps_set = false;
         if self.topology_set {
@@ -2932,6 +2936,9 @@ impl State {
             0
         };
         TESTED_DEPTH.set((tested, false));
+        if !compute && crate::root_args::on() {
+            crate::root_args::report();
+        }
         // Textures picked by index, before anything asks for them.
         self.early_textures(list, p, compute);
         if crate::host::walls_trace() {
@@ -3012,6 +3019,8 @@ impl State {
                     l.SetComputeRootSignature(&p.root);
                 } else {
                     l.SetGraphicsRootSignature(&p.root);
+                    // Every root argument is undefined now.
+                    self.root_args.clear();
                 }
             }
             self.host_roots[usize::from(compute)] = root;
@@ -3125,11 +3134,14 @@ impl State {
                     self.user.clear();
                     self.user.extend_from_slice(values);
                 }
+                // (`DARNER_ROOT_ARG_SKIP=1`: not when the list holds these
+                // very dwords there already.)
+                let skip = !compute && crate::root_args::on() && !self.root_args.constants(param, values);
                 // SAFETY: an open list; `values` covers the parameter.
                 unsafe {
                     if compute {
                         l.SetComputeRoot32BitConstants(param, dwords, values.as_ptr().cast(), 0);
-                    } else {
+                    } else if !skip {
                         l.SetGraphicsRoot32BitConstants(param, dwords, values.as_ptr().cast(), 0);
                     }
                 }
@@ -3138,16 +3150,10 @@ impl State {
                 for &RootViewBinding { slot, param, biased } in views {
                     if srv && slot == darner_shader::emit::SLOT_MEMORY {
                         // Ours: the directory of title memory by address.
+                        // (The directory lives as long as the process and
+                        // the list holds it.)
                         if let Some(m) = &memory {
-                            // SAFETY: an open list; the directory lives as
-                            // long as the process and the list holds it.
-                            unsafe {
-                                if compute {
-                                    l.SetComputeRootShaderResourceView(param, m.directory);
-                                } else {
-                                    l.SetGraphicsRootShaderResourceView(param, m.directory);
-                                }
-                            }
+                            self.root_arg(l, compute, param, crate::root_args::Kind::Srv, m.directory);
                         }
                         continue;
                     }
@@ -3155,15 +3161,9 @@ impl State {
                         // Ours, not the title's: the shader picks buffers
                         // from the view heap by an index it computes.
                         match self.heap_buffers(list) {
-                            // SAFETY: an open list; the table lives as long
-                            // as the heap the list holds.
-                            Some(gpu) => unsafe {
-                                if compute {
-                                    l.SetComputeRootShaderResourceView(param, gpu);
-                                } else {
-                                    l.SetGraphicsRootShaderResourceView(param, gpu);
-                                }
-                            },
+                            // (The table lives as long as the heap the list
+                            // holds.)
+                            Some(gpu) => self.root_arg(l, compute, param, crate::root_args::Kind::Srv, gpu),
                             None => once!("a shader picks buffers from a view heap that is not set"),
                         }
                         continue;
@@ -3176,15 +3176,9 @@ impl State {
                             0
                         };
                         match self.heap_strides(list).map(|gpu| gpu + offset) {
-                            // SAFETY: an open list; the table lives as long
-                            // as the heap the list holds.
-                            Some(gpu) => unsafe {
-                                if compute {
-                                    l.SetComputeRootShaderResourceView(param, gpu);
-                                } else {
-                                    l.SetGraphicsRootShaderResourceView(param, gpu);
-                                }
-                            },
+                            // (The table lives as long as the heap the list
+                            // holds.)
+                            Some(gpu) => self.root_arg(l, compute, param, crate::root_args::Kind::Srv, gpu),
                             None => {
                                 once!("a shader reads descriptor metadata without a view heap set");
                                 if slot == darner_shader::emit::SLOT_VIEW_ADDRESSES {
@@ -3216,15 +3210,8 @@ impl State {
                             once!(slot, "a ray query without hardware ray tracing on: the dispatch is dropped");
                             return false;
                         }
-                        // SAFETY: an open list; `tlas_gpu_va` keeps the host
-                        // structure on it.
-                        unsafe {
-                            if compute {
-                                l.SetComputeRootShaderResourceView(param, gpu);
-                            } else {
-                                l.SetGraphicsRootShaderResourceView(param, gpu);
-                            }
-                        }
+                        // (`tlas_gpu_va` keeps the host structure on the list.)
+                        self.root_arg(l, compute, param, crate::root_args::Kind::Srv, gpu);
                         continue;
                     }
                     let tabled = srv && crate::pipeline::host::bounded_root_srvs();
@@ -3255,29 +3242,17 @@ impl State {
                             None,
                         ));
                     }
-                    // SAFETY: an open list; the address is in live memory.
-                    unsafe {
-                        match (compute, srv) {
-                            (false, false) => l.SetGraphicsRootConstantBufferView(param, gpu),
-                            (false, true) => l.SetGraphicsRootShaderResourceView(param, gpu),
-                            (true, false) => l.SetComputeRootConstantBufferView(param, gpu),
-                            (true, true) => l.SetComputeRootShaderResourceView(param, gpu),
-                        }
-                    }
+                    // (The address is in live memory.)
+                    let kind = if srv { crate::root_args::Kind::Srv } else { crate::root_args::Kind::Cbv };
+                    self.root_arg(l, compute, param, kind, gpu);
                 }
             }
             for &RootViewBinding { slot, param, .. } in &stage.root_uavs {
                 if slot == darner_shader::emit::SLOT_PAIR_MISSES {
                     // Ours: where a console wave's halves note a meeting that ran out.
+                    // (The buffer lives as long as the process.)
                     if let Some(gpu) = crate::pairmiss::address() {
-                        // SAFETY: an open list; the buffer lives as long as the process.
-                        unsafe {
-                            if compute {
-                                l.SetComputeRootUnorderedAccessView(param, gpu);
-                            } else {
-                                l.SetGraphicsRootUnorderedAccessView(param, gpu);
-                            }
-                        }
+                        self.root_arg(l, compute, param, crate::root_args::Kind::Uav, gpu);
                     }
                     continue;
                 }
@@ -3294,31 +3269,18 @@ impl State {
                 }
                 if slot == darner_shader::emit::SLOT_FAULTS {
                     // Ours: where shaders note the pages they found empty.
+                    // (The buffer lives as long as the process and the list
+                    // holds it.)
                     if let Some(m) = &memory {
-                        // SAFETY: an open list; the buffer lives as long as
-                        // the process and the list holds it.
-                        unsafe {
-                            if compute {
-                                l.SetComputeRootUnorderedAccessView(param, m.faults);
-                            } else {
-                                l.SetGraphicsRootUnorderedAccessView(param, m.faults);
-                            }
-                        }
+                        self.root_arg(l, compute, param, crate::root_args::Kind::Uav, m.faults);
                     }
                     continue;
                 }
                 if slot == darner_shader::emit::SLOT_SAMPLED {
                     // Ours: where shaders mark the texture slots they read.
+                    // (The buffer lives as long as the process.)
                     if let Some(gpu) = crate::sampled::gpu() {
-                        // SAFETY: an open list; the buffer lives as long as
-                        // the process.
-                        unsafe {
-                            if compute {
-                                l.SetComputeRootUnorderedAccessView(param, gpu);
-                            } else {
-                                l.SetGraphicsRootUnorderedAccessView(param, gpu);
-                            }
-                        }
+                        self.root_arg(l, compute, param, crate::root_args::Kind::Uav, gpu);
                     }
                     continue;
                 }
@@ -3337,6 +3299,32 @@ impl State {
             crate::copystat::stage("bind.roots", &mut mark);
         }
         true
+    }
+
+    /// Sets a root view (or one-view table, `value` its descriptor handle)
+    /// at `param`: compute's always, graphics' unless the host list holds
+    /// that very one there already (`DARNER_ROOT_ARG_SKIP=1`,
+    /// [`crate::root_args`]).
+    fn root_arg(&mut self, l: &ID3D12GraphicsCommandList, compute: bool, param: u32, kind: crate::root_args::Kind, value: u64) {
+        use crate::root_args::Kind;
+        if !compute && crate::root_args::on() && !self.root_args.view(param, kind, value) {
+            return;
+        }
+        let table = D3D12_GPU_DESCRIPTOR_HANDLE { ptr: value };
+        // SAFETY: an open list; the callers pass live views and handles in
+        // the bound heap, as they did to the calls themselves.
+        unsafe {
+            match (compute, kind) {
+                (false, Kind::Cbv) => l.SetGraphicsRootConstantBufferView(param, value),
+                (false, Kind::Srv) => l.SetGraphicsRootShaderResourceView(param, value),
+                (false, Kind::Uav) => l.SetGraphicsRootUnorderedAccessView(param, value),
+                (false, Kind::Table) => l.SetGraphicsRootDescriptorTable(param, table),
+                (true, Kind::Cbv) => l.SetComputeRootConstantBufferView(param, value),
+                (true, Kind::Srv) => l.SetComputeRootShaderResourceView(param, value),
+                (true, Kind::Uav) => l.SetComputeRootUnorderedAccessView(param, value),
+                (true, Kind::Table) => l.SetComputeRootDescriptorTable(param, table),
+            }
+        }
     }
 
     /// Binds a root UAV: a raw unordered access view of the title buffer's
@@ -3394,14 +3382,8 @@ impl State {
             // SAFETY: a live buffer.
             let base = unsafe { s.buffer.GetGPUVirtualAddress() };
             let gpu = base + ((s.gpu(a) - base) & !15);
-            // SAFETY: an open list; the address is in a live buffer.
-            unsafe {
-                if compute {
-                    list.list.SetComputeRootUnorderedAccessView(param, gpu);
-                } else {
-                    list.list.SetGraphicsRootUnorderedAccessView(param, gpu);
-                }
-            }
+            // (The address is in a live buffer.)
+            self.root_arg(&list.list, compute, param, crate::root_args::Kind::Uav, gpu);
             return true;
         }
         let heap = match self.heaps[0] {
@@ -3447,14 +3429,8 @@ impl State {
             index
         };
         let handle = host.gpu_handle(index);
-        // SAFETY: an open list; the slot is in the bound view heap.
-        unsafe {
-            if compute {
-                list.list.SetComputeRootDescriptorTable(param, handle);
-            } else {
-                list.list.SetGraphicsRootDescriptorTable(param, handle);
-            }
-        }
+        // (The slot is in the bound view heap.)
+        self.root_arg(&list.list, compute, param, crate::root_args::Kind::Table, handle.ptr);
         true
     }
 
@@ -3533,14 +3509,8 @@ impl State {
             index
         };
         let handle = host.gpu_handle(index);
-        // SAFETY: an open list; the slot is in the bound view heap.
-        unsafe {
-            if compute {
-                list.list.SetComputeRootDescriptorTable(param, handle);
-            } else {
-                list.list.SetGraphicsRootDescriptorTable(param, handle);
-            }
-        }
+        // (The slot is in the bound view heap.)
+        self.root_arg(&list.list, compute, param, crate::root_args::Kind::Table, handle.ptr);
         true
     }
 
@@ -7273,6 +7243,22 @@ impl State {
     /// from the buffer's host copy, where earlier dispatches may have
     /// written them. False if it cannot run on the host.
     pub(crate) fn execute_indirect(
+        &mut self,
+        list: &HostList,
+        signature: (u32, u32, u32),
+        arguments: u64,
+        count: Option<u64>,
+    ) -> bool {
+        // (`DARNER_ROOT_ARG_SKIP`: the passes of ours an indirect execution
+        // records around it are not followed argument by argument, so what
+        // the host list held before it and after it is not known.)
+        self.root_args.clear();
+        let ran = self.execute_indirect_inner(list, signature, arguments, count);
+        self.root_args.clear();
+        ran
+    }
+
+    fn execute_indirect_inner(
         &mut self,
         list: &HostList,
         (kind, stride, max): (u32, u32, u32),

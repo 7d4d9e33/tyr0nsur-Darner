@@ -309,6 +309,8 @@ mod askline;
 mod texback;
 #[cfg(windows)]
 mod readwatch;
+#[cfg(windows)]
+mod root_args;
 
 #[cfg(windows)]
 pub use host::on_failure;

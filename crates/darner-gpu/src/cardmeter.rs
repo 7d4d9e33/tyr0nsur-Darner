@@ -231,6 +231,16 @@ struct Meter {
     /// not written since (its list never ran) still holds that, and is
     /// not counted again.
     seen: Vec<(u64, u64)>,
+    /// With [`pixels`]: the pipeline-statistics heap and its read-back
+    /// buffer (mapped for good, at the address kept), a query by place.
+    stats: Option<(ID3D12QueryHeap, ID3D12Resource, usize)>,
+    /// Places whose statistics query was begun and not ended yet, and
+    /// places whose statistics are resolved and not read yet.
+    stats_open: std::collections::HashSet<u32>,
+    stats_wanted: std::collections::HashSet<u32>,
+    /// By pipeline since the last table: pixel shader invocations and
+    /// primitives rasterized ([`pixels`]).
+    pixels_by_pipeline: std::collections::HashMap<String, (u64, u64)>,
 }
 
 // SAFETY: host objects (free-threaded) and a mapping only read, behind a lock.
@@ -285,7 +295,18 @@ fn make() -> Option<Meter> {
         tracing::info!(
             "the card's time is measured by kind of list, a timestamp where each list begins and ends (DARNER_CARD_METER=0: not)"
         );
+        let stats = if pixels() { make_stats(device) } else { None };
+        if pixels() {
+            tracing::info!(
+                made = stats.is_some(),
+                "DARNER_CARD_METER_PIXELS=1: pixel shader invocations and rasterized primitives by pipeline"
+            );
+        }
         Some(Meter {
+            stats,
+            stats_open: Default::default(),
+            stats_wanted: Default::default(),
+            pixels_by_pipeline: Default::default(),
             heap,
             back,
             mapped: mapped as usize,
@@ -302,6 +323,40 @@ fn make() -> Option<Meter> {
             cmds: Default::default(),
             pipe_frames: 0,
         })
+    }
+}
+
+/// [`pixels`]' query heap (a query by place of the ring) and its read-back
+/// buffer, mapped.
+fn make_stats(device: &ID3D12Device) -> Option<(ID3D12QueryHeap, ID3D12Resource, usize)> {
+    let mut heap: Option<ID3D12QueryHeap> = None;
+    let mut back: Option<ID3D12Resource> = None;
+    let readback = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_READBACK, ..Default::default() };
+    let desc = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+        Width: u64::from(pairs()) * STATS_BYTES,
+        Height: 1,
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+        ..Default::default()
+    };
+    // SAFETY: plain object creation; the buffer is mapped once and stays so.
+    unsafe {
+        device
+            .CreateQueryHeap(
+                &D3D12_QUERY_HEAP_DESC { Type: D3D12_QUERY_HEAP_TYPE_PIPELINE_STATISTICS, Count: pairs(), NodeMask: 0 },
+                &mut heap,
+            )
+            .ok()?;
+        device
+            .CreateCommittedResource(&readback, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, None, &mut back)
+            .ok()?;
+        let (heap, back) = (heap?, back?);
+        let mut mapped = std::ptr::null_mut();
+        back.Map(0, None, Some(&mut mapped)).ok()?;
+        (!mapped.is_null()).then_some((heap, back, mapped as usize))
     }
 }
 
@@ -390,6 +445,18 @@ pub(crate) fn begin_named(list: &ID3D12GraphicsCommandList, name: &str) -> Span 
         let mut meter = METER.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(Some(m)) = meter.as_mut() {
             m.names.insert(span.0, name.to_owned());
+            // A draw pipeline on a drawing list: its pixel shader invocations
+            // and rasterized primitives too (`DARNER_CARD_METER_PIXELS=1`).
+            // SAFETY: an open list; the type is a property of the list.
+            if name.contains("pixel")
+                && let Some(stats) = m.stats.as_ref()
+                && unsafe { list.GetType() } == D3D12_COMMAND_LIST_TYPE_DIRECT
+            {
+                // SAFETY: an open list and our heap; spans of a list do not
+                // overlap (the one before ended where this one begins).
+                unsafe { list.BeginQuery(&stats.0, D3D12_QUERY_TYPE_PIPELINE_STATISTICS, span.0) };
+                m.stats_open.insert(span.0);
+            }
         }
     }
     span
@@ -405,7 +472,46 @@ pub(crate) fn end_pipeline(list: &ID3D12GraphicsCommandList, span: Span, cmds: u
     let mut meter = METER.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(Some(m)) = meter.as_mut() {
         m.cmds.insert(span.0, cmds);
+        if m.stats_open.remove(&span.0)
+            && let Some(stats) = m.stats.as_ref()
+        {
+            // SAFETY: the query this list began ([`begin_named`]); the
+            // span's own 88 bytes of our read-back buffer.
+            unsafe {
+                list.EndQuery(&stats.0, D3D12_QUERY_TYPE_PIPELINE_STATISTICS, span.0);
+                list.ResolveQueryData(
+                    &stats.0,
+                    D3D12_QUERY_TYPE_PIPELINE_STATISTICS,
+                    span.0,
+                    1,
+                    &stats.1,
+                    u64::from(span.0) * STATS_BYTES,
+                );
+            }
+            m.stats_wanted.insert(span.0);
+        }
     }
+}
+
+/// Bytes of one `D3D12_QUERY_DATA_PIPELINE_STATISTICS`.
+const STATS_BYTES: u64 = std::mem::size_of::<D3D12_QUERY_DATA_PIPELINE_STATISTICS>() as u64;
+
+/// `DARNER_CARD_METER_PIXELS=1` (with [`pipelines`]; off by default): each
+/// draw pipeline's span on a drawing list also counts the pixel shader
+/// invocations and the primitives rasterized (a pipeline-statistics query
+/// a binding), summed by the lead program in the 600-frame table. A pass
+/// whose pixel shader runs many times the screen's pixels shades hidden
+/// pixels (overdraw, early depth test lost); one with few invocations for
+/// its time is held by its geometry or by what it waits for.
+pub(crate) fn pixels() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| pipelines() && crate::switch::on("DARNER_CARD_METER_PIXELS"))
+}
+
+/// The pixel shader invocations and rasterized primitives of a span, from
+/// its statistics (`IAVertices` first, as D3D12 lays them out).
+fn pixel_counts(s: &D3D12_QUERY_DATA_PIPELINE_STATISTICS) -> (u64, u64) {
+    (s.PSInvocations, s.CPrimitives)
 }
 
 /// Pipeline pairs not recorded because the ring was full, since the start.
@@ -519,6 +625,46 @@ fn pipeline_report(table: std::collections::HashMap<String, (u64, u64, u64)>, fr
             us as f64 / 1e3 / frames,
             n as f64 / frames,
             c as f64 / frames
+        );
+    }
+}
+
+/// [`pixels`]' sums by pipeline, summed by the lead program's name: pixel
+/// shader invocations and primitives, largest invocations first.
+fn pixels_by_program(
+    table: std::collections::HashMap<String, (u64, u64)>,
+    programs: &std::collections::HashMap<String, String>,
+) -> Vec<(String, (u64, u64))> {
+    let mut by: std::collections::HashMap<String, (u64, u64)> = Default::default();
+    for (pipeline, (ps, prims)) in table {
+        let e = by.entry(named_pipeline(&pipeline, programs).0).or_default();
+        e.0 += ps;
+        e.1 += prims;
+    }
+    let mut rows: Vec<_> = by.into_iter().collect();
+    rows.sort_by(|a, b| b.1.0.cmp(&a.1.0).then_with(|| a.0.cmp(&b.0)));
+    rows
+}
+
+/// The `DARNER_CARD_METER_PIXELS=1` table beside [`pipeline_report`]'s, the
+/// 40 programs with the most pixel shader invocations.
+fn pixel_report(table: std::collections::HashMap<String, (u64, u64)>, frames: f64) {
+    const SCREEN: f64 = 2560.0 * 1440.0;
+    let programs = PROGRAMS.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default();
+    let rows = pixels_by_program(table, &programs);
+    let all: u64 = rows.iter().map(|(_, (ps, _))| ps).sum();
+    tracing::info!(
+        "card pixels over {frames:.0} frames (DARNER_CARD_METER_PIXELS): {:.2} M pixel shader invocations a frame in draw \
+         pipelines ({:.2} times a 2560x1440 screen); by program, the most first",
+        all as f64 / 1e6 / frames,
+        all as f64 / SCREEN / frames
+    );
+    for (name, (ps, prims)) in rows.into_iter().take(40) {
+        tracing::info!(
+            "  card pixels {:7.3} M a frame ({:5.2} screens), {:8.1} k primitives rasterized a frame: {name}",
+            ps as f64 / 1e6 / frames,
+            ps as f64 / SCREEN / frames,
+            prims as f64 / 1e3 / frames
         );
     }
 }
@@ -639,6 +785,7 @@ pub(crate) fn collect() {
             if matches!(kind, Kind::Pipeline) {
                 m.cmds.remove(&pair);
                 m.names.remove(&pair);
+                m.stats_wanted.remove(&pair);
             }
             continue;
         }
@@ -676,7 +823,25 @@ pub(crate) fn collect() {
             }
             Kind::Pipeline => {
                 let cmds = m.cmds.remove(&pair).unwrap_or(0);
+                let counts = match (m.stats_wanted.remove(&pair), m.stats.as_ref()) {
+                    // SAFETY: the place's own bytes of the mapped read-back
+                    // buffer, resolved with its timestamps long ago.
+                    (true, Some(stats)) => {
+                        let read = unsafe {
+                            ((stats.2 as *const u8).add(pair as usize * STATS_BYTES as usize)
+                                as *const D3D12_QUERY_DATA_PIPELINE_STATISTICS)
+                                .read_volatile()
+                        };
+                        Some(pixel_counts(&read))
+                    }
+                    _ => None,
+                };
                 if let Some(name) = m.names.remove(&pair) {
+                    if let Some((ps, prims)) = counts {
+                        let e = m.pixels_by_pipeline.entry(name.clone()).or_insert((0, 0));
+                        e.0 += ps;
+                        e.1 += prims;
+                    }
                     let e = m.by_pipeline.entry(name).or_insert((0, 0, 0));
                     e.0 += 1;
                     e.1 += us;
@@ -721,6 +886,9 @@ pub(crate) fn collect() {
         if m.pipe_frames >= 600 {
             let frames = m.pipe_frames as f64;
             pipeline_report(std::mem::take(&mut m.by_pipeline), frames);
+            if pixels() {
+                pixel_report(std::mem::take(&mut m.pixels_by_pipeline), frames);
+            }
             m.pipe_frames = 0;
         }
     }
@@ -753,6 +921,29 @@ mod tests {
         );
         assert_eq!(named_pipeline("[compute cc]", &programs), ("CS_SkyView".to_string(), "CS_SkyView".to_string()));
         assert_eq!(named_pipeline("[vertex dd]", &programs).0, "?");
+    }
+
+    #[test]
+    fn pixels_are_summed_by_the_lead_program() {
+        let programs: std::collections::HashMap<String, String> = [
+            ("aa".to_string(), "MS_VS_TransformD".to_string()),
+            ("bb".to_string(), "PS_DeferredTextured".to_string()),
+            ("cc".to_string(), "PS_AlphaPrepass".to_string()),
+        ]
+        .into();
+        let table: std::collections::HashMap<String, (u64, u64)> = [
+            ("[mesh aa, pixel bb]".to_string(), (100, 10)),
+            ("[mesh aa, pixel bb-mask]".to_string(), (50, 5)),
+            ("[mesh aa, pixel cc]".to_string(), (120, 7)),
+        ]
+        .into();
+        assert_eq!(
+            pixels_by_program(table, &programs),
+            vec![("PS_DeferredTextured".to_string(), (150, 15)), ("PS_AlphaPrepass".to_string(), (120, 7))]
+        );
+        let s = D3D12_QUERY_DATA_PIPELINE_STATISTICS { PSInvocations: 9, CPrimitives: 4, CInvocations: 6, ..Default::default() };
+        assert_eq!(pixel_counts(&s), (9, 4));
+        assert_eq!(STATS_BYTES, 88);
     }
 
     #[test]
