@@ -52,12 +52,27 @@ impl Placement {
     }
 }
 
+/// How bright the SDR interface is shown over an HDR scene, in nits
+/// (`DARNER_HDR_PAPER_WHITE`, 80 to 500, default 150).
+fn paper_white() -> f32 {
+    static NITS: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *NITS.get_or_init(|| {
+        std::env::var("DARNER_HDR_PAPER_WHITE")
+            .ok()
+            .and_then(|s| s.trim().parse::<f32>().ok())
+            .filter(|v| v.is_finite())
+            .unwrap_or(150.0)
+            .clamp(80.0, 500.0)
+    })
+}
+
 /// Root constants: each plane's source and place (8 each), whether there
-/// is a second plane, then the shadow lift.
-const CONSTANTS: u32 = 18;
+/// is a second plane, the shadow lift, whether the output is HDR10 (PQ),
+/// then the interface's paper white.
+const CONSTANTS: u32 = 20;
 
 const SOURCE: &str = r#"
-#define RS "RootConstants(num32BitConstants=18, b0, visibility=SHADER_VISIBILITY_PIXEL), DescriptorTable(SRV(t0, numDescriptors=2), visibility=SHADER_VISIBILITY_PIXEL), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_LINEAR, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP)"
+#define RS "RootConstants(num32BitConstants=20, b0, visibility=SHADER_VISIBILITY_PIXEL), DescriptorTable(SRV(t0, numDescriptors=2), visibility=SHADER_VISIBILITY_PIXEL), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_LINEAR, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP)"
 Texture2D<float4> scene : register(t0);
 Texture2D<float4> over : register(t1);
 SamplerState smooth_ : register(s0);
@@ -65,6 +80,7 @@ cbuffer Planes : register(b0) {
     float4 scene_source; float4 scene_place;
     float4 over_source; float4 over_place;
     uint has_over; float shadow_lift;
+    uint pq; float paper_white;
 };
 struct V { float4 at : SV_Position; float2 uv : TEXCOORD0; };
 [RootSignature(RS)]
@@ -103,8 +119,36 @@ float clean1(float x) {
 float3 clean(float3 x) {
     return float3(clean1(x.r), clean1(x.g), clean1(x.b));
 }
+// SMPTE ST 2084 (PQ): a signal and linear light as a fraction of 10000 nits.
+static const float PQ_M1 = 0.1593017578125, PQ_M2 = 78.84375;
+static const float PQ_C1 = 0.8359375, PQ_C2 = 18.8515625, PQ_C3 = 18.6875;
+float3 pq_to_linear(float3 n) {
+    float3 p = pow(saturate(n), 1.0 / PQ_M2);
+    return pow(max(p - PQ_C1, 0) / (PQ_C2 - PQ_C3 * p), 1.0 / PQ_M1);
+}
+float3 linear_to_pq(float3 l) {
+    float3 p = pow(saturate(l), PQ_M1);
+    return pow((PQ_C1 + PQ_C2 * p) / (1 + PQ_C3 * p), PQ_M2);
+}
+static const float3x3 BT709_TO_BT2020 = {
+    0.6274040, 0.3292820, 0.0433136,
+    0.0690970, 0.9195400, 0.0113612,
+    0.0163916, 0.0880132, 0.8955950,
+};
+// An HDR10 scene with the SDR interface (gamma 2.2, BT.709, premultiplied)
+// over it at paper white, blended in linear light.
+float4 ps_pq(float4 s, float4 o) {
+    float a = clean1(o.a);
+    float3 colour = a > 0 ? saturate(o.rgb / a) : 0;
+    float3 ui = mul(BT709_TO_BT2020, pow(colour, 2.2)) * (paper_white / 10000.0);
+    float3 l = ui * a + pq_to_linear(clean(s.rgb)) * (1 - a);
+    return float4(clean(linear_to_pq(l)), 1);
+}
 float4 ps(V v) : SV_Target {
     float4 s = plane(scene, scene_source, scene_place, v.uv);
+    if (pq != 0) {
+        return ps_pq(s, has_over != 0 ? plane(over, over_source, over_place, v.uv) : 0);
+    }
     // Preserve bright and saturated highlights. The overlay is blended only
     // afterwards, so opaque phone/interface pixels retain their own colour.
     float dark = saturate(1.0 - 2.0 * max(s.r, max(s.g, s.b)));
@@ -250,6 +294,8 @@ impl Composer {
         }
         constants[16] = u32::from(overlay.is_some());
         constants[17] = shadow_lift().to_bits();
+        constants[18] = u32::from(self.format == DXGI_FORMAT_R10G10B10A2_UNORM && crate::host::hdr_active());
+        constants[19] = paper_white().to_bits();
         while self.views.len() <= slot {
             let heap = unsafe {
                 host.device
