@@ -2913,8 +2913,7 @@ impl State {
     /// What draws and dispatches share: heaps, our root signature, the
     /// pipeline, and per stage the user data, root views and the
     /// descriptors its tables hold.
-    /// False if the draw or dispatch must not run: a root SRV it reads
-    /// could not be given a view.
+    /// False if a required heap or root SRV is unavailable.
     pub(crate) fn bind(&mut self, list: &HostList, p: &HostPipeline, compute: bool) -> bool {
         #[cfg(feature = "diagnostics")]
         let _face = crate::facewatch::binding(p);
@@ -2979,26 +2978,17 @@ impl State {
             if sampler_heap.is_none() {
                 sampler_heap = crate::host::host().and_then(|h| h.fallback_sampler_heap().cloned());
             }
-            let mut heaps: [Option<ID3D12DescriptorHeap>; 2] = [None, None];
-            let mut n_heaps = 0;
-            if let Some(h) = view_heap {
-                list.keep(&h);
-                heaps[n_heaps] = Some(h);
-                n_heaps += 1;
-            }
-            if let Some(h) = sampler_heap {
-                list.keep(&h);
-                heaps[n_heaps] = Some(h);
-                n_heaps += 1;
-            }
-            if n_heaps > 0 {
-                // SAFETY: an open list and shader-visible heaps.
-                unsafe { l.SetDescriptorHeaps(&heaps[..n_heaps]) };
-            }
+            let (Some(view), Some(sampler)) = (view_heap, sampler_heap) else {
+                self.host_heaps_set = false;
+                once!("descriptor heap unavailable; skipping draw or dispatch until both heaps can be bound");
+                return false;
+            };
+            list.keep(&view);
+            list.keep(&sampler);
+            // SAFETY: an open list, with both shader-visible heaps ready.
+            unsafe { l.SetDescriptorHeaps(&[Some(view), Some(sampler)]) };
             self.host_heaps = self.heaps;
-            // A fallback heap that could not be made is tried again at the
-            // next draw or dispatch, not only when the title's heaps change.
-            self.host_heaps_set = n_heaps == 2;
+            self.host_heaps_set = true;
             self.host_roots = [0; 2];
         }
         // A mesh pipeline is not left bound under a pipeline of another
