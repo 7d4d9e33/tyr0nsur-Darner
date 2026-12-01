@@ -79,6 +79,11 @@ const SETTINGS: &[(&str, &str)] = &[
     // RTX 5070, 2026-12-01: commit 29.4-29.6 GB against 33.3 GB, same fps and card time.
     // USER TEST BUILD 2026-12-01: the texture park on (no small copies).
     ("DARNER_TEX_PARK", "1"),
+    // While a slot waits for its texture it shows a tiny copy of that very texture, not the
+    // gray stand-in and not another texture: leaves are drawn with the texture's alpha, and
+    // either made trees blink or turn white for a frame (about 200,000 such slots in a
+    // six-minute run, discussion #4986).
+    ("DARNER_NO_NEUTRAL", "2"),
     // Shared render targets (DARNER_ALIAS_TARGETS=2, about 0.8 GB of the card) are off again:
     // in the 2026-12-01 test build ~25 testers saw streaked car paint and glass, colour fringes
     // and outlines, and uninitialised probe data in cutscenes. Mode 2 cannot show that a target
