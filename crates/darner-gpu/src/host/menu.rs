@@ -179,7 +179,7 @@ fn page_of(var: &str) -> &'static str {
         "DARNER_INPLACE_VIEW" | "DARNER_VRAM_BUDGET_MB" | "DARNER_SOFT_VIEWS" | "DARNER_TEXTURE_NO_WAIT"
         | "DARNER_TEXTURE_QUALITY" | "DARNER_WC_NO_BACK" => "memory",
         FRAMEGEN | "DARNER_MENU_FG_TYPE" | "DARNER_MOVIE_GATE" | MFG | FORCE_MFG => "framegen",
-        "DARNER_ADVISOR" | "DARNER_FPS_LINE" | HUD_SIDE | "DARNER_FULLSCREEN" => "display",
+        "DARNER_ADVISOR" | "DARNER_FPS_LINE" | HUD_SIDE | "DARNER_FULLSCREEN" | "DARNER_HDR" => "display",
         v if v == "DARNER_PANEL" || v.starts_with("DARNER_PANEL_") => "stats",
         "DARNER_CONTROLS" | "DARNER_MOUSE_CAPTURE" | "DARNER_MNK" | BINDS | "DARNER_VEHICLE_AUTO_CENTER"
         | "DARNER_IME_ENGLISH" | "DARNER_KEY_STICK_MENU" => "controls",
@@ -342,6 +342,7 @@ const ITEMS: &[Item] = &[
     Item { var: "DARNER_PANEL_GRAPHS", label: "GRAPHS", values: SHOWN_HIDDEN, live: true },
     Item { var: "DARNER_PANEL_COST", label: "WHAT THE PANEL COSTS", values: UNSET_ON, live: true },
     Item { var: "DARNER_FULLSCREEN", label: "FULLSCREEN (NO BORDER)", values: UNSET_ON, live: false },
+    Item { var: "DARNER_HDR", label: "HDR (TURN ON WINDOWS HDR)", values: UNSET_ON, live: false },
     Item { var: "DARNER_CONTROLS", label: "CONTROLS", values: &[("", "AUTO"), ("keyboard", "KEYBOARD"), ("gamepad", "GAMEPAD"), ("dualsense", "DUALSENSE (NATIVE)")], live: false },
     Item { var: "DARNER_MOUSE_CAPTURE", label: "MOUSE CAPTURE", values: UNSET_ON, live: false },
     // Keys and sensitivity in bindings.ini in %LOCALAPPDATA%\darner (apps\darner\src\play.rs).
@@ -519,6 +520,11 @@ fn about_item(var: &str) -> [&'static str; 3] {
         "DARNER_FULLSCREEN" => [
             "ON: THE GAME FILLS THE SCREEN IN A WINDOW WITH NO BORDER.",
             "OFF: A NORMAL WINDOW YOU CAN MOVE AND RESIZE.",
+            "",
+        ],
+        "DARNER_HDR" => [
+            "ON: THE GAME RENDERS HDR FOR YOUR SCREEN'S BRIGHTNESS.",
+            "TURN ON HDR IN WINDOWS FIRST. OFF: SDR, AS BEFORE.",
             "",
         ],
         "DARNER_CONTROLS" => [
