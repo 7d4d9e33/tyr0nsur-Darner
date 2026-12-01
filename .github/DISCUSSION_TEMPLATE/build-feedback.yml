@@ -3,6 +3,8 @@ body:
   - type: markdown
     attributes:
       value: |
+        **Do not post game files, copyrighted footage, or links to either.** No attached game data, no gameplay or cutscene videos, no download links. Such posts are removed.
+        
         Feedback on a release or test build. One post per PC is enough; edit it if you test more.
         Describe problems in words and attach the log. Add a screenshot only when the fault is visual and hard to describe, cropped to the fault. Please don't attach gameplay or cutscene videos.
   - type: input
