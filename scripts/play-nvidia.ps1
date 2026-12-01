@@ -63,7 +63,7 @@ param(
     [switch]$Preload,
     # The preload shows its progress in a window (scripts\preload-window.ps1) over the title's own splash screen
     # (SplashScreenImage in MicrosoftGame.config beside -Exe), or over the picture -Splash names: a file, or an
-    # http(s) URL fetched once into %LOCALAPPDATA%\darner\splash. -NoPreloadWindow: in this window only.
+    # http(s) URL fetched once into splash under DARNER_HOME (default %LOCALAPPDATA%\darner). -NoPreloadWindow: in this window only.
     [string]$Splash = '',
     [switch]$NoPreloadWindow,
     [switch]$WarmUsed,
@@ -88,6 +88,7 @@ $clearShaders = $env:DARNER_CLEAR_SHADERS -eq '1'
 # What the F1 menu saved: its own choices (DARNER_MENU_...) stand in for this script's options, and its
 # switches go over the settings below. An empty value unsets a switch.
 $homeDir = if ($env:DARNER_HOME) { $env:DARNER_HOME } else { Join-Path $env:LOCALAPPDATA 'darner' }
+$homeDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($homeDir)
 $menuDir = if ($env:DARNER_HOME) { $homeDir } else { $repo }
 $menuFile = Join-Path $menuDir 'darner-settings.txt'
 $menu = [ordered]@{}
@@ -435,8 +436,8 @@ try {
         Write-Host 'Preloading shaders before the game starts. This takes a while (see the lines below).'
         $began = Get-Date
         if (-not $NoPreloadWindow) {
-            $preloadWindow = Start-PreloadWindow -Splash (Get-SplashImage $Exe $Splash) -Icon (Get-SplashIcon $Exe) `
-                -StateFile (Join-Path $env:LOCALAPPDATA 'darner\preload-last.txt')
+            $preloadWindow = Start-PreloadWindow -Splash (Get-SplashImage $Exe $Splash $homeDir) -Icon (Get-SplashIcon $Exe) `
+                -StateFile (Join-Path $homeDir 'preload-last.txt')
         }
         # (Split-Path -LiteralPath with -Parent: no such parameter set in Windows PowerShell 5.1.)
         & $darner preload ([IO.Path]::GetDirectoryName($Exe)) 2>&1 | ForEach-Object {
