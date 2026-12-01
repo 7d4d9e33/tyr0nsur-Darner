@@ -59,6 +59,7 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
+use windows::core::Interface;
 
 use super::View;
 
@@ -528,7 +529,7 @@ fn report() {
     let minutes = START.get().map_or(0.0, |s| s.elapsed().as_secs_f64() / 60.0).max(1.0 / 60.0);
     let made = c.tiny_made.load(Relaxed);
     tracing::info!(
-        "textures meanwhile (DARNER_NO_NEUTRAL={}), since the start: {}; texture slots (a texture the title fills, sampled) written {} ({:?} by site: later, at once, shown after, new later, table), ready at once {}, (a) made after their upload in the reading draw's list {}, (b) tiny copies of the right texture {} ({:?}; {} made, {} found made, {} of them checked this frame already; {} of all-zero memory), (c) kept what they showed {} ({:?}), (z) zero copies {} ({:?}; the right one unreadable: {:?}), null {}; neutral shown {} ({:?}; of title slots, what they showed: {:?} nothing, the neutral texture already, a texture not of a record, another dimension or a buffer, another texture), neutral shown and read by a draw {} (declared by its table) + {} (marked by a shader since, at most; {} not marked, {} the marks could not say); looks again at a slot whose stand-in stood {} (not counted above; {} tiny copies made again); neutral as their texture was let go {} (not read); not textures to sample, their own: written {:?} (-, the title's null views, ray-tracing structures without a host structure, multisampled, targets), shown null {}, a zero copy {}, neutral {}; why the host made no view: {:?} (null, structure, placed texture not made, host refused or put off, view the host does not allow); no tiny copy: {:?} (not a texture, dimension, layout, XOR, format, slices, too big, unmapped, zeros, not made); cost: tiny copies made {:.0} a minute, (a) {:.1} ms, (b) {:.1} ms, the longest (b) {} us",
+        "textures meanwhile (DARNER_NO_NEUTRAL={}), since the start: {}; texture slots (a texture the title fills, sampled) written {} ({:?} by site: later, at once, shown after, new later, table), ready at once {}, (a) made after their upload in the reading draw's list {}, (b) tiny copies of the right texture {} ({:?}; {} made, {} found made, {} of them checked this frame already; {} of all-zero memory), (c) kept what they showed {} ({:?}), (z) zero copies {} ({:?}; the right one unreadable: {:?}), null {}; neutral shown {} ({:?}; of title slots, what they showed: {:?} nothing, the neutral texture already, a texture not of a record, another dimension or a buffer, another texture), neutral shown and read by a draw {} (declared by its table) + {} (marked by a shader since, at most; {} not marked, {} the marks could not say); looks again at a slot whose stand-in stood {} (not counted above; {} tiny copies made again); neutral as their texture was let go {} (not read); not textures to sample, their own: written {:?} (-, the title's null views, ray-tracing structures without a host structure, multisampled, targets), shown null {}, a zero copy {}, neutral {}; why the host made no view: {:?} (null, structure, placed texture not made, host refused or put off, view the host does not allow); no tiny copy: {:?} (not a texture, dimension, layout, XOR, format, slices, too big, unmapped, zeros, not made, no view D3D12 takes); stand-in views refused (checked before writing: format, dimension, cube, slices) {}; cost: tiny copies made {:.0} a minute, (a) {:.1} ms, (b) {:.1} ms, the longest (b) {} us",
         mode(),
         verdict(read, unchecked),
         sum(&c.written),
@@ -563,6 +564,7 @@ fn report() {
         c.other_neutral.load(Relaxed),
         c.unmade.each_ref().map(|n| n.load(Relaxed)),
         c.no_tiny.each_ref().map(|n| n.load(Relaxed)),
+        REFUSED_VIEWS.load(Relaxed),
         made as f64 / minutes,
         c.upload_ns.load(Relaxed) as f64 / 1e6,
         c.tiny_ns.load(Relaxed) as f64 / 1e6,
@@ -586,9 +588,11 @@ pub(crate) enum NoTiny {
     #[allow(dead_code)]
     Zeros,
     NotMade,
+    /// Made, but no view of it D3D12 takes ([`stand_in_srv`]).
+    View,
 }
 
-const NO_TINY: usize = 10;
+const NO_TINY: usize = 11;
 
 /// The largest side of a tiny copy, in texels.
 pub(crate) const TINY_TEXELS: u32 = 16;
@@ -761,7 +765,7 @@ fn make_tiny(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Result<ID3D12Resou
     if format == 0 || format > 99 || crate::resource::element(format) != Some(element) {
         return Err(NoTiny::Format);
     }
-    if crate::resource::DEPTH_FORMATS.iter().any(|&(typed, _)| typed == format) {
+    if !stand_in_format_ok(format) {
         return Err(NoTiny::Format);
     }
     let depth = if volume { layout.desc.depth } else { 1 };
@@ -775,7 +779,6 @@ fn make_tiny(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Result<ID3D12Resou
     let key: Key = (memory as u64, [layout.desc.width, layout.desc.height, layout.desc.mips, layout.slices], format, first, count);
     let width = m.width * layout.desc.block;
     let height = m.height * layout.desc.block;
-    let srv = tiny_srv(dimension, format, words[2], count);
     let host = crate::host::host().ok_or(NoTiny::NotMade)?;
     let frame = crate::frame::current();
     // Read already this frame (each draw's table copy asks again): as it was.
@@ -786,10 +789,7 @@ fn make_tiny(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Result<ID3D12Resou
     if let Some(tiny) = fresh {
         COUNTS.tiny_cached.fetch_add(1, Relaxed);
         COUNTS.tiny_fresh.fetch_add(1, Relaxed);
-        // SAFETY: a slot of our heap, a live texture of the view's format
-        // and dimension.
-        unsafe { host.device.CreateShaderResourceView(&tiny, Some(&srv), at) };
-        return Ok(tiny);
+        return if stand_in_view(&host.device, &tiny, dimension, format, words[2], at) { Ok(tiny) } else { Err(NoTiny::View) };
     }
     let eb = layout.desc.element_bytes as usize;
     let row = m.width as usize * eb;
@@ -858,10 +858,7 @@ fn make_tiny(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Result<ID3D12Resou
             t
         }
     };
-    // SAFETY: a slot of our heap, a live texture of the view's format and
-    // dimension.
-    unsafe { host.device.CreateShaderResourceView(&tiny, Some(&srv), at) };
-    Ok(tiny)
+    if stand_in_view(&host.device, &tiny, dimension, format, words[2], at) { Ok(tiny) } else { Err(NoTiny::View) }
 }
 
 /// Zero copies made, by format and view dimension ([`zero_view`]).
@@ -893,12 +890,8 @@ pub(crate) fn zero_view(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<
         _ => return None,
     };
     let dimension = words[1];
-    let (shape, count) = zero_shape(dimension)?;
     let format = crate::resource::pc_format(words[0]);
-    let (bytes, block) = crate::resource::element(format)?;
-    if format == 0 || crate::resource::DEPTH_FORMATS.iter().any(|&(typed, _)| typed == format) {
-        return None;
-    }
+    zero_shape(dimension)?;
     let host = crate::host::host()?;
     let made = {
         let zeros = ZEROS.lock().unwrap_or_else(|e| e.into_inner());
@@ -907,23 +900,163 @@ pub(crate) fn zero_view(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<
     let zero = match made {
         Some(z) => z,
         None => {
-            let side = block as u32;
-            let height = if shape == Shape::Line { 1 } else { side };
-            let row = bytes as usize;
-            let linear = vec![0u8; row * count as usize];
-            // A view of a typeless family's member: the texture of the family.
-            let own = crate::resource::family(format);
-            let z = cpu_texture(&host.device, shape, side, height, count, own, &linear, row, row)
-                .or_else(|| cpu_texture(&host.device, shape, side, height, count, format, &linear, row, row))?;
+            let z = zero_texture(&host.device, &words)?;
             let mut zeros = ZEROS.lock().unwrap_or_else(|e| e.into_inner());
             zeros.get_or_insert_with(Default::default).entry((format, dimension)).or_insert(z).clone()
         }
     };
-    let srv = tiny_srv(dimension, format, words[2], count);
-    // SAFETY: a slot of our heap, a live texture of the view's dimension
-    // and of the view format's family.
-    unsafe { host.device.CreateShaderResourceView(&zero, Some(&srv), at) };
-    Some(zero)
+    stand_in_view(&host.device, &zero, dimension, format, words[2], at).then_some(zero)
+}
+
+/// The zero copy for a view of the title's `words` ([`zero_view`]): one a
+/// side (a block of a compressed format) of the view's dimension, of the
+/// view format's typeless family (else the format itself), holding zeros.
+/// `None`: no texture dimension, a format the host has no texture of, or
+/// one a stand-in's view cannot be made of ([`stand_in_format_ok`]).
+pub(crate) fn zero_texture(device: &ID3D12Device, words: &[u32; 10]) -> Option<ID3D12Resource> {
+    let dimension = words[1];
+    let (shape, count) = zero_shape(dimension)?;
+    let format = crate::resource::pc_format(words[0]);
+    let (bytes, block) = crate::resource::element(format)?;
+    if !stand_in_format_ok(format) {
+        return None;
+    }
+    let side = block as u32;
+    let height = if shape == Shape::Line { 1 } else { side };
+    // (The two-texel packed formats are 2 wide.)
+    let width = if matches!(format, 68 | 69) { 2 } else { side };
+    let row = bytes as usize * (width / side) as usize;
+    let linear = vec![0u8; row * height.div_ceil(side) as usize * count as usize];
+    let plane = row * height.div_ceil(side) as usize;
+    // A view of a typeless family's member: the texture of the family.
+    let own = crate::resource::family(format);
+    cpu_texture(device, shape, width, height, count, own, &linear, row, plane)
+        .or_else(|| cpu_texture(device, shape, width, height, count, format, &linear, row, plane))
+}
+
+/// Whether a stand-in (tiny or zero copy) can be made in `format`: a PC
+/// format (after `pc_format`) the host knows the size of, no depth format, none of the
+/// two-plane depth-stencil families (their stencil views need plane 1,
+/// which a cube, 3D or 1D view has no field for; a null view reads the
+/// same zeros).
+pub(crate) fn stand_in_format_ok(format: u32) -> bool {
+    format != 0
+        // (The title's own formats past 115 have no PC texture.)
+        && format <= 115
+        && crate::resource::element(format).is_some()
+        && !crate::resource::DEPTH_FORMATS.iter().any(|&(typed, _)| typed == format)
+        && !matches!(format, 19..=22 | 44..=47)
+}
+
+/// Stand-in views refused by [`stand_in_srv`] since the start: the slot
+/// goes on down the chain (kept, zero copy, neutral) instead.
+pub(crate) static REFUSED_VIEWS: AtomicU64 = AtomicU64::new(0);
+
+/// D3D12 format support (`Support1`) of `format` on the host's card, asked
+/// once per format.
+fn format_support(device: &ID3D12Device, format: u32) -> u32 {
+    const UNASKED: u32 = u32::MAX;
+    static SUPPORT: [std::sync::atomic::AtomicU32; 192] = [const { std::sync::atomic::AtomicU32::new(UNASKED) }; 192];
+    let Some(slot) = SUPPORT.get(format as usize) else { return 0 };
+    let known = slot.load(Relaxed);
+    if known != UNASKED {
+        return known;
+    }
+    let mut data = D3D12_FEATURE_DATA_FORMAT_SUPPORT { Format: DXGI_FORMAT(format as i32), ..Default::default() };
+    // SAFETY: a plain query into a structure of its size.
+    let asked = unsafe {
+        device.CheckFeatureSupport(
+            D3D12_FEATURE_FORMAT_SUPPORT,
+            std::ptr::from_mut(&mut data).cast(),
+            std::mem::size_of::<D3D12_FEATURE_DATA_FORMAT_SUPPORT>() as u32,
+        )
+    };
+    let support = if asked.is_ok() { data.Support1.0 as u32 } else { 0 };
+    slot.store(support, Relaxed);
+    support
+}
+
+/// Whether `mapping` is a component mapping D3D12 takes: four 3-bit
+/// components of at most 5 (`FORCE_VALUE_1`) and the always-set bit 12,
+/// nothing above it.
+pub(crate) fn mapping_ok(mapping: u32) -> bool {
+    mapping >> 12 == 1 && (0..4).all(|c| (mapping >> (3 * c)) & 7 <= 5)
+}
+
+/// The view of the stand-in described by `desc` (a tiny or zero copy) for
+/// a title view of `dimension`, `format` and `mapping`, checked against
+/// every rule of `CreateShaderResourceView` the stand-ins can break (an
+/// invalid view removes the device, DXGI_ERROR_INVALID_CALL): a typed
+/// format that can be sampled in that dimension, of the texture's own
+/// format or typeless family, no two-plane format, the texture's dimension,
+/// one sample, square sides and whole cubes for a cube, the slices it has;
+/// a component mapping D3D12 does not take is the default one. `None`:
+/// no view can be made of it.
+pub(crate) fn stand_in_srv(
+    device: &ID3D12Device,
+    desc: &D3D12_RESOURCE_DESC,
+    dimension: u32,
+    format: u32,
+    mapping: u32,
+) -> Option<D3D12_SHADER_RESOURCE_VIEW_DESC> {
+    const TEX1D: u32 = 0x10;
+    const TEX2D: u32 = 0x20;
+    const TEX3D: u32 = 0x40;
+    const CUBE: u32 = 0x80;
+    const SHADER_LOAD: u32 = 0x100;
+    if !stand_in_format_ok(format) {
+        return None;
+    }
+    let own = desc.Format.0 as u32;
+    if own != format && own != crate::resource::family(format) {
+        return None;
+    }
+    if matches!(own, 19..=22 | 44..=47) || desc.SampleDesc.Count != 1 || desc.MipLevels < 1 {
+        return None;
+    }
+    let slices = if desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D { 1 } else { u32::from(desc.DepthOrArraySize) };
+    let (needs, wants) = match dimension {
+        TEXTURE1D | TEXTURE1D_ARRAY => (D3D12_RESOURCE_DIMENSION_TEXTURE1D, TEX1D),
+        TEXTURE2D | TEXTURE2D_ARRAY => (D3D12_RESOURCE_DIMENSION_TEXTURE2D, TEX2D),
+        TEXTURE3D => (D3D12_RESOURCE_DIMENSION_TEXTURE3D, TEX3D),
+        TEXTURECUBE | TEXTURECUBE_ARRAY => (D3D12_RESOURCE_DIMENSION_TEXTURE2D, CUBE),
+        _ => return None,
+    };
+    if desc.Dimension != needs || slices == 0 {
+        return None;
+    }
+    if wants == CUBE && (desc.Width != u64::from(desc.Height) || slices < 6 || !slices.is_multiple_of(6)) {
+        return None;
+    }
+    if format_support(device, format) & (wants | SHADER_LOAD) != wants | SHADER_LOAD {
+        return None;
+    }
+    let mapping = if mapping_ok(mapping) { mapping } else { 0 };
+    Some(tiny_srv(dimension, format, mapping, slices))
+}
+
+/// Writes at `at` the view of the stand-in `texture` (a tiny or zero copy,
+/// [`cpu_texture`]) for a title view of `dimension`, `format` and
+/// `mapping`, if [`stand_in_srv`] allows one; false: not written (counted,
+/// [`REFUSED_VIEWS`]).
+pub(crate) fn stand_in_view(
+    device: &ID3D12Device,
+    texture: &ID3D12Resource,
+    dimension: u32,
+    format: u32,
+    mapping: u32,
+    at: D3D12_CPU_DESCRIPTOR_HANDLE,
+) -> bool {
+    // SAFETY: a plain query.
+    let desc = unsafe { texture.GetDesc() };
+    let Some(srv) = stand_in_srv(device, &desc, dimension, format, mapping) else {
+        REFUSED_VIEWS.fetch_add(1, Relaxed);
+        return false;
+    };
+    // SAFETY: a slot of our heap, a live texture the view was checked
+    // against.
+    unsafe { device.CreateShaderResourceView(texture, Some(&srv), at) };
+    true
 }
 
 /// The view of a tiny copy of `count` slices for a title view of
@@ -1000,6 +1133,32 @@ pub(crate) fn cpu_texture(
     row: usize,
     plane: usize,
 ) -> Option<ID3D12Resource> {
+    // The two-plane depth-stencil families: asking the size of one at the
+    // small alignment removes the device (DXGI_ERROR_INVALID_CALL, "Alignment
+    // cannot be 4096 for planar formats"), and no stand-in is made of them.
+    if matches!(format, 19..=22 | 44..=47) {
+        return None;
+    }
+    // Nothing the runtime refuses (with an error, and a debug layer error):
+    // 96-bit formats cannot be mapped, a format in a dimension the card has
+    // no texture of (block-compressed 1D, some 3D), sides not whole blocks
+    // (the two-texel packed formats are 2 wide).
+    let wants = match shape {
+        Shape::Line => 0x10,
+        Shape::Flat => 0x20,
+        Shape::Volume => 0x40,
+    };
+    let (block_width, block_height) = match format {
+        68 | 69 => (2, 1),
+        f => crate::resource::element(f).map_or((1, 1), |(_, b)| (b as u32, b as u32)),
+    };
+    if matches!(format, 5..=8)
+        || format_support(device, format) & wants == 0
+        || !width.max(1).is_multiple_of(block_width)
+        || (shape != Shape::Line && !height.max(1).is_multiple_of(block_height))
+    {
+        return None;
+    }
     let heap = D3D12_HEAP_PROPERTIES {
         Type: D3D12_HEAP_TYPE_CUSTOM,
         CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_WRITE_COMBINE,
@@ -1050,7 +1209,8 @@ pub(crate) fn cpu_texture(
 const HEAP_BYTES: u64 = 4 << 20;
 
 /// The heap tiny copies are placed in now, and the bytes of it taken.
-static HEAP: Mutex<Option<(ID3D12Heap, u64)>> = Mutex::new(None);
+/// (Of the device it was made on: a heap is never used on another.)
+static HEAP: Mutex<Option<(ID3D12Heap, u64, usize)>> = Mutex::new(None);
 
 /// A tiny copy placed at 4 KiB in a heap of CPU-written memory (a committed
 /// texture takes 64 KiB and some hundred microseconds to make). Memory is
@@ -1068,7 +1228,8 @@ fn placed(device: &ID3D12Device, heap: &D3D12_HEAP_PROPERTIES, desc: &D3D12_RESO
         }
         let size = info.SizeInBytes.next_multiple_of(desc.Alignment);
         let mut held = HEAP.lock().unwrap_or_else(|e| e.into_inner());
-        if held.as_ref().is_none_or(|(_, used)| used + size > HEAP_BYTES) {
+        let on = device.as_raw() as usize;
+        if held.as_ref().is_none_or(|&(_, used, of)| of != on || used + size > HEAP_BYTES) {
             let mut made: Option<ID3D12Heap> = None;
             device
                 .CreateHeap(
@@ -1081,13 +1242,13 @@ fn placed(device: &ID3D12Device, heap: &D3D12_HEAP_PROPERTIES, desc: &D3D12_RESO
                     &mut made,
                 )
                 .ok()?;
-            *held = Some((made?, 0));
+            *held = Some((made?, 0, on));
         }
-        let (h, used) = held.as_ref()?;
+        let (h, used, _) = held.as_ref()?;
         let (h, at): (ID3D12Heap, u64) = (h.clone(), *used);
         let mut made: Option<ID3D12Resource> = None;
         device.CreatePlacedResource(&h, at, &desc, D3D12_RESOURCE_STATE_COMMON, None, &mut made).ok()?;
-        if let Some((_, used)) = held.as_mut() {
+        if let Some((_, used, _)) = held.as_mut() {
             *used += size;
         }
         made
@@ -1241,6 +1402,25 @@ mod tests {
         for none in [UNKNOWN, BUFFER, TEXTURE2DMS, TEXTURE2DMS_ARRAY, STRUCTURE] {
             assert_eq!(zero_shape(none), None, "{none}");
         }
+    }
+
+    /// Component mappings D3D12 takes (others removed the device), and the
+    /// formats no stand-in is made in.
+    #[test]
+    fn stand_in_mappings_and_formats() {
+        assert!(mapping_ok(D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING));
+        assert!(mapping_ok(0x1000 | 4 | 5 << 3));
+        for bad in [0, 0x7, 0x688, 0x1fff, 0x8000_1688, u32::MAX, 0x1000 | 6] {
+            assert!(!mapping_ok(bad), "{bad:#x}");
+        }
+        for planar in [19, 20, 21, 22, 44, 45, 46, 47] {
+            assert!(!stand_in_format_ok(planar), "{planar}");
+        }
+        for unknown in [0, 116, 192, 500] {
+            assert!(!stand_in_format_ok(unknown), "{unknown}");
+        }
+        assert!(stand_in_format_ok(DXGI_FORMAT_R8G8B8A8_UNORM.0 as u32));
+        assert!(stand_in_format_ok(DXGI_FORMAT_BC7_UNORM.0 as u32));
     }
 
     /// A slot's stand-in word: what it holds and how, for the next look.
@@ -1434,5 +1614,266 @@ mod tests {
             device.CreateShaderResourceView(&z, Some(&tiny_srv(TEXTURECUBE, rgba, 0, 6)), at2);
             device.GetDeviceRemovedReason().expect("the device is there");
         }
+    }
+
+    /// A device of its own on the card `DARNER_ADAPTER` names (never the
+    /// RTX 5070), with the debug layer's messages where
+    /// `DARNER_TEST_DEBUG_LAYER=1` (the layer is turned on before it).
+    fn own_device() -> Option<(ID3D12Device, Option<ID3D12InfoQueue>)> {
+        use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
+        let (adapter, name, _) = darner_shader::emit::host::hardware_adapter()?;
+        if name.contains("5070") || std::env::var_os("DARNER_ADAPTER").is_none() {
+            eprintln!("not run: DARNER_ADAPTER must name a card other than the RTX 5070 (it is {name})");
+            return None;
+        }
+        static LAYER: std::sync::Once = std::sync::Once::new();
+        LAYER.call_once(|| {
+            if std::env::var_os("DARNER_TEST_DEBUG_LAYER").is_some_and(|v| v == "1") {
+                let mut layer: Option<ID3D12Debug> = None;
+                // SAFETY: plain query, before the device is made.
+                unsafe {
+                    match D3D12GetDebugInterface(&mut layer) {
+                        Ok(()) => layer.iter().for_each(|l| l.EnableDebugLayer()),
+                        Err(e) => eprintln!("no debug layer: {e}"),
+                    }
+                }
+            }
+        });
+        let mut device: Option<ID3D12Device> = None;
+        // SAFETY: plain creation.
+        unsafe { D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut device) }.ok()?;
+        let device = device?;
+        let info = device.cast::<ID3D12InfoQueue>().ok();
+        if let Some(q) = &info {
+            // SAFETY: plain calls; no break on errors, keep them all.
+            unsafe {
+                let _ = q.SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_ERROR, false);
+                let _ = q.SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_CORRUPTION, false);
+                q.ClearStoredMessages();
+            }
+        }
+        eprintln!("device on {name}; debug layer messages: {}", info.is_some());
+        Some((device, info))
+    }
+
+    /// The debug layer's errors since the last call.
+    fn errors(info: &Option<ID3D12InfoQueue>) -> Vec<String> {
+        let Some(q) = info else { return Vec::new() };
+        let mut out = Vec::new();
+        // SAFETY: each message read into a buffer of its size.
+        unsafe {
+            for i in 0..q.GetNumStoredMessages() {
+                let mut size = 0;
+                if q.GetMessage(i, None, &mut size).is_err() || size == 0 {
+                    continue;
+                }
+                let mut buffer = vec![0u64; size.div_ceil(8)];
+                let m = buffer.as_mut_ptr().cast::<D3D12_MESSAGE>();
+                if q.GetMessage(i, Some(m), &mut size).is_ok() && (*m).Severity.0 <= D3D12_MESSAGE_SEVERITY_ERROR.0 {
+                    let text = std::slice::from_raw_parts((*m).pDescription, (*m).DescriptionByteLength);
+                    out.push(format!("id {}: {}", (*m).ID.0, String::from_utf8_lossy(text).trim_end_matches('\0')));
+                }
+            }
+            q.ClearStoredMessages();
+        }
+        out
+    }
+
+    /// Every kind of view and copy a stand-in makes, on a device of its own
+    /// (`DARNER_ADAPTER`, not the RTX 5070): zero copies of every format
+    /// and texture dimension, tiny copies of each shape (2D, arrays, cubes,
+    /// 3D, 1x1, a 4x4 BC1 block), null views of every dimension, title
+    /// component mappings. After each, the device is asked whether it is
+    /// still there (and the debug layer, if on, what it said); a removed
+    /// device is made again. With `DARNER_TEST_RAW=1` the copies and views
+    /// are made unchecked (as before the fix), else through
+    /// [`zero_texture`] and [`stand_in_view`]. Fails if any case removed the
+    /// device.
+    #[test]
+    fn no_stand_in_removes_the_device() {
+        let Some((device, info)) = own_device() else {
+            return;
+        };
+        let raw = std::env::var_os("DARNER_TEST_RAW").is_some_and(|v| v == "1");
+        let heap = new_heap(&device);
+        // The device, its messages and a heap of one slot.
+        let mut dev = Some((device, info, heap));
+        let mut removed = Vec::new();
+        let mut said = Vec::new();
+        let mut cases = 0;
+        // Runs `case`, then asks the device; a removed one is let go (all
+        // that holds it: D3D12 hands the same device out while it lives)
+        // and made again.
+        let mut check = |name: String,
+                         dev: &mut Option<(ID3D12Device, Option<ID3D12InfoQueue>, ID3D12DescriptorHeap)>,
+                         case: &dyn Fn(&ID3D12Device, D3D12_CPU_DESCRIPTOR_HANDLE)| {
+            cases += 1;
+            let (device, info, heap) = dev.as_ref().expect("a device");
+            // SAFETY: a plain query.
+            let at = unsafe { heap.GetCPUDescriptorHandleForHeapStart() };
+            case(device, at);
+            let errors = errors(info);
+            // SAFETY: a plain query.
+            let gone = unsafe { device.GetDeviceRemovedReason() };
+            if !errors.is_empty() {
+                said.push(format!("{name}: {errors:?}"));
+            }
+            if let Err(e) = gone {
+                eprintln!("REMOVED by {name}: {e} {errors:?}");
+                removed.push(format!("{name}: {e}"));
+                *dev = None;
+                *HEAP.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                let (d, i) = own_device().expect("a device again");
+                let h = new_heap(&d);
+                *dev = Some((d, i, h));
+            }
+        };
+        let view = |device: &ID3D12Device, texture: &ID3D12Resource, dimension: u32, format: u32, mapping: u32, at| {
+            if raw {
+                // SAFETY: a plain query.
+                let desc = unsafe { texture.GetDesc() };
+                let count = if desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D { 1 } else { u32::from(desc.DepthOrArraySize) };
+                // SAFETY: a slot of a live heap, a live texture (unchecked: as before).
+                unsafe { device.CreateShaderResourceView(texture, Some(&tiny_srv(dimension, format, mapping, count)), at) };
+            } else {
+                stand_in_view(device, texture, dimension, format, mapping, at);
+            }
+        };
+        let dimensions = [TEXTURE1D, TEXTURE1D_ARRAY, TEXTURE2D, TEXTURE2D_ARRAY, TEXTURE3D, TEXTURECUBE, TEXTURECUBE_ARRAY];
+        // Zero copies: every format the host knows the size of, the title's
+        // own (118..=120 and the ones the PC has not) too.
+        let mut made = 0;
+        for title in 1..=191u32 {
+            let format = crate::resource::pc_format(title);
+            if crate::resource::element(format).is_none() {
+                continue;
+            }
+            for dimension in dimensions {
+                let mut words = [0u32; 10];
+                (words[0], words[1]) = (title, dimension);
+                let zero = std::cell::Cell::new(false);
+                check(format!("zero copy format {title} (pc {format}) dimension {dimension}"), &mut dev, &|d, at| {
+                    let texture = if raw { zero_texture_raw(d, &words) } else { zero_texture(d, &words) };
+                    if let Some(t) = texture {
+                        zero.set(true);
+                        view(d, &t, dimension, format, 0, at);
+                    }
+                });
+                made += usize::from(zero.get());
+            }
+        }
+        eprintln!("zero copies made: {made}");
+        // Title component mappings on a 2D RGBA8 zero copy.
+        let rgba = DXGI_FORMAT_R8G8B8A8_UNORM.0 as u32;
+        for mapping in [0u32, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, 0x7, 0x1fff, 0x8000_1688, 0xffff_ffff, 0x0000_0688, 0x1000 | 0o7777] {
+            check(format!("mapping {mapping:#x}"), &mut dev, &|d, at| {
+                let mut words = [0u32; 10];
+                (words[0], words[1]) = (rgba, TEXTURE2D);
+                if let Some(t) = zero_texture(d, &words) {
+                    view(d, &t, TEXTURE2D, rgba, mapping, at);
+                }
+            });
+        }
+        // Tiny copies: (shape, width, height, slices, format, view dimension).
+        let bc1 = DXGI_FORMAT_BC1_UNORM.0 as u32;
+        let bc7 = DXGI_FORMAT_BC7_UNORM_SRGB.0 as u32;
+        let tiny = [
+            (Shape::Flat, 1u32, 1u32, 1u32, rgba, TEXTURE2D),
+            (Shape::Flat, 16, 8, 1, rgba, TEXTURE2D),
+            (Shape::Flat, 4, 4, 1, bc1, TEXTURE2D),
+            (Shape::Flat, 8, 4, 1, bc7, TEXTURE2D),
+            (Shape::Flat, 16, 16, 3, rgba, TEXTURE2D_ARRAY),
+            (Shape::Flat, 4, 4, 5, bc1, TEXTURE2D_ARRAY),
+            (Shape::Flat, 8, 8, 6, rgba, TEXTURECUBE),
+            (Shape::Flat, 4, 4, 6, bc1, TEXTURECUBE),
+            (Shape::Flat, 8, 8, 12, rgba, TEXTURECUBE_ARRAY),
+            (Shape::Flat, 1, 1, 256, rgba, TEXTURE2D_ARRAY),
+            (Shape::Volume, 4, 4, 4, rgba, TEXTURE3D),
+            (Shape::Volume, 1, 1, 1, rgba, TEXTURE3D),
+            (Shape::Volume, 4, 4, 2, bc1, TEXTURE3D),
+            (Shape::Volume, 16, 16, 16, DXGI_FORMAT_R16G16B16A16_FLOAT.0 as u32, TEXTURE3D),
+            (Shape::Flat, 2, 1, 1, DXGI_FORMAT_R8G8_B8G8_UNORM.0 as u32, TEXTURE2D),
+            (Shape::Flat, 4, 4, 1, DXGI_FORMAT_R9G9B9E5_SHAREDEXP.0 as u32, TEXTURE2D),
+            (Shape::Flat, 4, 4, 1, DXGI_FORMAT_B5G6R5_UNORM.0 as u32, TEXTURE2D),
+            (Shape::Flat, 4, 4, 1, DXGI_FORMAT_B4G4R4A4_UNORM.0 as u32, TEXTURE2D),
+            (Shape::Flat, 4, 4, 1, DXGI_FORMAT_R24_UNORM_X8_TYPELESS.0 as u32, TEXTURE2D),
+            (Shape::Flat, 4, 4, 1, DXGI_FORMAT_X24_TYPELESS_G8_UINT.0 as u32, TEXTURE2D),
+            (Shape::Flat, 4, 4, 1, DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS.0 as u32, TEXTURE2D),
+            (Shape::Flat, 4, 4, 1, DXGI_FORMAT_X32_TYPELESS_G8X24_UINT.0 as u32, TEXTURE2D),
+            // A cube view of a copy that is no cube (sides differ, too few faces).
+            (Shape::Flat, 8, 4, 6, rgba, TEXTURECUBE),
+            (Shape::Flat, 8, 8, 3, rgba, TEXTURECUBE),
+            (Shape::Flat, 8, 8, 8, rgba, TEXTURECUBE_ARRAY),
+        ];
+        for (shape, width, height, count, format, dimension) in tiny {
+            check(format!("tiny copy {shape:?} {width}x{height}x{count} format {format} dimension {dimension}"), &mut dev, &|d, at| {
+                let (bytes, block) = crate::resource::element(format).unwrap_or((4, 1));
+                let (bytes, block) = (bytes as usize, block as u32);
+                let row = width.div_ceil(block) as usize * bytes;
+                let plane = row * height.div_ceil(block) as usize;
+                let linear = vec![0x5a; plane * count as usize];
+                if let Some(t) = cpu_texture(d, shape, width, height, count, format, &linear, row, plane) {
+                    view(d, &t, dimension, format, 0, at);
+                }
+            });
+        }
+        // Null views of every dimension, with title fields set.
+        for dimension in 0..=12u32 {
+            let mut words = [7u32; 10];
+            words[1] = dimension;
+            check(format!("null view dimension {dimension}"), &mut dev, &|d, at| {
+                let desc = super::super::host::null_like_desc(&words).unwrap_or(D3D12_SHADER_RESOURCE_VIEW_DESC {
+                    Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                    ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
+                    Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                    Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 { Texture2D: D3D12_TEX2D_SRV { MipLevels: 1, ..Default::default() } },
+                });
+                // SAFETY: a slot of a live heap; a null resource with a desc.
+                unsafe { d.CreateShaderResourceView(None::<&ID3D12Resource>, Some(&desc), at) };
+            });
+        }
+        for dimension in [None, Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(8), Some(9)] {
+            check(format!("null unordered view dimension {dimension:?}"), &mut dev, &|d, at| {
+                let desc = super::super::host::null_uav_desc(dimension);
+                // SAFETY: a slot of a live heap; a null resource with a desc.
+                unsafe { d.CreateUnorderedAccessView(None::<&ID3D12Resource>, None::<&ID3D12Resource>, Some(&desc), at) };
+            });
+        }
+        eprintln!("{cases} cases; debug layer errors: {}", said.len());
+        for s in said.iter().take(80) {
+            eprintln!("  said: {s}");
+        }
+        assert!(removed.is_empty(), "{} cases removed the device: {removed:#?}", removed.len());
+    }
+
+    /// The zero copy as it was made before the fix (no format check past
+    /// depth formats), for `DARNER_TEST_RAW=1`.
+    fn zero_texture_raw(device: &ID3D12Device, words: &[u32; 10]) -> Option<ID3D12Resource> {
+        let dimension = words[1];
+        let (shape, count) = zero_shape(dimension)?;
+        let format = crate::resource::pc_format(words[0]);
+        let (bytes, block) = crate::resource::element(format)?;
+        if format == 0 || crate::resource::DEPTH_FORMATS.iter().any(|&(typed, _)| typed == format) {
+            return None;
+        }
+        let side = block as u32;
+        let height = if shape == Shape::Line { 1 } else { side };
+        let row = bytes as usize;
+        let linear = vec![0u8; row * count as usize];
+        let own = crate::resource::family(format);
+        cpu_texture(device, shape, side, height, count, own, &linear, row, row)
+            .or_else(|| cpu_texture(device, shape, side, height, count, format, &linear, row, row))
+    }
+
+    fn new_heap(device: &ID3D12Device) -> ID3D12DescriptorHeap {
+        // SAFETY: plain creation.
+        unsafe {
+            device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                NumDescriptors: 1,
+                ..Default::default()
+            })
+        }
+        .expect("a heap")
     }
 }
