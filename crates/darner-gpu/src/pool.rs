@@ -1017,11 +1017,23 @@ static CARD_BUDGET: AtomicU64 = AtomicU64::new(0);
 /// stopped taking textures at 9.6 GB and parked the rest in the PC's memory
 /// until that ran out (discussion #4986, 2026-12-01).
 pub(crate) fn park_target_of(budget: u64, limit_mb: Option<u64>, given_mb: Option<u64>) -> u64 {
+    park_target_with(budget, limit_mb, given_mb, 90)
+}
+
+/// [`park_target_of`] with `percent` of the budget (and of the limit) for
+/// textures and all else of ours, at most nine tenths: the play settings ask
+/// for less with frame generation loaded (`DARNER_TEXTURE_ROOM_PERCENT`, 80
+/// on, 86 ready), which takes 1.5 to 2 GB of the card for itself. At nine
+/// tenths with DLSS frame generation on, a 12 GB card ran at 135 to 165 ms of
+/// card time a frame, its overflow in the PC's shared memory (user's runs of
+/// 2026-12-01, v2026.12.01.02).
+pub(crate) fn park_target_with(budget: u64, limit_mb: Option<u64>, given_mb: Option<u64>, percent: u64) -> u64 {
     if let Some(mb) = given_mb {
         return mb.max(1024) << 20;
     }
-    let of_limit = limit_mb.map(|mb| (mb * 9 / 10) << 20);
-    let of_budget = (budget != 0).then(|| budget / 10 * 9);
+    let percent = percent.clamp(50, 90);
+    let of_limit = limit_mb.map(|mb| (mb * percent / 100) << 20);
+    let of_budget = (budget != 0).then(|| budget / 100 * percent);
     match (of_budget, of_limit) {
         (Some(b), Some(l)) => b.min(l),
         (Some(b), None) => b,
@@ -1034,12 +1046,12 @@ pub(crate) fn park_target_of(budget: u64, limit_mb: Option<u64>, given_mb: Optio
 /// The card's use (DXGI's figure) over which no texture block is made on it
 /// with [`park_on`] ([`park_target_of`]; `DARNER_TEX_PARK_CARD_MB` sets it).
 pub(crate) fn park_card_target() -> u64 {
-    static SET: std::sync::OnceLock<(Option<u64>, Option<u64>)> = std::sync::OnceLock::new();
-    let &(limit, given) = SET.get_or_init(|| {
+    static SET: std::sync::OnceLock<(Option<u64>, Option<u64>, u64)> = std::sync::OnceLock::new();
+    let &(limit, given, percent) = SET.get_or_init(|| {
         let mb = |name: &str| std::env::var(name).ok().and_then(|v| v.trim().parse::<u64>().ok()).filter(|mb| *mb > 0);
-        (mb("DARNER_VRAM_BUDGET_MB"), mb("DARNER_TEX_PARK_CARD_MB"))
+        (mb("DARNER_VRAM_BUDGET_MB"), mb("DARNER_TEX_PARK_CARD_MB"), mb("DARNER_TEXTURE_ROOM_PERCENT").unwrap_or(90))
     });
-    park_target_of(CARD_BUDGET.load(Ordering::Relaxed), limit, given)
+    park_target_with(CARD_BUDGET.load(Ordering::Relaxed), limit, given, percent)
 }
 
 /// Whether a card block may be made for a texture now ([`park_on`]): set by
@@ -2532,6 +2544,10 @@ mod tests {
         assert_eq!(park_target_of(0, Some(8192), None), (8192 * 9 / 10) * MB);
         assert_eq!(park_target_of(14_600 * MB, Some(8192), Some(12_000)), 12_000 * MB);
         assert_eq!(park_target_of(500 * MB, None, None), 1024 * MB);
+        // Frame generation loaded: the play settings' 80 % leaves it its room.
+        assert_eq!(park_target_with(10_800 * MB, None, None, 80), 10_800 * MB / 100 * 80);
+        assert_eq!(park_target_with(10_800 * MB, None, None, 100), 10_800 * MB / 100 * 90);
+        assert_eq!(park_target_with(10_800 * MB, Some(8192), None, 80), (8192 * 80 / 100) * MB);
     }
 
     #[test]

@@ -640,37 +640,52 @@ fn safe_start() -> bool {
 }
 
 /// The version of the settings file this build writes (`SETTINGS_VERSION_KEY`).
-const SETTINGS_VERSION: u32 = 1;
+const SETTINGS_VERSION: u32 = 2;
 /// A `DARNER_MENU_` name: kept in the file by the menu, never a switch of the run.
 const SETTINGS_VERSION_KEY: &str = "DARNER_MENU_SETTINGS_VERSION";
-/// The switches a file older than version 1 loses once, so this build's own
-/// defaults apply: how textures and the card's memory are handled. A line for
-/// one of them (set by hand from the list of switches, or by an older build)
-/// would keep the old behaviour, with its pop-in, blinking surfaces and wrong
-/// textures. Picture choices (resolution, ray tracing, presets) are never here.
-const RESET_AT_1: &[&str] = &[
-    "DARNER_TEX_PARK",
-    "DARNER_TEX_PARK_CARD_MB",
-    "DARNER_ALIAS_TARGETS",
-    "DARNER_SMALL_WHEN_FULL",
-    "DARNER_TEX_COMPACT",
-    "DARNER_TEX_DEFRAG",
-    "DARNER_TEX_RESIDENCY",
-    "DARNER_KEEP_SHOWN",
-    "DARNER_PAGE_BUFFERS",
-    "DARNER_PACK_SMALL",
-    "DARNER_SUBMIT_SPLIT",
-    "DARNER_OFF_LINE",
-    "DARNER_SWAP_BUFFERS",
-    "DARNER_AHEAD_CARD_KEEP",
-    "DARNER_INDIRECT_GIVE_BACK",
-    "DARNER_DEAD_RT_FAST",
-    "DARNER_ROOM_REAL",
-    "DARNER_TEXTURE_ROOM_PERCENT",
-    "DARNER_SAMPLED_EVICT",
-    "DARNER_SLOT_EVICT",
-    "DARNER_POOL_TRIM",
-];
+/// The player's own choices, which the one-time question never offers to remove: the
+/// picture (resolution, DLSS, ray tracing, frame generation, preset, texture quality, the
+/// video memory limit), the look (ambient light rows), controls and the stats panel. Every
+/// other `DARNER_...` line in the file is an engine switch: set by hand from the list of
+/// switches, saved by an older menu's advanced rows, or left by an older build. Those are
+/// what the question offers to remove, so the build's own defaults (the ones tested) apply.
+fn players_own(key: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        "DARNER_MENU_",
+        "DARNER_PANEL",
+        "DARNER_MNK",
+        "DARNER_MOUSE_",
+        "DARNER_WHEEL_",
+        "DARNER_MAP_DRAG_",
+        "DARNER_PAD_",
+    ];
+    const NAMES: &[&str] = &[
+        "DARNER_ADAPTER",
+        "DARNER_ADVISOR",
+        "DARNER_FPS_LINE",
+        "DARNER_FULLSCREEN",
+        "DARNER_CONTROLS",
+        "DARNER_NATIVE_MOUSE",
+        "DARNER_VEHICLE_AUTO_CENTER",
+        "DARNER_IME_ENGLISH",
+        "DARNER_PROMPTS",
+        "DARNER_GENERIC_PADS",
+        "DARNER_DUALSENSE",
+        "DARNER_DLSS_PRESET",
+        "DARNER_MOVIE_GATE",
+        "DARNER_MFG_UNLOCKER",
+        "DARNER_FORCE_MFG_RTX40",
+        "DARNER_TEXTURE_QUALITY",
+        "DARNER_VRAM_BUDGET_MB",
+        "DARNER_AMBIENT",
+        "DARNER_AMBIENT_SPECULAR",
+        "DARNER_AMBIENT_AIR",
+        "DARNER_WATER_LIGHT",
+        "DARNER_SHADOW_LIFT",
+        "DARNER_PROBE_NEUTRAL",
+    ];
+    PREFIXES.iter().any(|p| key.starts_with(p)) || NAMES.contains(&key)
+}
 
 /// What a settings file of `text` becomes for this build, and the lines taken
 /// out: `None` when it is of this version already (or newer). Every other
@@ -691,7 +706,7 @@ fn migrated(text: &str) -> Option<(String, Vec<String>)> {
     for line in text.lines() {
         match key_of(line) {
             Some(k) if k == SETTINGS_VERSION_KEY => {}
-            Some(k) if RESET_AT_1.contains(&k.as_str()) => gone.push(line.trim().to_owned()),
+            Some(k) if k.starts_with("DARNER_") && !players_own(&k) => gone.push(line.trim().to_owned()),
             _ => {
                 kept.push_str(line);
                 kept.push_str("\r\n");
@@ -703,7 +718,7 @@ fn migrated(text: &str) -> Option<(String, Vec<String>)> {
 }
 
 /// Brings the settings file up to this build's version, once: the switches of
-/// `RESET_AT_1` a player (or an older build) wrote are taken out, if the
+/// file that are not the player's own choices ([`players_own`]) are taken out, if the
 /// player says yes ([`ask_reset`]), so the build's defaults apply, the file as it was kept beside it
 /// (`darner-settings.txt.before-v1`). What to tell the player. A file that
 /// cannot be read or written is left alone.
@@ -734,7 +749,7 @@ fn migrate_settings(file: &Path) -> Vec<String> {
         return Vec::new();
     }
     let mut said = vec![format!(
-        "Settings updated for this version: {} line(s) about texture and video memory handling were removed so the new defaults apply (your file as it was: darner-settings.txt.before-v{SETTINGS_VERSION}):",
+        "Settings updated for this version: {} engine switch line(s) were removed so the tested defaults apply (your file as it was: darner-settings.txt.before-v{SETTINGS_VERSION}):",
         gone.len()
     )];
     said.extend(gone.iter().map(|l| format!("  {l}")));
@@ -750,7 +765,7 @@ fn ask_reset(gone: &[String]) -> bool {
     {
         use windows_sys::Win32::UI::WindowsAndMessaging::{IDYES, MB_ICONQUESTION, MB_SETFOREGROUND, MB_YESNO, MessageBoxW};
         let mut text = String::from(
-            "This version of Darner handles textures and video memory in a new way that fixes texture pop-in, blinking surfaces and wrong textures.\n\nYour settings file has lines from an earlier version, or set by hand, that would keep the old behaviour:\n\n",
+            "This version of Darner changes how textures and video memory are handled, and its built-in engine settings are the ones tested to work best with it.\n\nYour settings file has engine switches from an earlier version, or set by hand, that would override them:\n\n",
         );
         for line in gone.iter().take(24) {
             text.push_str("    ");
@@ -761,7 +776,7 @@ fn ask_reset(gone: &[String]) -> bool {
             text.push_str(&format!("    ... and {} more\n", gone.len() - 24));
         }
         text.push_str(
-            "\nRecommended: remove these lines so the new defaults apply. Nothing else in your settings changes, and your file is kept as darner-settings.txt.before-v1.\n\nYes: use the recommended settings.\nNo: keep my lines as they are.\n\nYou are asked this once.",
+            "\nRecommended: remove these lines so the tested defaults apply. Your picture, texture quality, video memory limit, frame generation, controls and stats panel choices are kept, and your file as it was is saved as darner-settings.txt.before-v2.\n\nYes: use the recommended settings.\nNo: keep my lines as they are.\n\nYou are asked this once.",
         );
         let wide = |t: &str| t.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
         let (text, caption) = (wide(&text), wide("Darner: recommended settings"));
@@ -1966,20 +1981,26 @@ pub(crate) fn hold_window() {
 mod tests {
     use super::*;
 
-    /// An older settings file loses the texture and memory switches once and
+    /// An older settings file loses its engine switches once (if the player says yes) and
     /// keeps every other line; a file of this version is left as it is.
     #[test]
-    fn an_older_settings_file_loses_the_memory_switches_once() {
-        let old = "# Saved\r\nDARNER_MENU_RES=1440\r\nDARNER_ALIAS_TARGETS=0\r\nDARNER_TEX_PARK=\r\nDARNER_AMBIENT=0.8\r\n";
+    fn an_older_settings_file_loses_its_engine_switches_once() {
+        let old = "# Saved\r\nDARNER_MENU_RES=1440\r\nDARNER_ALIAS_TARGETS=0\r\nDARNER_TEX_PARK=\r\nDARNER_AMBIENT=0.8\r\nDARNER_RELAY=2\r\nDARNER_TEXTURE_QUALITY=half\r\nDARNER_PANEL_SEE=25\r\n";
         let (new, gone) = migrated(old).unwrap();
-        assert_eq!(new, "# Saved\r\nDARNER_MENU_RES=1440\r\nDARNER_AMBIENT=0.8\r\nDARNER_MENU_SETTINGS_VERSION=1\r\n");
-        assert_eq!(gone, ["DARNER_ALIAS_TARGETS=0", "DARNER_TEX_PARK="]);
+        assert_eq!(
+            new,
+            "# Saved\r\nDARNER_MENU_RES=1440\r\nDARNER_AMBIENT=0.8\r\nDARNER_TEXTURE_QUALITY=half\r\nDARNER_PANEL_SEE=25\r\nDARNER_MENU_SETTINGS_VERSION=2\r\n"
+        );
+        assert_eq!(gone, ["DARNER_ALIAS_TARGETS=0", "DARNER_TEX_PARK=", "DARNER_RELAY=2"]);
         assert!(migrated(&new).is_none());
         // Set by hand again afterwards: the player's line stays.
         assert!(migrated(&format!("{new}DARNER_ALIAS_TARGETS=0\r\n")).is_none());
+        // A file of version 1 (the test build's question) is asked once more: the rule is wider now.
+        let (again, more) = migrated("DARNER_MENU_SETTINGS_VERSION=1\r\nDARNER_THIN=1\r\nDARNER_MENU_RT=off\r\n").unwrap();
+        assert_eq!((again.as_str(), more), ("DARNER_MENU_RT=off\r\nDARNER_MENU_SETTINGS_VERSION=2\r\n", vec!["DARNER_THIN=1".to_owned()]));
         // Nothing to take out: only the version is added.
         let (plain, none) = migrated("DARNER_MENU_RES=1440\r\n").unwrap();
-        assert_eq!((plain.as_str(), none.len()), ("DARNER_MENU_RES=1440\r\nDARNER_MENU_SETTINGS_VERSION=1\r\n", 0));
+        assert_eq!((plain.as_str(), none.len()), ("DARNER_MENU_RES=1440\r\nDARNER_MENU_SETTINGS_VERSION=2\r\n", 0));
     }
 
     /// RAY TRACING goes to the card's ray tracing cores where it has them, unless the switch
