@@ -6634,6 +6634,24 @@ impl HostHeap {
                     }
                 }
             }
+            // A buffer view written over a buffer view: the slot goes on
+            // showing the old one until a draw or the pass makes the new
+            // (`VICTORY_KEEP_BUFFERS=1`; off). Made null here, a shader that
+            // picks the slot by index before then reads nothing from it: at
+            // a hotel car park, standing still, whole groups of plants and
+            // their shadows were gone for one picture 2 to 3 times in three
+            // minutes (17 recordings of the window, RTX 5090, Series X
+            // profile), and not once in 17 minutes with the old view kept.
+            if later
+                && !self.sampler
+                && view.is_buffer()
+                && crate::asked_for!("VICTORY_KEEP_BUFFERS")
+                && view_at(shown as u32, (shown >> 32) as u32).is_some_and(|old| old.is_buffer())
+            {
+                drop(held);
+                self.unmake_stale(index, stale);
+                return Some((view, already_tabled));
+            }
             // A texture made while lists sent before it may still run: those
             // read this slot by index, and must not find it ([`show_new_later`]).
             // The slot shows what it showed (or the neutral texture), and the
