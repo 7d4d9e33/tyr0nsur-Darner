@@ -24,8 +24,8 @@ jobs:
           REPLY: |
             Please attach both logs from the run that went wrong. Without them we can only guess. Paste `%LOCALAPPDATA%` into the address bar of File Explorer to get there.
 
-            1. The play log, in `%LOCALAPPDATA%\victory\logs\`: the newest `victory-nvidia-play-<date>-<time>-<number>.log` (from `victory.exe`) or `victory-nvidia-<date>-<time>.log` (from the script launcher). The window shows its path at the start, on the line `Log: ...`.
-            2. The crash log: `%LOCALAPPDATA%\VIctory\data\7952987A\crashes.log`, and, if there is one from that run, the newest `victory-<date>-<time>-<number>.crash.log` in `%LOCALAPPDATA%\VIctory\data\7952987A\temp\`.
+            1. The play log, in `%LOCALAPPDATA%\darner\logs\`: the newest `darner-play-<date>-<time>-<number>.log` (from `darner.exe`) or `darner-nvidia-<date>-<time>.log` (from the script launcher). The window shows its path at the start, on the line `Log: ...`.
+            2. The crash log: `%LOCALAPPDATA%\Darner\data\7952987A\crashes.log`, and, if there is one from that run, the newest `darner-<date>-<time>-<number>.crash.log` in `%LOCALAPPDATA%\Darner\data\7952987A\temp\`.
 
             Also say which GPU you have and which Windows version (10 or 11).
 
@@ -36,7 +36,7 @@ jobs:
             const p = context.payload;
             // An attached file (GitHub's upload links) or pasted log lines count as logs.
             const hasLogs = (text) => /https:\/\/github\.com\/(user-attachments\/files|[^\/\s]+\/[^\/\s]+\/files)\//.test(text || '') ||
-              /victory_gpu::|victory_hle::|unhandled exception|crashes\.log:|\b(INFO|WARN|ERROR)\s+victory|\.(dll|exe)\+0x[0-9a-f]+|\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d/i.test(text || '');
+              /darner_gpu::|darner_hle::|unhandled exception|crashes\.log:|\b(INFO|WARN|ERROR)\s+darner|\.(dll|exe)\+0x[0-9a-f]+|\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d/i.test(text || '');
             const unlabel = async (issue_number) => {
               try {
                 await github.rest.issues.removeLabel({ owner, repo, issue_number, name: 'needs-logs' });

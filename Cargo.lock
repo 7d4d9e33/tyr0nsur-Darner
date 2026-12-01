@@ -647,7 +647,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
-name = "victory"
+name = "darner"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -655,19 +655,19 @@ dependencies = [
  "clap",
  "memchr",
  "tempfile",
- "victory-core",
- "victory-formats",
- "victory-game",
- "victory-hle",
- "victory-loader",
- "victory-pe",
- "victory-shader",
+ "darner-core",
+ "darner-formats",
+ "darner-game",
+ "darner-hle",
+ "darner-loader",
+ "darner-pe",
+ "darner-shader",
  "walkdir",
  "windows-sys",
 ]
 
 [[package]]
-name = "victory-core"
+name = "darner-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -679,25 +679,25 @@ dependencies = [
 ]
 
 [[package]]
-name = "victory-formats"
+name = "darner-formats"
 version = "0.1.0"
 
 [[package]]
-name = "victory-game"
+name = "darner-game"
 version = "0.1.0"
 dependencies = [
  "memchr",
  "thiserror",
  "tracing",
- "victory-core",
- "victory-formats",
- "victory-loader",
+ "darner-core",
+ "darner-formats",
+ "darner-loader",
  "windows-sys",
  "zlib-rs",
 ]
 
 [[package]]
-name = "victory-gpu"
+name = "darner-gpu"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -705,29 +705,29 @@ dependencies = [
  "mimalloc",
  "tempfile",
  "tracing",
- "victory-formats",
- "victory-pipeline",
- "victory-shader",
- "victory-simd",
+ "darner-formats",
+ "darner-pipeline",
+ "darner-shader",
+ "darner-simd",
  "windows",
  "windows-sys",
  "zlib-rs",
 ]
 
 [[package]]
-name = "victory-hle"
+name = "darner-hle"
 version = "0.1.0"
 dependencies = [
  "opus-pure",
  "tempfile",
  "tracing",
  "tracing-subscriber",
- "victory-core",
- "victory-formats",
- "victory-gpu",
- "victory-loader",
- "victory-pe",
- "victory-simd",
+ "darner-core",
+ "darner-formats",
+ "darner-gpu",
+ "darner-loader",
+ "darner-pe",
+ "darner-simd",
  "windows",
  "windows-core",
  "windows-sys",
@@ -735,7 +735,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "victory-loader"
+name = "darner-loader"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -743,13 +743,13 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tracing",
- "victory-core",
- "victory-pe",
+ "darner-core",
+ "darner-pe",
  "windows-sys",
 ]
 
 [[package]]
-name = "victory-pe"
+name = "darner-pe"
 version = "0.1.0"
 dependencies = [
  "object",
@@ -757,18 +757,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "victory-pipeline"
+name = "darner-pipeline"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "blake3",
  "tempfile",
  "tracing",
- "victory-core",
+ "darner-core",
 ]
 
 [[package]]
-name = "victory-shader"
+name = "darner-shader"
 version = "0.1.0"
 dependencies = [
  "blake3",
@@ -779,7 +779,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "victory-simd"
+name = "darner-simd"
 version = "0.1.0"
 dependencies = [
  "tracing",

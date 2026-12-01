@@ -13,16 +13,16 @@ publish = false
 
 [workspace.dependencies]
 # Internal crates
-victory-core = { path = "crates/victory-core" }
-victory-pe = { path = "crates/victory-pe" }
-victory-loader = { path = "crates/victory-loader" }
-victory-hle = { path = "crates/victory-hle" }
-victory-gpu = { path = "crates/victory-gpu" }
-victory-shader = { path = "crates/victory-shader" }
-victory-formats = { path = "crates/victory-formats" }
-victory-pipeline = { path = "crates/victory-pipeline" }
-victory-game = { path = "crates/victory-game" }
-victory-simd = { path = "crates/victory-simd" }
+darner-core = { path = "crates/darner-core" }
+darner-pe = { path = "crates/darner-pe" }
+darner-loader = { path = "crates/darner-loader" }
+darner-hle = { path = "crates/darner-hle" }
+darner-gpu = { path = "crates/darner-gpu" }
+darner-shader = { path = "crates/darner-shader" }
+darner-formats = { path = "crates/darner-formats" }
+darner-pipeline = { path = "crates/darner-pipeline" }
+darner-game = { path = "crates/darner-game" }
+darner-simd = { path = "crates/darner-simd" }
 
 # External crates
 anyhow = "1.0.104"
@@ -79,7 +79,7 @@ lto = "fat"
 codegen-units = 1
 
 # The development build: release code generation plus the `diagnostics`
-# feature (`cargo build --profile diag -p victory --features diagnostics`),
+# feature (`cargo build --profile diag -p darner --features diagnostics`),
 # kept in its own folder so it does not evict the plain release build.
 [profile.diag]
 inherits = "release"

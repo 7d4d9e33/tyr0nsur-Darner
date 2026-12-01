@@ -4,6 +4,8 @@ This repository was restarted with a single first commit on 2026-12-01. The code
 everyone below, who wrote the commits of the history before that, and of the projects named in
 the README's Credits section. Thank you.
 
+The name Darner was suggested by [u/Virtual_Spare_3037](https://www.reddit.com/user/Virtual_Spare_3037/).
+
 - 0x4e454f
 - 0xkn0wh3r3
 - 101Leafy
@@ -374,11 +376,11 @@ the README's Credits section. Thank you.
 - Vanthys
 - Vax
 - VI Personal
-- VIctory contributor
-- VIctory performance research
-- victory-4060
-- victory-contributor
-- Victorywillbeours222
+- Darner contributor
+- Darner performance research
+- darner-4060
+- darner-contributor
+- Darnerwillbeours222
 - vilanxVI
 - vilaris
 - viper-community
