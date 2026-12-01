@@ -6424,7 +6424,7 @@ fn try_host_texture(
         return Err(e);
     }
     if let Some(t) = &texture {
-        if !reserved && crate::cardledger::on() {
+        if !reserved && crate::cardledger::counting() {
             // (A reserved texture has no memory of its own: its tiles are
             // counted with the heaps they come from.)
             let kind = if d.flags & DEPTH != 0 {

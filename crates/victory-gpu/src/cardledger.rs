@@ -21,9 +21,9 @@
 //! [`Kind::Shared`], beside the sum, for comparison with DXGI's other figure.
 //!
 //! Not counted, and so in "unaccounted": what the driver holds for itself
-//! (pipelines, shaders, descriptor heaps, command allocators, page tables),
-//! what DLSS and Streamline make inside their own libraries, and resources
-//! of creation sites that are not told here.
+//! (pipelines, shaders, command allocators, page tables), what DLSS and
+//! Streamline make inside their own libraries, and resources of creation
+//! sites that are not told here.
 //!
 //! The shared kind is also split by where its memory was made ([`Origin`]:
 //! the heap type, a resource of its own or a block) and what it is for
@@ -33,9 +33,12 @@
 //! (`crate::pool`) has no notice of its own: its block counts it, under the
 //! block's origin, with no use.
 //!
-//! Off by default; `VICTORY_CARD_LEDGER=1` turns it on. Every call returns
-//! at once when it is off. [`report`], called once a frame, logs the kinds
-//! every 600 frames.
+//! On by default in lightweight summary mode (`summary_line`, every 5 s with
+//! the 6-bucket block fill and window ask-span lines, without tracking
+//! per-object `OBJECTS` entries or frame `touch`). `VICTORY_CARD_LEDGER=0`
+//! turns it off (`counting()` returns false at once).
+//! `VICTORY_CARD_LEDGER=1` turns on the full 600-frame report ([`report`],
+//! waste line, largest/unused objects, and targets census).
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering::Relaxed};
@@ -98,6 +101,12 @@ pub(crate) enum Kind {
     Indirect,
     /// The swap chain's back buffers and their stand-ins.
     SwapChain,
+    /// Shader-visible descriptor heaps (`descriptors`): the view and sampler
+    /// heaps draws bind, and our own passes' small ones.
+    DescriptorHeap,
+    /// Textures we make for Streamline (`streamline::texture`). What DLSS and
+    /// frame generation make inside themselves stays uncounted.
+    Streamline,
     /// What another library made on the device, where it says how much.
     External,
     /// Card memory the CPU maps that no caller named.
@@ -108,7 +117,7 @@ pub(crate) enum Kind {
     Shared,
 }
 
-const KINDS: usize = 30;
+const KINDS: usize = 32;
 
 const NAMES: [(Kind, &str); KINDS] = [
     (Kind::BufferCopy, "buffer-copy"),
@@ -137,6 +146,8 @@ const NAMES: [(Kind, &str); KINDS] = [
     (Kind::UavPool, "uav-pool"),
     (Kind::Indirect, "indirect"),
     (Kind::SwapChain, "swap-chain"),
+    (Kind::DescriptorHeap, "descriptor-heap"),
+    (Kind::Streamline, "streamline"),
     (Kind::External, "external"),
     (Kind::OtherMapped, "other-mapped"),
     (Kind::OtherLocal, "other-local"),
@@ -570,23 +581,55 @@ fn top_lines(frame: u64, entries: &[Entry]) -> Vec<String> {
     out
 }
 
-/// Whether the ledger is kept (`VICTORY_CARD_LEDGER=1`).
-pub(crate) fn on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        let on = std::env::var_os("VICTORY_CARD_LEDGER").is_some_and(|v| v == "1");
-        if on {
-            tracing::info!("card ledger: the card's memory this process allocates is counted by kind, a report every 600 frames (VICTORY_CARD_LEDGER=1)");
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Mode {
+    Off,
+    Summary,
+    Full,
+}
+
+fn parse_mode(val: Option<&std::ffi::OsStr>) -> Mode {
+    match val {
+        Some(v) if v == "0" => Mode::Off,
+        Some(v) if v == "1" => Mode::Full,
+        _ => Mode::Summary,
+    }
+}
+
+fn mode() -> Mode {
+    static MODE: OnceLock<Mode> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        let m = parse_mode(std::env::var_os("VICTORY_CARD_LEDGER").as_deref());
+        match m {
+            Mode::Off => {}
+            Mode::Summary => {
+                tracing::info!("card ledger: counting by kind with a 5 s summary (VICTORY_CARD_LEDGER=0: off, =1: full 600-frame report)");
+            }
+            Mode::Full => {
+                tracing::info!("card ledger: the card's memory this process allocates is counted by kind, a report every 600 frames (VICTORY_CARD_LEDGER=1)");
+            }
         }
-        on
+        m
     })
+}
+
+/// Whether the full 600-frame ledger report and per-object tracking are active
+/// (`VICTORY_CARD_LEDGER=1`).
+pub(crate) fn on() -> bool {
+    mode() == Mode::Full
+}
+
+/// Whether resources and heaps are counted by kind (active by default in
+/// summary mode and in full mode; off only with `VICTORY_CARD_LEDGER=0`).
+pub(crate) fn counting() -> bool {
+    mode() != Mode::Off
 }
 
 /// One resource of `bytes` of kind `kind` was made. (For what has no object of
 /// the host to hang the count on; nothing needs it yet.)
 #[allow(dead_code)]
 pub(crate) fn add(kind: Kind, bytes: u64) {
-    if on() {
+    if counting() {
         LEDGER.add(kind, bytes);
     }
 }
@@ -595,7 +638,7 @@ pub(crate) fn add(kind: Kind, bytes: u64) {
 /// the host to hang the count on; nothing needs it yet.)
 #[allow(dead_code)]
 pub(crate) fn sub(kind: Kind, bytes: u64) {
-    if on() {
+    if counting() {
         LEDGER.sub(kind, bytes);
     }
 }
@@ -603,14 +646,14 @@ pub(crate) fn sub(kind: Kind, bytes: u64) {
 /// A resource cut from a pooled block took `bytes` of it: they move from
 /// the block's kind `spare` to `used`.
 pub(crate) fn place(spare: Kind, used: Kind, bytes: u64) {
-    if on() {
+    if counting() {
         LEDGER.place(spare, used, bytes);
     }
 }
 
 /// The resource is gone and its `bytes` are the block's again.
 pub(crate) fn unplace(spare: Kind, used: Kind, bytes: u64) {
-    if on() {
+    if counting() {
         LEDGER.unplace(spare, used, bytes);
     }
 }
@@ -618,7 +661,7 @@ pub(crate) fn unplace(spare: Kind, used: Kind, bytes: u64) {
 /// A kind that is one figure (the swap chain): `count` resources of `bytes`
 /// in all, replacing what was told before.
 pub(crate) fn set(kind: Kind, bytes: u64, count: u64) {
-    if on() {
+    if counting() {
         LEDGER.set(kind, bytes, count);
     }
 }
@@ -626,6 +669,8 @@ pub(crate) fn set(kind: Kind, bytes: u64, count: u64) {
 /// Bytes counted while it lives: they are taken from its kind when it is
 /// dropped. The kind may change meanwhile ([`Held::retag`]).
 pub(crate) struct Held {
+    #[cfg(test)]
+    ledger: &'static Ledger,
     kind: AtomicU8,
     bytes: u64,
     /// Of `bytes`, those its callers asked for ([`Ledger::add_asked`]).
@@ -636,22 +681,45 @@ pub(crate) struct Held {
 }
 
 impl Held {
-    /// Counts `bytes` as `kind` in the process's ledger, on or off: callers
-    /// ask [`on`] first. Of the shared kind, also under `origin` and use
+    /// Counts `bytes` as `kind` in `ledger`, on or off: callers ask
+    /// [`counting`] first. Of the shared kind, also under `origin` and use
     /// `usage` ([`Use`], a kind's number, or [`UNNAMED`]).
-    #[cfg_attr(not(test), allow(dead_code))]
-    fn new(kind: Kind, bytes: u64, origin: Origin, usage: u8) -> Held {
-        Held::new_asked(kind, bytes, bytes, origin, usage)
+    #[cfg(test)]
+    fn new_in(ledger: &'static Ledger, kind: Kind, bytes: u64, origin: Origin, usage: u8) -> Held {
+        Held::new_asked_on(ledger, kind, bytes, bytes, origin, usage)
     }
 
-    /// [`Held::new`] of a resource whose callers asked for `asked` of its bytes.
-    fn new_asked(kind: Kind, bytes: u64, asked: u64, origin: Origin, usage: u8) -> Held {
+    #[cfg(test)]
+    fn new_asked_in(ledger: &'static Ledger, kind: Kind, bytes: u64, asked: u64, origin: Origin, usage: u8) -> Held {
+        Held::new_asked_on(ledger, kind, bytes, asked, origin, usage)
+    }
+
+    fn new_asked_on(ledger: &'static Ledger, kind: Kind, bytes: u64, asked: u64, origin: Origin, usage: u8) -> Held {
         let asked = asked.min(bytes);
-        LEDGER.add_asked(kind, bytes, asked);
+        ledger.add_asked(kind, bytes, asked);
         if kind == Kind::Shared {
-            LEDGER.shared_add(origin, usage, bytes);
+            ledger.shared_add(origin, usage, bytes);
         }
-        Held { kind: AtomicU8::new(kind as u8), bytes, asked: AtomicU64::new(asked), origin, usage: AtomicU8::new(usage) }
+        Held {
+            #[cfg(test)]
+            ledger,
+            kind: AtomicU8::new(kind as u8),
+            bytes,
+            asked: AtomicU64::new(asked),
+            origin,
+            usage: AtomicU8::new(usage),
+        }
+    }
+
+    fn ledger(&self) -> &'static Ledger {
+        #[cfg(test)]
+        {
+            self.ledger
+        }
+        #[cfg(not(test))]
+        {
+            &LEDGER
+        }
     }
 
     /// Its callers asked for `asked` of its bytes (at most all of them).
@@ -659,7 +727,7 @@ impl Held {
     fn set_asked(&self, asked: u64) {
         let asked = asked.min(self.bytes);
         let before = self.asked.swap(asked, Relaxed);
-        LEDGER.asked_by(self.kind(), asked, before);
+        self.ledger().asked_by(self.kind(), asked, before);
     }
 
     /// Of the shared kind: it is for `usage` from now on. (Of the others: nothing.)
@@ -669,8 +737,8 @@ impl Held {
         }
         let before = self.usage.swap(usage, Relaxed);
         if before != usage {
-            LEDGER.shared_sub(self.origin, before, self.bytes);
-            LEDGER.shared_add(self.origin, usage, self.bytes);
+            self.ledger().shared_sub(self.origin, before, self.bytes);
+            self.ledger().shared_add(self.origin, usage, self.bytes);
         }
     }
 
@@ -680,23 +748,23 @@ impl Held {
 
     fn retag(&self, to: Kind) {
         let from = NAMES[usize::from(self.kind.swap(to as u8, Relaxed)).min(KINDS - 1)].0;
-        LEDGER.moved_asked(from, to, self.bytes, self.asked.load(Relaxed));
+        self.ledger().moved_asked(from, to, self.bytes, self.asked.load(Relaxed));
     }
 }
 
 impl Drop for Held {
     fn drop(&mut self) {
         let kind = self.kind();
-        LEDGER.sub_asked(kind, self.bytes, self.asked.load(Relaxed));
+        self.ledger().sub_asked(kind, self.bytes, self.asked.load(Relaxed));
         if kind == Kind::Shared {
-            LEDGER.shared_sub(self.origin, self.usage.load(Relaxed), self.bytes);
+            self.ledger().shared_sub(self.origin, self.usage.load(Relaxed), self.bytes);
         }
     }
 }
 
 #[cfg(windows)]
 mod object {
-    use super::{Held, Kind, Origin, UNNAMED, Use, on};
+    use super::{Held, Kind, Origin, UNNAMED, Use};
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicU32, Ordering};
     use windows::Win32::Graphics::Direct3D12::*;
@@ -750,7 +818,9 @@ mod object {
             let left = (*this.cast::<Notice>()).references.fetch_sub(1, Ordering::AcqRel) - 1;
             if left == 0 {
                 let notice = Box::from_raw(this.cast::<Notice>());
-                super::leave(notice.key, notice.serial);
+                if notice.serial != 0 {
+                    super::leave(notice.key, notice.serial);
+                }
                 drop(notice);
             }
             left
@@ -770,11 +840,30 @@ mod object {
         shape: super::Shape,
         at: &'static std::panic::Location<'static>,
     ) {
-        let serial = super::enter(key, kind, bytes, shape, at, crate::frame::current());
+        hang_on(&super::LEDGER, object, kind, (bytes, asked), origin, usage, key, shape, at);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn hang_on(
+        ledger: &'static super::Ledger,
+        object: &ID3D12Object,
+        kind: Kind,
+        (bytes, asked): (u64, u64),
+        origin: Origin,
+        usage: u8,
+        key: usize,
+        shape: super::Shape,
+        at: &'static std::panic::Location<'static>,
+    ) {
+        let serial = if super::on() {
+            super::enter(key, kind, bytes, shape, at, crate::frame::current())
+        } else {
+            0
+        };
         let notice = Box::into_raw(Box::new(Notice {
             methods: &NOTICE.0,
             references: AtomicU32::new(1),
-            held: Held::new_asked(kind, bytes, asked, origin, usage),
+            held: Held::new_asked_on(ledger, kind, bytes, asked, origin, usage),
             key,
             serial,
         }));
@@ -830,7 +919,7 @@ mod object {
     /// a resource of its description takes, until it goes.
     #[track_caller]
     pub(crate) fn made(device: &ID3D12Device, resource: &ID3D12Resource, kind: Kind) {
-        if !on() {
+        if !super::counting() {
             return;
         }
         let at = std::panic::Location::caller();
@@ -868,7 +957,7 @@ mod object {
     /// until it goes.
     #[track_caller]
     pub(crate) fn heap(heap: &ID3D12Heap, kind: Kind) {
-        if !on() {
+        if !super::counting() {
             return;
         }
         let at = std::panic::Location::caller();
@@ -888,6 +977,55 @@ mod object {
         );
     }
 
+    /// A descriptor heap of ours was made. Only shader-visible heaps take the
+    /// card's memory: their descriptors times the device's size of one. Others
+    /// are the process's (`procmem`).
+    #[track_caller]
+    pub(crate) fn descriptors(heap: &ID3D12DescriptorHeap) {
+        if !super::counting() {
+            return;
+        }
+        count_descriptors(&super::LEDGER, heap, std::panic::Location::caller());
+    }
+
+    #[cfg(test)]
+    #[track_caller]
+    pub(super) fn descriptors_in(ledger: &'static super::Ledger, heap: &ID3D12DescriptorHeap) {
+        count_descriptors(ledger, heap, std::panic::Location::caller());
+    }
+
+    fn count_descriptors(ledger: &'static super::Ledger, heap: &ID3D12DescriptorHeap, at: &'static std::panic::Location<'static>) {
+        // SAFETY: a live descriptor heap.
+        let desc = unsafe { heap.GetDesc() };
+        if desc.Flags.0 & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE.0 == 0 {
+            return;
+        }
+        let mut device: Option<ID3D12Device> = None;
+        // SAFETY: as above; the device is the heap's own.
+        if unsafe { heap.GetDevice(&mut device) }.is_err() {
+            return;
+        }
+        let Some(device) = device else { return };
+        // SAFETY: a plain query of the device.
+        let step = unsafe { device.GetDescriptorHandleIncrementSize(desc.Type) };
+        let bytes = u64::from(desc.NumDescriptors) * u64::from(step);
+        if bytes > 0
+            && let Ok(object) = heap.cast::<ID3D12Object>()
+        {
+            hang_on(
+                ledger,
+                &object,
+                Kind::DescriptorHeap,
+                (bytes, bytes),
+                Origin::Other,
+                UNNAMED,
+                heap.as_raw() as usize,
+                super::Shape::default(),
+                at,
+            );
+        }
+    }
+
     /// A resource or heap counted before is of kind `kind` from now on.
     /// Nothing happens to one that was never counted, or that is counted as
     /// mapped card memory (its heap type decided that). One counted as
@@ -895,7 +1033,7 @@ mod object {
     /// title buffer's copy the card had no room for.
     #[track_caller]
     pub(crate) fn retag(object: &impl Interface, kind: Kind) {
-        if !on() {
+        if !super::counting() {
             return;
         }
         let at = std::panic::Location::caller();
@@ -906,7 +1044,9 @@ mod object {
                 held.set_use(kind as u8);
             } else if mapped(now) == mapped(kind) {
                 held.retag(kind);
-                super::entry_retagged(notice.key, notice.serial, kind, at, crate::frame::current());
+                if notice.serial != 0 {
+                    super::entry_retagged(notice.key, notice.serial, kind, at, crate::frame::current());
+                }
             }
         });
     }
@@ -916,7 +1056,7 @@ mod object {
     /// pool's size): what it takes past that is the card's waste in the
     /// ledger's line of it. Nothing for an object that was never counted.
     pub(crate) fn asked(object: &impl Interface, bytes: u64) {
-        if !on() {
+        if !super::counting() {
             return;
         }
         with_held(object, |notice| notice.held.set_asked(bytes));
@@ -926,7 +1066,7 @@ mod object {
     /// Nothing happens to one counted otherwise, or not counted (a buffer
     /// cut from a block: its block counts it).
     pub(crate) fn shared_use(object: &impl Interface, usage: Use) {
-        if !on() {
+        if !super::counting() {
             return;
         }
         with_held(object, |notice| notice.held.set_use(usage as u8));
@@ -955,7 +1095,7 @@ mod object {
     /// (What a frame-generation proxy keeps beside them is not known here.)
     #[track_caller]
     pub(crate) fn swap_chain(device: &ID3D12Device, width: u32, height: u32, format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT, buffers: u32) {
-        if !on() {
+        if !super::counting() {
             return;
         }
         let at = std::panic::Location::caller();
@@ -974,11 +1114,13 @@ mod object {
         let info = unsafe { device.GetResourceAllocationInfo(0, &[desc]) };
         if info.SizeInBytes != u64::MAX {
             super::set(Kind::SwapChain, info.SizeInBytes * u64::from(buffers), u64::from(buffers));
-            // One entry for all the back buffers (no object of ours to hang
-            // it on): told again, it replaces what was there.
-            let mut shape = shape_of(&desc);
-            shape.depth = buffers;
-            super::enter(SWAP_CHAIN_KEY, Kind::SwapChain, info.SizeInBytes * u64::from(buffers), shape, at, crate::frame::current());
+            if super::on() {
+                // One entry for all the back buffers (no object of ours to hang
+                // it on): told again, it replaces what was there.
+                let mut shape = shape_of(&desc);
+                shape.depth = buffers;
+                super::enter(SWAP_CHAIN_KEY, Kind::SwapChain, info.SizeInBytes * u64::from(buffers), shape, at, crate::frame::current());
+            }
         }
     }
 
@@ -1000,14 +1142,14 @@ mod object {
 }
 
 #[cfg(windows)]
-pub(crate) use object::{asked, heap, made, retag, shared_use, swap_chain};
+pub(crate) use object::{asked, descriptors, heap, made, retag, shared_use, swap_chain};
 
 /// Of kind `kind`, `plus` bytes more and `minus` fewer are asked for while
 /// what the card takes stays: a slot of `crate::pack` cut from, or given
 /// back to, a buffer counted whole.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn asked_by(kind: Kind, plus: u64, minus: u64) {
-    if on() {
+    if counting() {
         LEDGER.asked_by(kind, plus, minus);
     }
 }
@@ -1052,6 +1194,8 @@ pub(crate) fn report(frame: u64, memory: Option<[u64; 4]>) {
     }
     #[cfg(windows)]
     tracing::info!("{}", crate::pool::ledger_line());
+    #[cfg(windows)]
+    log_pool_and_window_lines(crate::pool::texture_census());
     // The largest objects of the kinds past what the console holds, and how
     // long each was not used; then what the title's targets are on the host.
     let entries: Vec<Entry> = objects().as_ref().map(|map| map.values().copied().collect()).unwrap_or_default();
@@ -1062,6 +1206,85 @@ pub(crate) fn report(frame: u64, memory: Option<[u64; 4]>) {
     for line in crate::resource::card_ledger_targets(frame) {
         tracing::info!("{line}");
     }
+}
+
+/// Every 5 s in lightweight summary mode (when [`counting`] is active, unless
+/// `VICTORY_CARD_LEDGER=0`): logs the per-kind and shared lines, 6-bucket
+/// pool fill lines, and the window ask-span line without touching `OBJECTS`.
+#[cfg(windows)]
+pub(crate) fn summary_line() {
+    if !counting() {
+        return;
+    }
+    let Some(memory) = crate::host::host().and_then(|h| h.video_memory()) else { return };
+    let mut samples = LEDGER.samples();
+    let tex = crate::pool::texture_census();
+    if let Some(tc) = tex {
+        split_spare(&mut samples, [tc.fill[0], tc.fill_free[0]]);
+    }
+    for line in lines(crate::frame::current(), &samples, &LEDGER.shared_samples(), Some(memory)) {
+        tracing::info!("{line}");
+    }
+    log_pool_and_window_lines(tex);
+}
+
+#[cfg(windows)]
+fn log_pool_and_window_lines(tex: Option<crate::pool::BlockCensus>) {
+    tracing::info!(
+        "{}",
+        tex.map_or_else(|| "card ledger texture blocks: busy".to_owned(), |c| pool_fill_line("texture", c))
+    );
+    if let Some(pc) = crate::pool::parked_texture_census()
+        && pc.blocks > 0
+    {
+        tracing::info!("{}", pool_fill_line("parked texture", pc));
+    }
+    tracing::info!(
+        "{}",
+        crate::pool::shared_census()
+            .map_or_else(|| "card ledger shared buffer blocks: busy".to_owned(), |c| pool_fill_line("shared buffer", c))
+    );
+    tracing::info!("{}", windows_line(crate::shadow::window_reach(), crate::shadow::taken_over_held()));
+}
+
+#[cfg(windows)]
+fn pool_fill_line(name: &str, c: crate::pool::BlockCensus) -> String {
+    let held = c.bytes.saturating_sub(c.free).saturating_sub(c.resting);
+    let join = |v: [u64; 6]| v.map(|n| n.to_string()).join("/");
+    let mut line = format!(
+        "card ledger {name} blocks: {} holding {} MB ({} live, {} free, {} resting); fill {} (MB free {})",
+        c.blocks,
+        mb(c.bytes),
+        mb(held),
+        mb(c.free),
+        mb(c.resting),
+        join(c.fill),
+        join(c.fill_free.map(mb)),
+    );
+    line.truncate(LINE - 1);
+    line
+}
+
+#[cfg(windows)]
+fn windows_line(w: crate::shadow::WindowSpan, taken_over: (u64, u64)) -> String {
+    let share = |part: u64, of: u64| part.saturating_mul(100).checked_div(of).unwrap_or(0);
+    let [n, bytes, span] = w.sized;
+    let [un, ubytes, to_end, between] = w.unsized_asked;
+    let mut line = format!(
+        "card ledger windows: sized {n} ({} MB, {}% in span); unsized {un} ({} MB, {}% to end, {}% between); never {} ({} MB); \
+         taken over {} ({} MB)",
+        mb(bytes),
+        share(span, bytes),
+        mb(ubytes),
+        share(to_end, ubytes),
+        share(between, ubytes),
+        w.never[0],
+        mb(w.never[1]),
+        taken_over.0,
+        mb(taken_over.1),
+    );
+    line.truncate(LINE - 1);
+    line
 }
 
 /// Takes the slack out of the spare texture blocks' figure: of the bytes no
@@ -1131,7 +1354,7 @@ fn local(samples: &[Sample; KINDS]) -> u64 {
 }
 
 fn mb(bytes: u64) -> u64 {
-    (bytes + (1 << 19)) >> 20
+    bytes.saturating_add(1 << 19) >> 20
 }
 
 /// The report: the sums beside DXGI's figures, then the kinds that hold
@@ -1250,17 +1473,18 @@ mod tests {
 
     #[test]
     fn asked_bytes_move_with_the_kind_and_leave_with_the_holder() {
-        let held = Held::new_asked(Kind::AheadStore, 65536, 65536, Origin::Other, UNNAMED);
-        let before = LEDGER.askeds();
+        static L: Ledger = Ledger::new();
+        let held = Held::new_asked_in(&L, Kind::AheadStore, 65536, 65536, Origin::Other, UNNAMED);
+        let before = L.askeds();
         held.retag(Kind::BufferCopy);
         held.set_asked(1000);
-        let after = LEDGER.askeds();
+        let after = L.askeds();
         assert_eq!(before[Kind::AheadStore as usize] - after[Kind::AheadStore as usize], 65536);
         assert_eq!(after[Kind::BufferCopy as usize] - before[Kind::BufferCopy as usize], 1000);
         drop(held);
-        assert_eq!(LEDGER.askeds()[Kind::BufferCopy as usize], before[Kind::BufferCopy as usize]);
+        assert_eq!(L.askeds()[Kind::BufferCopy as usize], before[Kind::BufferCopy as usize]);
         // Never more asked than taken.
-        let held = Held::new_asked(Kind::PagedSpare, 10, 99, Origin::Other, UNNAMED);
+        let held = Held::new_asked_in(&L, Kind::PagedSpare, 10, 99, Origin::Other, UNNAMED);
         assert_eq!(held.asked.load(Relaxed), 10);
     }
 
@@ -1346,16 +1570,15 @@ mod tests {
 
     #[test]
     fn held_bytes_leave_with_their_holder_under_the_kind_they_have_then() {
-        // (The process's ledger, which nothing else writes in tests: the
-        // switch is off. This test alone uses these two kinds.)
-        let before = LEDGER.samples();
-        let held = Held::new(Kind::External, 7 * MIB, Origin::Other, UNNAMED);
+        static L: Ledger = Ledger::new();
+        let before = L.samples();
+        let held = Held::new_in(&L, Kind::External, 7 * MIB, Origin::Other, UNNAMED);
         held.retag(Kind::Indirect);
-        let now = LEDGER.samples();
+        let now = L.samples();
         assert_eq!(now[Kind::External as usize].live, before[Kind::External as usize].live);
         assert_eq!(now[Kind::Indirect as usize].live, before[Kind::Indirect as usize].live + 7 * MIB);
         drop(held);
-        let now = LEDGER.samples();
+        let now = L.samples();
         assert_eq!(now[Kind::Indirect as usize].live, before[Kind::Indirect as usize].live);
         assert_eq!(now[Kind::Indirect as usize].count, before[Kind::Indirect as usize].count);
     }
@@ -1546,18 +1769,18 @@ mod tests {
 
     #[test]
     fn a_held_shared_resource_leaves_under_the_use_it_has_then() {
-        // (The process's ledger; this test alone uses this origin and these uses.)
-        let before = LEDGER.shared_samples();
-        let held = Held::new(Kind::Shared, 3 * MIB, Origin::Other, UNNAMED);
+        static L: Ledger = Ledger::new();
+        let before = L.shared_samples();
+        let held = Held::new_in(&L, Kind::Shared, 3 * MIB, Origin::Other, UNNAMED);
         held.set_use(Use::RtSpill as u8);
-        let now = LEDGER.shared_samples();
+        let now = L.shared_samples();
         assert_eq!(now[Origin::Other as usize][Use::RtSpill as usize].0, before[Origin::Other as usize][Use::RtSpill as usize].0 + 3 * MIB);
         drop(held);
-        assert_eq!(LEDGER.shared_samples()[Origin::Other as usize][Use::RtSpill as usize], before[Origin::Other as usize][Use::RtSpill as usize]);
+        assert_eq!(L.shared_samples()[Origin::Other as usize][Use::RtSpill as usize], before[Origin::Other as usize][Use::RtSpill as usize]);
         // A card kind has no use: telling one changes nothing.
-        let card = Held::new(Kind::Window, MIB, Origin::Other, UNNAMED);
+        let card = Held::new_in(&L, Kind::Window, MIB, Origin::Other, UNNAMED);
         card.set_use(Use::Fetch as u8);
-        assert_eq!(LEDGER.shared_samples()[Origin::Other as usize][Use::Fetch as usize], before[Origin::Other as usize][Use::Fetch as usize]);
+        assert_eq!(L.shared_samples()[Origin::Other as usize][Use::Fetch as usize], before[Origin::Other as usize][Use::Fetch as usize]);
     }
 
     #[test]
@@ -1597,5 +1820,103 @@ mod tests {
     fn nothing_counted_is_one_line() {
         let out = lines(600, &Ledger::new().samples(), &Ledger::new().shared_samples(), None);
         assert_eq!(out, ["card ledger, frame 600: sum 0 MB on the card; DXGI gave no figures; shared: ours 0 MB (0); made 0 MB, freed 0 MB since the start"]);
+    }
+
+    #[test]
+    fn mode_parses_env_values() {
+        use std::ffi::OsStr;
+        assert_eq!(parse_mode(None), Mode::Summary);
+        assert_eq!(parse_mode(Some(OsStr::new("0"))), Mode::Off);
+        assert_eq!(parse_mode(Some(OsStr::new("1"))), Mode::Full);
+        assert_eq!(parse_mode(Some(OsStr::new("summary"))), Mode::Summary);
+        assert_eq!(parse_mode(Some(OsStr::new(""))), Mode::Summary);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pool_fill_line_formats_buckets_and_stays_under_line() {
+        let c = crate::pool::BlockCensus {
+            blocks: 64,
+            bytes: 4096 * MIB,
+            free: 812 * MIB,
+            resting: 16 * MIB,
+            fill: [1, 3, 9, 21, 25, 5],
+            fill_free: [64 * MIB, 150 * MIB, 300 * MIB, 250 * MIB, 48 * MIB, 0],
+        };
+        let line = pool_fill_line("texture", c);
+        assert_eq!(
+            line,
+            "card ledger texture blocks: 64 holding 4096 MB (3268 live, 812 free, 16 resting); fill 1/3/9/21/25/5 (MB free 64/150/300/250/48/0)"
+        );
+        assert!(line.len() < LINE);
+
+        let extreme = crate::pool::BlockCensus {
+            blocks: u64::MAX,
+            bytes: u64::MAX,
+            free: u64::MAX / 2,
+            resting: u64::MAX / 4,
+            fill: [u64::MAX; 6],
+            fill_free: [u64::MAX; 6],
+        };
+        assert!(pool_fill_line("shared buffer", extreme).len() < LINE);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_line_formats_spans_and_stays_under_line() {
+        let w = crate::shadow::WindowSpan {
+            sized: [10, 100 * MIB, 75 * MIB],
+            unsized_asked: [5, 200 * MIB, 150 * MIB, 20 * MIB],
+            never: [2, 12 * MIB],
+        };
+        let line = windows_line(w, (3, 18 * MIB));
+        assert_eq!(
+            line,
+            "card ledger windows: sized 10 (100 MB, 75% in span); unsized 5 (200 MB, 75% to end, 10% between); never 2 (12 MB); taken over 3 (18 MB)"
+        );
+        assert!(line.len() < LINE);
+
+        let extreme = crate::shadow::WindowSpan {
+            sized: [u64::MAX; 3],
+            unsized_asked: [u64::MAX; 4],
+            never: [u64::MAX; 2],
+        };
+        assert!(windows_line(extreme, (u64::MAX, u64::MAX)).len() < LINE);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_shader_visible_descriptor_heap_is_counted_until_it_goes() {
+        use windows::Win32::Graphics::Direct3D12::*;
+        static L: Ledger = Ledger::new();
+        let _turn = crate::indirect::tests::warp_turn();
+        let Some(device) = crate::inplace::tests::warp() else { return };
+        let make = |flags| -> ID3D12DescriptorHeap {
+            // SAFETY: plain descriptor heap creation on the WARP device.
+            unsafe {
+                device
+                    .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                        Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                        NumDescriptors: 64,
+                        Flags: flags,
+                        NodeMask: 0,
+                    })
+                    .expect("descriptor heap")
+            }
+        };
+        let visible = make(D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE);
+        let cpu_only = make(D3D12_DESCRIPTOR_HEAP_FLAG_NONE);
+        // SAFETY: plain query on the live WARP device.
+        let step = unsafe { device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) };
+        let expected = 64 * u64::from(step);
+        assert!(expected > 0);
+        object::descriptors_in(&L, &cpu_only);
+        assert_eq!(L.samples()[Kind::DescriptorHeap as usize].live, 0);
+        object::descriptors_in(&L, &visible);
+        let s = L.samples()[Kind::DescriptorHeap as usize];
+        assert_eq!((s.live, s.count), (expected, 1));
+        drop(visible);
+        let s = L.samples()[Kind::DescriptorHeap as usize];
+        assert_eq!((s.live, s.count), (0, 0));
     }
 }

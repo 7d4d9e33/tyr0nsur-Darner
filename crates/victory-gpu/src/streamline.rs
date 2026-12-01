@@ -3552,7 +3552,7 @@ fn texture(
         device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATES(state as i32), None, &mut made)?
     };
     let made = made.ok_or_else(windows::core::Error::empty)?;
-    crate::cardledger::made(device, &made, crate::cardledger::Kind::OtherLocal);
+    crate::cardledger::made(device, &made, crate::cardledger::Kind::Streamline);
     Ok(made)
 }
 

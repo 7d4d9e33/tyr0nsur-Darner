@@ -822,7 +822,9 @@ impl<B: Clone> Pool<B> {
         let mut c = Census::default();
         for block in self.blocks.iter().flatten() {
             c.blocks += 1;
-            c.empty += u64::from(block.free.whole(block.size));
+            c.bytes += block.size;
+            let empty = block.free.whole(block.size);
+            c.empty += u64::from(empty);
             let mut free = 0;
             for &len in block.free.0.values() {
                 free += len;
@@ -835,6 +837,9 @@ impl<B: Clone> Pool<B> {
             c.free += free;
             // (Pieces that rest count as taken: they are not free yet.)
             c.full[((block.size - free) * 4 / block.size).min(3) as usize] += 1;
+            let b = fill_bucket(block.size, free, empty);
+            c.fill[b] += 1;
+            c.fill_free[b] += free;
         }
         c.resting = self.resting.iter().map(|(_, piece)| piece.len).sum();
         c
@@ -871,6 +876,8 @@ fn fullest_first() -> bool {
 #[derive(Default)]
 struct Census {
     blocks: u64,
+    /// The blocks' own sizes, added.
+    bytes: u64,
     empty: u64,
     free: u64,
     ranges: u64,
@@ -878,6 +885,53 @@ struct Census {
     wide: u64,
     resting: u64,
     full: [u64; 4],
+    /// The blocks by fill in six ([`fill_bucket`]): empty, under a quarter,
+    /// to a half, to three quarters, to less than whole, whole; and the bytes
+    /// free in each.
+    fill: [u64; 6],
+    fill_free: [u64; 6],
+}
+
+/// Which of [`Census::fill`]'s six a block of `size` bytes with `free` bytes
+/// free (resting pieces counted as taken) falls in: 0 empty, 1 to 4 by the
+/// quarter its held bytes reach, 5 nothing free at all.
+fn fill_bucket(size: u64, free: u64, empty: bool) -> usize {
+    if empty {
+        0
+    } else if free == 0 {
+        5
+    } else {
+        1 + ((size - free) * 4 / size).min(3) as usize
+    }
+}
+
+/// A pool's blocks for the card ledger (`crate::cardledger`): count, bytes,
+/// free and resting bytes, and [`Census::fill`] with the bytes free in each.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub(crate) struct BlockCensus {
+    pub(crate) blocks: u64,
+    pub(crate) bytes: u64,
+    pub(crate) free: u64,
+    pub(crate) resting: u64,
+    pub(crate) fill: [u64; 6],
+    pub(crate) fill_free: [u64; 6],
+}
+
+impl BlockCensus {
+    fn of(c: &Census) -> Self {
+        BlockCensus { blocks: c.blocks, bytes: c.bytes, free: c.free, resting: c.resting, fill: c.fill, fill_free: c.fill_free }
+    }
+
+    fn and(self, o: BlockCensus) -> Self {
+        BlockCensus {
+            blocks: self.blocks + o.blocks,
+            bytes: self.bytes + o.bytes,
+            free: self.free + o.free,
+            resting: self.resting + o.resting,
+            fill: std::array::from_fn(|i| self.fill[i] + o.fill[i]),
+            fill_free: std::array::from_fn(|i| self.fill_free[i] + o.fill_free[i]),
+        }
+    }
 }
 
 /// A mapped upload buffer's memory.
@@ -1407,6 +1461,28 @@ pub(crate) fn empty_texture_blocks() -> [u64; 2] {
         }
     }
     empty
+}
+
+/// For the card ledger (`crate::cardledger`): the blocks shared buffers are
+/// cut from ([`SHARED`]), non-blocking (`None` while another thread holds the pool).
+pub(crate) fn shared_census() -> Option<BlockCensus> {
+    Some(BlockCensus::of(&SHARED.try_lock().ok()?.census()))
+}
+
+/// The same for the blocks textures are cut from ([`TEXTURES`] and [`SMALL`]),
+/// non-blocking (`None` while another thread holds either pool).
+pub(crate) fn texture_census() -> Option<BlockCensus> {
+    let a = BlockCensus::of(&TEXTURES.try_lock().ok()?.census());
+    let b = BlockCensus::of(&SMALL.try_lock().ok()?.census());
+    Some(a.and(b))
+}
+
+/// The same for parked texture blocks in the PC's memory ([`PARKED`] and
+/// [`PARKED_SMALL`]), non-blocking.
+pub(crate) fn parked_texture_census() -> Option<BlockCensus> {
+    let a = BlockCensus::of(&PARKED.try_lock().ok()?.census());
+    let b = BlockCensus::of(&PARKED_SMALL.try_lock().ok()?.census());
+    Some(a.and(b))
 }
 
 /// For the memory line: blocks of textures and of staging buffers, in MiB.
@@ -2879,15 +2955,29 @@ mod tests {
     }
 
     #[test]
+    fn a_block_falls_in_one_of_six_by_fill() {
+        let size = BLOCK;
+        assert_eq!(fill_bucket(size, size, true), 0);
+        assert_eq!(fill_bucket(size, size - 1, false), 1);
+        assert_eq!(fill_bucket(size, size / 2 + 1, false), 2);
+        assert_eq!(fill_bucket(size, size / 2, false), 3);
+        assert_eq!(fill_bucket(size, size / 4, false), 4);
+        assert_eq!(fill_bucket(size, 1, false), 4);
+        assert_eq!(fill_bucket(size, 0, false), 5);
+    }
+
+    #[test]
     fn the_census_counts_what_is_free_resting_and_how_full_blocks_are() {
         let mut pool: Pool<u32> = Pool::new(2);
         let (kept, ..) = pool.take(BLOCK / 2, 64 << 10, 0, || Some(1)).unwrap();
         let (given, ..) = pool.take(1 << 20, 64 << 10, 0, || Some(1)).unwrap();
         assert_eq!((kept.start, given.start), (0, BLOCK / 2));
         let c = pool.census();
-        assert_eq!((c.blocks, c.empty, c.ranges, c.resting), (1, 0, 1, 0));
+        assert_eq!((c.blocks, c.bytes, c.empty, c.ranges, c.resting), (1, BLOCK, 0, 1, 0));
         assert_eq!(c.free, BLOCK / 2 - (1 << 20));
         assert_eq!(c.full, [0, 0, 1, 0]);
+        // Held: a half and 1 MiB, so a half to three quarters; its free bytes there.
+        assert_eq!((c.fill, c.fill_free[3]), ([0, 0, 0, 1, 0, 0], c.free));
         // A piece given back rests: neither held nor free.
         pool.give(given, 0);
         let c = pool.census();

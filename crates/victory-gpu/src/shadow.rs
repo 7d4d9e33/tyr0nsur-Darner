@@ -7503,6 +7503,95 @@ fn trim(windows: impl Iterator<Item = (u64, u64, [u64; 2], bool)>) -> [u64; 3] {
     out
 }
 
+/// For the card ledger (`crate::cardledger`), in every build: the windows
+/// alive, each once (a window may stand under several keys), by what was
+/// asked of them ([`asked_span`]).
+pub(crate) fn window_reach() -> WindowSpan {
+    let loose = LOOSE.read().unwrap_or_else(|e| e.into_inner());
+    let mut seen = std::collections::HashSet::new();
+    asked_span(
+        loose
+            .values()
+            .filter(|s| seen.insert(Arc::as_ptr(s) as usize))
+            .map(|s| {
+                let asked = [s.asked[0].load(Ordering::Relaxed), s.asked[1].load(Ordering::Relaxed)];
+                (s.start, s.len, asked, s.unsized_asks.load(Ordering::Relaxed) > 0)
+            }),
+    )
+}
+
+/// What the windows alive were asked for, in two kinds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct WindowSpan {
+    /// Windows only ever asked for with a length: their count, their bytes,
+    /// and the bytes between the lowest and the highest address asked for
+    /// in each (an upper bound of what is read: a gap between two asks
+    /// counts).
+    pub(crate) sized: [u64; 3],
+    /// Windows asked for at least once without a length (a root view, which
+    /// may read from its address to the window's end): their count, their
+    /// bytes, the bytes from the lowest ask to each window's end (what such
+    /// a view may read: the upper bound), and the bytes between the lowest
+    /// and the highest address any ask named (a lower bound: an ask without
+    /// a length names only its first byte).
+    pub(crate) unsized_asked: [u64; 4],
+    /// Windows nothing ever asked for: their count and bytes.
+    pub(crate) never: [u64; 2],
+}
+
+/// Of `windows` (start, bytes, the lowest and highest address asked for,
+/// whether an ask gave no length): [`WindowSpan`].
+fn asked_span(windows: impl Iterator<Item = (u64, u64, [u64; 2], bool)>) -> WindowSpan {
+    let mut out = WindowSpan::default();
+    for (start, bytes, [low, high], unsized_ask) in windows {
+        if low >= high {
+            out.never[0] += 1;
+            out.never[1] += bytes;
+            continue;
+        }
+        let end = start + bytes;
+        let between = high.min(end).saturating_sub(low.max(start)).min(bytes);
+        if unsized_ask {
+            out.unsized_asked[0] += 1;
+            out.unsized_asked[1] += bytes;
+            out.unsized_asked[2] += end.saturating_sub(low.max(start)).min(bytes);
+            out.unsized_asked[3] += between;
+        } else {
+            out.sized[0] += 1;
+            out.sized[1] += bytes;
+            out.sized[2] += between;
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod asked_span_tests {
+    use super::{WindowSpan, asked_span};
+
+    const MIB: u64 = 1 << 20;
+
+    /// A window asked for with lengths counts from its lowest to its highest
+    /// ask; one with an ask without a length counts to its end and, apart,
+    /// between its asks; one never asked for counts apart.
+    #[test]
+    fn the_span_of_each_window_is_what_was_asked_for() {
+        let windows = [
+            (4 * MIB, 4 * MIB, [5 * MIB, 5 * MIB + 64 * 1024], false),
+            (8 * MIB, 6 * MIB, [9 * MIB, 9 * MIB + 4096], true),
+            (16 * MIB, 4 * MIB, [u64::MAX, 0], false),
+        ];
+        assert_eq!(
+            asked_span(windows.into_iter()),
+            WindowSpan {
+                sized: [1, 4 * MIB, 64 * 1024],
+                unsized_asked: [1, 6 * MIB, 5 * MIB, 4096],
+                never: [1, 4 * MIB],
+            }
+        );
+    }
+}
+
 /// For the memory line: the windows let go since the start and their
 /// bytes, and of the bytes of the windows alive, how many lie between the
 /// lowest and the highest address ever asked for in each.
@@ -12384,8 +12473,8 @@ fn let_go_taken_over() {
     }
 }
 
-/// For the memory line: windows taken over and still held, and their bytes.
-#[cfg(feature = "diagnostics")]
+/// For the memory lines (and the card ledger, in every build): windows taken
+/// over and still held, and their bytes.
 pub(crate) fn taken_over_held() -> (u64, u64) {
     let map = TAKEN_OVER.read().unwrap_or_else(|e| e.into_inner());
     (map.len() as u64, map.values().map(|s| s.len).sum())

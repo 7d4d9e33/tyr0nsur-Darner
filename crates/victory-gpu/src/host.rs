@@ -3009,6 +3009,7 @@ fn plane_views(
             Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
             NodeMask: 0,
         })?;
+        crate::cardledger::descriptors(&heap);
         let mut cpu = heap.GetCPUDescriptorHandleForHeapStart();
         for slot in 0..count {
             let view = D3D12_SHADER_RESOURCE_VIEW_DESC {
@@ -12006,6 +12007,7 @@ impl Host {
                             NodeMask: 0,
                         })
                         .ok()?;
+                    crate::cardledger::descriptors(&heap);
                     let desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
                         Format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R32_UINT,
                         ViewDimension: D3D12_SRV_DIMENSION_BUFFER,
@@ -12040,6 +12042,7 @@ impl Host {
                             NodeMask: 0,
                         })
                         .ok()?;
+                    crate::cardledger::descriptors(&heap);
                     let desc = D3D12_SAMPLER_DESC {
                         Filter: D3D12_FILTER_MIN_MAG_MIP_POINT,
                         AddressU: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
@@ -18202,6 +18205,7 @@ impl Meter {
             #[cfg(feature = "diagnostics")]
             self.each.line();
             crate::procmem::line();
+            crate::cardledger::summary_line();
             crate::hwrt::report_line(frames);
             let table_slot_drops = crate::draw::take_table_slot_drops();
             let table_slot_frames = std::mem::take(&mut self.table_slot_frames);
