@@ -1114,12 +1114,23 @@ pub(crate) fn card_may_grow(room: bool, memory: Option<[u64; 4]>, target: u64) -
     room && memory.is_none_or(|[_, used, ..]| used.saturating_add(BLOCK) <= target)
 }
 
+/// The park's target with the room kept for buffer copies taken off, and never under 1 GiB.
+pub(crate) fn park_target_less_kept(target: u64, kept: u64) -> u64 {
+    target.saturating_sub(kept).max(1024 << 20)
+}
+
 /// The texture pass's word on card blocks ([`card_may_grow`]).
 pub(crate) fn park_card_room(room: bool, memory: Option<[u64; 4]>) {
     if let Some([budget, ..]) = memory {
         CARD_BUDGET.store(budget, Ordering::Relaxed);
     }
-    let target = park_card_target();
+    // Less the room kept for card copies of title buffers not made yet, as the queue's own
+    // rule counts it (`resource::queue_use`): the park counted none, so textures filled the
+    // card to the line and every copy made after that was turned down. With the line at 80 %
+    // (frame generation on) 798 MB of copies had their second side in the PC's memory, the
+    // card's time went from 38 to 113 ms a frame and the game from 14.8 to 6.7 fps (runs
+    // f-base and f-room80, 2026-12-01).
+    let target = park_target_less_kept(park_card_target(), crate::shadow::card_room_kept());
     CARD_ROOM.store(card_may_grow(room, memory, target), Ordering::Relaxed);
     CARD_HEADROOM.store(card_headroom(room, memory, target), Ordering::Relaxed);
     CARD_OVER.store(card_over(memory, target), Ordering::Relaxed);
@@ -2530,6 +2541,14 @@ pub(crate) fn park_report(frame: u64, memory: Option<[u64; 4]>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_park_leaves_the_room_kept_for_buffer_copies() {
+        const GIB: u64 = 1 << 30;
+        assert_eq!(park_target_less_kept(10 * GIB, 0), 10 * GIB);
+        assert_eq!(park_target_less_kept(10 * GIB, GIB), 9 * GIB);
+        assert_eq!(park_target_less_kept(GIB + 5, GIB), GIB);
+    }
 
     /// The park's card target follows the card: nine tenths of its budget
     /// (it was 9600 MB whatever the card), of the player's limit where that
