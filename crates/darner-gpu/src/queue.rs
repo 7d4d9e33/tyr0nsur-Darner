@@ -950,6 +950,18 @@ fn dest_rect([l, t, r, b]: [f32; 4]) -> Option<[f32; 4]> {
     inside.then_some([l, t, r, b])
 }
 
+/// The base plane's colour space, from a retail PresentX; none for a caller
+/// passing only the prefix (unreadable).
+#[cfg(windows)]
+fn plane_color_space(parameters: *const Plane) -> Option<u32> {
+    if parameters.is_null() {
+        return None;
+    }
+    let at = parameters.cast::<u8>().wrapping_add(std::mem::offset_of!(RetailPlane, color_space));
+    let mut bytes = [0; size_of::<u32>()];
+    crate::host::read_into(at, &mut bytes).then(|| u32::from_ne_bytes(bytes))
+}
+
 #[cfg(windows)]
 fn overlay_resource(parameters: *const Plane) -> Option<This> {
     // Read only the second prefix at the 72-byte retail PresentX stride. A
@@ -1431,7 +1443,7 @@ extern "system" fn present(
             this,
             texture.map(|(_, copy, state)| (copy, state)),
             overlay.map(|(_, copy, state)| (copy, state)),
-            Shown { frame, resource, video, placement },
+            Shown { frame, resource, video, placement, color_space: plane_color_space(plane_parameters) },
         );
         called.end();
         #[cfg(feature = "diagnostics")]
@@ -1471,7 +1483,7 @@ extern "system" fn present(
             texture,
             state,
             overlay.as_ref().map(|(_, tex, st)| (*tex, *st)),
-            Shown { frame, resource: resource as usize, video, placement },
+            Shown { frame, resource: resource as usize, video, placement, color_space: plane_color_space(plane_parameters) },
         );
         crate::resource::host_transition(resource, state);
         if let Some((over_res, _, over_state)) = overlay {
@@ -1558,6 +1570,8 @@ struct Shown {
     video: bool,
     /// Where the base plane and the overlay are shown.
     placement: [crate::compose::Placement; 2],
+    /// The base plane's `DXGI_COLOR_SPACE_TYPE`, from a retail PresentX.
+    color_space: Option<u32>,
 }
 
 /// Where the base plane (`base`) and the overlay (`overlay`) of a present
@@ -1584,6 +1598,7 @@ fn show_planes(
     if held(what.frame) {
         return;
     }
+    crate::host::set_plane_color_space(what.color_space);
     let shown = host.present_placed(texture, state, overlay, what.placement, what.frame, what.video);
     #[cfg(feature = "diagnostics")]
     blinks(what.frame, what.resource as This, state, shown);

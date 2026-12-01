@@ -17143,6 +17143,106 @@ impl Host {
     }
 }
 
+/// Whether HDR presentation is opted in (`DARNER_HDR=1`).
+pub(crate) fn hdr_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("DARNER_HDR").is_some_and(|v| v == "1"))
+}
+
+/// The swap chain shows an HDR colour space (PQ or scRGB).
+static HDR_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn hdr_active() -> bool {
+    HDR_ACTIVE.load(Ordering::Relaxed)
+}
+
+/// The colour space of the title's last PresentX plane (`u32::MAX`: none
+/// given). Frame generation's own presents show the same.
+static PLANE_COLOR_SPACE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
+
+pub(crate) fn set_plane_color_space(color_space: Option<u32>) {
+    PLANE_COLOR_SPACE.store(color_space.unwrap_or(u32::MAX), Ordering::Relaxed);
+}
+
+/// Host display HDR luminance `[min, max, max_full_frame]` in nits when
+/// `DARNER_HDR=1`, from `IDXGIOutput6::GetDesc1`, with fallbacks and an
+/// optional `DARNER_HDR_MAX_NITS` override.
+pub fn hdr_display_info() -> Option<[f32; 3]> {
+    static INFO: std::sync::OnceLock<Option<[f32; 3]>> = std::sync::OnceLock::new();
+    *INFO.get_or_init(|| {
+        if !hdr_enabled() {
+            return None;
+        }
+        let query_output = || -> Option<DXGI_OUTPUT_DESC1> {
+            // SAFETY: DXGI calls on interfaces we own.
+            unsafe {
+                let output: IDXGIOutput = match host().and_then(|h| h.adapter.as_ref()) {
+                    Some(adapter) => adapter.EnumOutputs(0).ok()?,
+                    None => {
+                        let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
+                        factory.EnumAdapters1(0).ok()?.EnumOutputs(0).ok()?
+                    }
+                };
+                output.cast::<IDXGIOutput6>().ok()?.GetDesc1().ok()
+            }
+        };
+        let desc = query_output();
+        match &desc {
+            Some(d) => tracing::info!(
+                color_space = d.ColorSpace.0,
+                min_nits = d.MinLuminance,
+                max_nits = d.MaxLuminance,
+                max_full_nits = d.MaxFullFrameLuminance,
+                "HDR display output queried via DXGI"
+            ),
+            None => tracing::info!("HDR display output: DXGI query unavailable; using fallback luminance"),
+        }
+        let override_max = std::env::var("DARNER_HDR_MAX_NITS")
+            .ok()
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .map(|n| n.clamp(200.0, 10_000.0));
+        let (min, mut max, mut max_full) = desc.map_or((0.001, 1000.0, 1000.0), |d| {
+            let min = if d.MinLuminance > 0.0 && d.MinLuminance.is_finite() { d.MinLuminance } else { 0.001 };
+            let max = if d.MaxLuminance > 100.0 && d.MaxLuminance.is_finite() { d.MaxLuminance } else { 1000.0 };
+            let max_full = if d.MaxFullFrameLuminance > 100.0 && d.MaxFullFrameLuminance.is_finite() {
+                d.MaxFullFrameLuminance
+            } else {
+                max
+            };
+            (min, max, max_full)
+        });
+        if let Some(n) = override_max {
+            max = n;
+            max_full = max_full.min(n);
+        }
+        Some([min, max, max_full])
+    })
+}
+
+/// The colour space for a swap chain of `format` showing a plane in
+/// `plane_color_space`: HDR10 (PQ, BT.2020) or scRGB only with `DARNER_HDR=1`.
+fn target_color_space(format: DXGI_FORMAT, plane_color_space: Option<u32>) -> DXGI_COLOR_SPACE_TYPE {
+    if !hdr_enabled() {
+        return DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+    }
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+    let key = ((format.0 as u64) << 32) | u64::from(plane_color_space.unwrap_or(u32::MAX));
+    if LAST.swap(key, Ordering::Relaxed) != key {
+        tracing::info!(format = format.0, plane_color_space = ?plane_color_space, "HDR present color space observation");
+    }
+    if plane_color_space == Some(DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020.0 as u32)
+        || (format == DXGI_FORMAT_R10G10B10A2_UNORM && plane_color_space != Some(0))
+    {
+        DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020
+    } else if plane_color_space == Some(DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709.0 as u32)
+        || (format == DXGI_FORMAT_R16G16B16A16_FLOAT && plane_color_space != Some(0))
+    {
+        DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709
+    } else {
+        DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709
+    }
+}
+
 /// The swap chain formats a presented texture can be copied into: its own
 /// family's.
 pub(crate) fn swap_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
@@ -17828,6 +17928,8 @@ struct Presenter {
     width: u32,
     height: u32,
     format: DXGI_FORMAT,
+    /// The colour space last set with `SetColorSpace1`.
+    color_space: DXGI_COLOR_SPACE_TYPE,
     /// Its back buffers ([`swap_buffers_for`]).
     buffers: u32,
     copy: HostList,
@@ -19016,6 +19118,8 @@ impl Host {
                 Ok(()) => {
                     if p.format != format {
                         p.composer = None;
+                        p.color_space = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+                        HDR_ACTIVE.store(false, Ordering::Relaxed);
                     }
                     (p.width, p.height, p.format, p.buffers) = (width, height, format, buffers);
                     SWAP_BUFFERS_NOW.store(buffers, Ordering::Relaxed);
@@ -19034,6 +19138,31 @@ impl Host {
                     return None;
                 }
             }
+        }
+        let plane_color_space = Some(PLANE_COLOR_SPACE.load(Ordering::Relaxed)).filter(|&c| c != u32::MAX);
+        let want = target_color_space(format, plane_color_space);
+        if p.color_space != want {
+            // SAFETY: our live swap chain.
+            let support = unsafe { p.swap_chain.CheckColorSpaceSupport(want) }.unwrap_or(0);
+            // SAFETY: as above.
+            match unsafe { p.swap_chain.SetColorSpace1(want) } {
+                Ok(()) => {
+                    HDR_ACTIVE.store(
+                        want == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 || want == DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709,
+                        Ordering::Relaxed,
+                    );
+                    tracing::info!(color_space = want.0, format = format.0, support, frame, "swap chain color space set");
+                }
+                Err(e) => tracing::warn!(
+                    error = %e,
+                    color_space = want.0,
+                    format = format.0,
+                    support,
+                    frame,
+                    "swap chain color space not set"
+                ),
+            }
+            p.color_space = want;
         }
         if planes.is_some() && p.composer.is_none() {
             match crate::compose::Composer::new(self, format) {
@@ -19573,6 +19702,7 @@ impl Host {
                 width,
                 height,
                 format,
+                color_space: DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
                 buffers: BUFFERS,
                 copy,
                 ahead: Vec::new(),
