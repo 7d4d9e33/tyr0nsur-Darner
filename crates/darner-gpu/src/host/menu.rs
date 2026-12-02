@@ -183,6 +183,7 @@ fn page_of(var: &str) -> &'static str {
         v if v == "DARNER_PANEL" || v.starts_with("DARNER_PANEL_") => "stats",
         "DARNER_CONTROLS" | "DARNER_MOUSE_CAPTURE" | "DARNER_MNK" | BINDS | "DARNER_VEHICLE_AUTO_CENTER"
         | "DARNER_IME_ENGLISH" | "DARNER_KEY_STICK_MENU" => "controls",
+        HOME_ROW | CACHE_ROW => "tools",
         _ => "advanced",
     }
 }
@@ -215,8 +216,146 @@ struct Item {
 impl Item {
     /// Its values: [`ADAPTER`]'s are the PC's cards, found at the first look.
     fn values(&self) -> &'static [(&'static str, &'static str)] {
-        if self.var == ADAPTER { adapters() } else { self.values }
+        match self.var {
+            ADAPTER => adapters(),
+            HOME_ROW => folder_choices(false),
+            CACHE_ROW => folder_choices(true),
+            _ => self.values,
+        }
     }
+}
+
+/// The Darner folder (settings, saves, logs, downloads; `DARNER_HOME`) and the shader cache
+/// folder (`DARNER_CACHE_DIR`) picked here. They are kept in `%LOCALAPPDATA%\darner\folders.txt`,
+/// not in the settings file (which lives in the Darner folder); the next start puts them in use
+/// and moves the old folders' files (`darner_core::folders`).
+const HOME_ROW: &str = "DARNER_MENU_HOME";
+const CACHE_ROW: &str = "DARNER_MENU_CACHE_DIR";
+/// The file and its keys (`darner_core::folders`).
+const FOLDERS_FILE: &str = "folders.txt";
+const FOLDER_KEYS: [(&str, &str, &str); 2] =
+    [(HOME_ROW, "DARNER_HOME", "MOVE_HOME_FROM"), (CACHE_ROW, "DARNER_CACHE_DIR", "MOVE_CACHE_FROM")];
+
+fn folders_file() -> Option<std::path::PathBuf> {
+    std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()).map(|b| std::path::PathBuf::from(b).join("darner").join(FOLDERS_FILE))
+}
+
+/// The file's `KEY=value` lines, the last of a key kept.
+fn folder_lines() -> Vec<(String, String)> {
+    let text = folders_file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
+    let mut all: Vec<(String, String)> = Vec::new();
+    for (k, v) in text.lines().filter(|l| !l.starts_with('#')).filter_map(|l| l.split_once('=')) {
+        let (k, v) = (k.trim().to_owned(), v.trim().to_owned());
+        all.retain(|(old, _)| *old != k);
+        all.push((k, v));
+    }
+    all
+}
+
+/// The folder the file names for a row, empty for the default.
+fn picked_folder(row: &str) -> String {
+    let Some((_, key, _)) = FOLDER_KEYS.iter().find(|(r, _, _)| *r == row) else { return String::new() };
+    folder_lines().into_iter().find(|(k, _)| k == key).map(|(_, v)| v).unwrap_or_default()
+}
+
+/// The folders this run uses: `DARNER_HOME` (else `%LOCALAPPDATA%\darner`), and
+/// `DARNER_CACHE_DIR` (else the Darner folder's `cache`).
+fn folders_in_use() -> (std::path::PathBuf, std::path::PathBuf) {
+    let set = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
+    let home = set("DARNER_HOME").or_else(|| set("LOCALAPPDATA").map(|b| b.join("darner"))).unwrap_or_default();
+    let cache = set("DARNER_CACHE_DIR").unwrap_or_else(|| home.join("cache"));
+    (home, cache)
+}
+
+/// A folder as the menu's letters can show it (they have no backslash).
+fn shown_folder(path: &str) -> String {
+    path.replace('\\', "/").chars().map(|c| if c.is_ascii() { c.to_ascii_uppercase() } else { '?' }).collect()
+}
+
+/// The choices of a folder row: the default, then a folder on each fixed drive with its free
+/// space (`X:\darner`, or `X:\darner-cache` for the cache), and the picked one if it is none
+/// of those.
+fn folder_choices(cache: bool) -> &'static [(&'static str, &'static str)] {
+    static HOME: std::sync::OnceLock<&'static [(&'static str, &'static str)]> = std::sync::OnceLock::new();
+    static CACHE: std::sync::OnceLock<&'static [(&'static str, &'static str)]> = std::sync::OnceLock::new();
+    (if cache { &CACHE } else { &HOME }).get_or_init(|| {
+        let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+        let mut all: Vec<(&'static str, &'static str)> =
+            vec![("", if cache { "IN THE DARNER FOLDER" } else { "DEFAULT (APPDATA ON C:)" })];
+        for (letter, free_gb) in fixed_drives() {
+            let path = if cache { format!("{letter}:\\darner-cache") } else { format!("{letter}:\\darner") };
+            let shown = format!("{} ({free_gb} GB FREE)", shown_folder(&path));
+            all.push((leak(path), leak(shown)));
+        }
+        let picked = picked_folder(if cache { CACHE_ROW } else { HOME_ROW });
+        if !picked.is_empty() && !all.iter().any(|(v, _)| v.eq_ignore_ascii_case(&picked)) {
+            let shown = shown_folder(&picked);
+            all.push((leak(picked), leak(shown)));
+        }
+        Box::leak(all.into_boxed_slice())
+    })
+}
+
+/// The PC's fixed drives (no USB sticks, network or CD drives) and their free space in GB.
+#[cfg(windows)]
+fn fixed_drives() -> Vec<(char, u64)> {
+    use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives};
+    const DRIVE_FIXED: u32 = 3;
+    // SAFETY: no arguments.
+    let mask = unsafe { GetLogicalDrives() };
+    let mut all = Vec::new();
+    for i in 0..26u8 {
+        if mask & (1 << i) == 0 {
+            continue;
+        }
+        let letter = (b'A' + i) as char;
+        let root: Vec<u16> = format!("{letter}:\\").encode_utf16().chain([0]).collect();
+        // SAFETY: a NUL-terminated root path of ours.
+        if unsafe { GetDriveTypeW(root.as_ptr()) } != DRIVE_FIXED {
+            continue;
+        }
+        let mut free = 0u64;
+        // SAFETY: as above; one out value of ours, the others may be null.
+        if unsafe { GetDiskFreeSpaceExW(root.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) } == 0 {
+            continue;
+        }
+        all.push((letter, free >> 30));
+    }
+    all
+}
+
+#[cfg(not(windows))]
+fn fixed_drives() -> Vec<(char, u64)> {
+    Vec::new()
+}
+
+/// Writes the picked folders, and the ones this run uses for the next start to move from (an
+/// earlier pick's, when no start has moved it yet, is kept).
+fn save_folders(picked: &[(&str, String)]) -> io::Result<()> {
+    let Some(file) = folders_file() else { return Err(io::Error::other("no %LOCALAPPDATA%")) };
+    let mut lines = folder_lines();
+    let (home, cache) = folders_in_use();
+    for (row, value) in picked {
+        let Some((_, key, from)) = FOLDER_KEYS.iter().find(|(r, _, _)| r == row) else { continue };
+        lines.retain(|(k, _)| k != key);
+        lines.push(((*key).to_owned(), value.clone()));
+        if !lines.iter().any(|(k, _)| k == from) {
+            let now = if *row == HOME_ROW { &home } else { &cache };
+            lines.push(((*from).to_owned(), now.display().to_string()));
+        }
+    }
+    // A cache in the Darner folder goes along when that folder moves.
+    if picked.iter().any(|(r, _)| *r == HOME_ROW) && !lines.iter().any(|(k, _)| k == "MOVE_CACHE_FROM") {
+        lines.push(("MOVE_CACHE_FROM".to_owned(), cache.display().to_string()));
+    }
+    let mut text = String::from("# The folders picked in F1 (TOOLS). Empty: the default.\r\n");
+    for (k, v) in &lines {
+        text.push_str(&format!("{k}={v}\r\n"));
+    }
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    write_whole(&file, text.as_bytes())
 }
 
 /// The card the game runs on (`DARNER_ADAPTER`, a part of its name; empty: the one the monitor
@@ -395,6 +534,9 @@ const ITEMS: &[Item] = &[
     Item { var: "DARNER_THIN", label: "THIN LISTS", values: ON_UNSET, live: false },
     Item { var: "DARNER_JOIN_PARTS", label: "JOIN PARTS", values: &[("8", "8"), ("", "1 (OFF)")], live: false },
     Item { var: "DARNER_ASYNC_SUBMIT", label: "ASYNC SUBMIT (FRAME GEN WITHOUT THIN)", values: UNSET_ON, live: false },
+    // TOOLS: where our files are kept (`folder_choices`).
+    Item { var: HOME_ROW, label: "DARNER FOLDER", values: &[("", "DEFAULT (APPDATA ON C:)")], live: false },
+    Item { var: CACHE_ROW, label: "SHADER CACHE FOLDER", values: &[("", "IN THE DARNER FOLDER")], live: false },
 ];
 /// What the highlighted line does, in the three lines under the list (the more particular
 /// notes, such as [`ABOUT_NO_DLSS`], go first). Every setting has one
@@ -555,6 +697,16 @@ fn about_item(var: &str) -> [&'static str; 3] {
             "ON: AN ENGLISH KEYBOARD LAYOUT IS USED IN THE GAME",
             "WINDOW, SO ANOTHER LANGUAGE INPUT DOES NOT TAKE THE KEYS.",
             "",
+        ],
+        HOME_ROW => [
+            "WHERE SETTINGS, SAVES, LOGS AND DOWNLOADS ARE KEPT. THE",
+            "NEXT START COPIES THEM OVER AND MOVES THE SHADER CACHE.",
+            "A DARNER_HOME SET IN WINDOWS WINS OVER THIS.",
+        ],
+        CACHE_ROW => [
+            "WHERE TRANSLATED SHADERS AND PIPELINES ARE KEPT (SEVERAL",
+            "GB). THE NEXT START MOVES THE CACHE THERE. A",
+            "DARNER_CACHE_DIR SET IN WINDOWS WINS OVER THIS.",
         ],
         ADAPTER => [
             "WHICH GRAPHICS CARD RUNS THE GAME, ON A PC WITH MORE",
@@ -1591,6 +1743,8 @@ impl Menu {
                 let v = get(i.var);
                 if i.var == "DARNER_VEHICLE_AUTO_CENTER" && v != "1" {
                     String::new()
+                } else if i.var == HOME_ROW || i.var == CACHE_ROW {
+                    picked_folder(i.var)
                 } else if i.var == PAGE && v.is_empty() {
                     // Never saved: every start opens on the first page, shown by its name.
                     "picture".to_owned()
@@ -2008,7 +2162,7 @@ impl Menu {
             .filter(|(k, _)| k.starts_with("DARNER_"))
             .collect();
         for (i, item) in ITEMS.iter().enumerate() {
-            if self.values[i] == self.started[i] || item.var == PAGE {
+            if self.values[i] == self.started[i] || item.var == PAGE || item.var == HOME_ROW || item.var == CACHE_ROW {
                 continue;
             }
             kept.retain(|(k, _)| k != item.var);
@@ -2031,6 +2185,20 @@ impl Menu {
     }
 
     fn save_to(&mut self, path: &Path) -> bool {
+        let folders: Vec<(&str, String)> = ITEMS
+            .iter()
+            .enumerate()
+            .filter(|(i, item)| (item.var == HOME_ROW || item.var == CACHE_ROW) && self.values[*i] != self.started[*i])
+            .map(|(i, item)| (item.var, self.values[i].clone()))
+            .collect();
+        if !folders.is_empty() {
+            if let Err(e) = save_folders(&folders) {
+                tracing::warn!(error = %e, "settings menu: folders not saved");
+                self.note = "COULD NOT SAVE THE FOLDERS".to_owned();
+                return false;
+            }
+            tracing::info!(?folders, "settings menu: folders picked; the next start moves them");
+        }
         match self.write_settings(path) {
             Ok(()) => {
                 tracing::info!(path = %path.display(), "settings menu: saved");

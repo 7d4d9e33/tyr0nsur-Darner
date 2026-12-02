@@ -608,6 +608,13 @@ fn main() -> Result<()> {
     // Not for a look at the help or the version (codeberg #171): those moved the old folder.
     let only_looking = std::env::args().skip(1).any(|a| matches!(a.as_str(), "-h" | "--help" | "-V" | "--version" | "help"));
     darner_core::renamed::carry_over_with(!only_looking);
+    // The folders picked in F1 (TOOLS), and the first start after a pick moves the old ones' files.
+    if !only_looking {
+        // SAFETY: no other thread is started yet.
+        for line in unsafe { darner_core::folders::apply() } {
+            println!("{line}");
+        }
+    }
     #[cfg(windows)]
     match_d3d12_core();
     #[cfg(windows)]
@@ -635,7 +642,7 @@ fn main() -> Result<()> {
         // (Read before `prepare` clears the `DARNER_...` variables: the menu's restart sets it.)
         let preload = options.preload || std::env::var_os("DARNER_PRELOAD").is_some_and(|v| v == "1");
         let clear = std::env::var_os("DARNER_CLEAR_SHADERS").is_some_and(|v| v == "1");
-        let named_cache = std::env::var_os("DARNER_CACHE_DIR").is_some();
+        let named_cache = darner_core::folders::cache_named();
         let own_console = play::console_is_ours();
         let done = play::prepare(options).and_then(|ready| {
             // Shaders of an earlier translator are never read again: deleted (and the preload makes them).
@@ -674,7 +681,7 @@ fn main() -> Result<()> {
     // stamp `translator.txt` so the next `darner play` keeps what they built.
     #[cfg(windows)]
     if matches!(cli.command, Command::Shaders { .. } | Command::Warm { .. } | Command::Preload { .. }) {
-        let named_cache = std::env::var_os("DARNER_CACHE_DIR").is_some();
+        let named_cache = darner_core::folders::cache_named();
         play::apply_defaults();
         if !matches!(cli.command, Command::Warm { these: Some(_), .. }) {
             play::clear_stale_shaders(named_cache);

@@ -319,6 +319,9 @@ fn free_gb(path: &std::path::Path) -> Option<u64> {
 
 const KEPT: &[&str] = &[
     "DARNER_HOME",
+    // (Said by `darner_core::folders::apply`: these two came from F1's picks, not from Windows.)
+    "DARNER_HOME_PICKED",
+    "DARNER_CACHE_DIR_PICKED",
     "DARNER_ADAPTER",
     "DARNER_CONFIG",
     "DARNER_GAME_DIR",
@@ -2068,7 +2071,7 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
     // (DARNER_PIPELINE_WAIT_ALL), so a start that makes them in the world stutters (#4176).
     // A named DARNER_CACHE_DIR (benches, tests) preloads only when its pipelines are missing.
     let restart = s.contains_key("DARNER_WARMUP_RESTART");
-    let named_cache = std::env::var_os("DARNER_CACHE_DIR").is_some();
+    let named_cache = darner_core::folders::cache_named();
     // Not forced (user, 2026-11-30): only F1's PRELOAD SHADERS preloads, or
     // `--set DARNER_FIRST_START_PRELOAD=1` for the old first-start preload.
     let first_start = s.get("DARNER_FIRST_START_PRELOAD").is_some_and(|v| v == "1");
