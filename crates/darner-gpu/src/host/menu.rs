@@ -397,6 +397,40 @@ const ITEMS: &[Item] = &[
     Item { var: "DARNER_JOIN_PARTS", label: "JOIN PARTS", values: &[("8", "8"), ("", "1 (OFF)")], live: false },
     Item { var: "DARNER_ASYNC_SUBMIT", label: "ASYNC SUBMIT (FRAME GEN WITHOUT THIN)", values: UNSET_ON, live: false },
 ];
+/// What the HDR row says about this display, and in which colour; none when
+/// Windows did not say (the row's own lines then).
+fn about_hdr(display: super::hdr::DisplayHdr) -> Option<([&'static str; 3], Rgb)> {
+    use super::hdr::DisplayHdr;
+    Some(match display {
+        DisplayHdr::On(nits) => {
+            static LINES: std::sync::Mutex<Vec<(u32, &'static str)>> = std::sync::Mutex::new(Vec::new());
+            let mut lines = LINES.lock().unwrap_or_else(|e| e.into_inner());
+            let first = match lines.iter().find(|(n, _)| *n == nits) {
+                Some((_, line)) => *line,
+                None => {
+                    let line: &'static str = Box::leak(format!("THIS DISPLAY: HDR IS ON IN WINDOWS, PEAK {nits} NITS.").into_boxed_str());
+                    lines.push((nits, line));
+                    line
+                }
+            };
+            ([first, "ON: THE GAME RENDERS HDR FOR IT. OFF: SDR, AS BEFORE.", ""], theme::CYAN)
+        }
+        DisplayHdr::Off => (
+            [
+                "THIS DISPLAY CAN DO HDR, BUT HDR IS OFF IN WINDOWS.",
+                "TURN IT ON (WIN+ALT+B, OR SETTINGS > DISPLAY > HDR),",
+                "ELSE THE GAME RENDERS SDR, WHAT THIS ROW SAYS.",
+            ],
+            theme::AMBER,
+        ),
+        DisplayHdr::Unable => (
+            ["THIS DISPLAY CANNOT DO HDR: THE GAME RENDERS SDR,", "WHAT THIS ROW SAYS.", ""],
+            theme::AMBER,
+        ),
+        DisplayHdr::Unknown => return None,
+    })
+}
+
 /// What the highlighted line does, in the three lines under the list (the more particular
 /// notes, such as [`ABOUT_NO_DLSS`], go first). Every setting has one
 /// (`every_line_says_what_it_does`).
@@ -1731,6 +1765,10 @@ impl Menu {
             (ABOUT_FORCE_MFG, theme::AMBER)
         } else if ITEMS.get(self.at).is_some_and(|i| i.var == "DARNER_SHADOW_LIFT") {
             (ABOUT_SHADOW_LIFT, theme::CYAN)
+        } else if ITEMS.get(self.at).is_some_and(|i| i.var == "DARNER_HDR")
+            && let Some(about) = about_hdr(super::hdr::display_hdr())
+        {
+            about
         } else if ITEMS.get(self.at).is_some_and(|i| i.var == DLSS)
             && !matches!(self.values[self.at].as_str(), "" | "off")
             && !streamline_configured
@@ -2947,6 +2985,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_hdr_row_says_what_the_display_can_do() {
+        use super::super::hdr::DisplayHdr;
+        use super::{COLUMNS, about_hdr};
+        for display in [DisplayHdr::On(400), DisplayHdr::On(10000), DisplayHdr::Off, DisplayHdr::Unable] {
+            let (lines, _) = about_hdr(display).expect("a line for a display Windows told about");
+            for line in lines {
+                assert!(line.chars().count() <= COLUMNS as usize && drawable(line), "{line}");
+            }
+        }
+        assert_eq!(about_hdr(DisplayHdr::On(400)).unwrap().0[0], "THIS DISPLAY: HDR IS ON IN WINDOWS, PEAK 400 NITS.");
+        assert!(about_hdr(DisplayHdr::Unknown).is_none());
+    }
+
     fn settings_test_menu() -> Menu {
         let started = vec![String::new(); ITEMS.len()];
         let mut values = started.clone();
@@ -3281,8 +3333,9 @@ mod tests {
                 } else if at < ITEMS.len() && ITEMS[at].var == "DARNER_SHADOW_LIFT" {
                     assert_eq!(about, ABOUT_SHADOW_LIFT);
                 } else if at < ITEMS.len() {
-                    // DLSS and FRAME GENERATION may show their own notes instead.
-                    if !matches!(ITEMS[at].var, DLSS | FRAMEGEN) {
+                    // DLSS and FRAME GENERATION may show their own notes instead, HDR
+                    // what this PC's display can do.
+                    if !matches!(ITEMS[at].var, DLSS | FRAMEGEN | "DARNER_HDR") {
                         assert_eq!(about, about_item(ITEMS[at].var));
                     }
                 } else if at == ITEMS.len() + SAVE_RESTART {
