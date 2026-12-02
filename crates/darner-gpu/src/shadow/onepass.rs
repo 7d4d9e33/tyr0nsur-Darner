@@ -720,7 +720,7 @@ mod tests {
                                 break;
                             }
                             for b in &mut cpu[at..at + n] {
-                                *b = b.wrapping_add(1 + round as u8);
+                                *b = b.wrapping_add((round as u8).wrapping_add(1));
                             }
                             // (Split at page ends, as a refresh tells them.)
                             let mut a = at;
