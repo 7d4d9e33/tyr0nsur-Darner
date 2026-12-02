@@ -2671,6 +2671,25 @@ fn map_drag_stick_fallback(dx: i32, dy: i32, sens: f32, invert: bool) -> (f32, f
     )
 }
 
+/// `DARNER_WHEEL_HOLD=1` (off by default, read once): in the driver seat, right mouse held
+/// across the radial wheel opening keeps the left shoulder pressed, so the wheel stays open
+/// until the button is let go. Without it the left shoulder drops once the wheel is active
+/// (`overlay_mouse_mapping`), and the wheel opens and closes in a loop while right mouse is held.
+static WHEEL_HOLD: LazyLock<bool> =
+    LazyLock::new(|| std::env::var_os("DARNER_WHEEL_HOLD").is_some_and(|v| v == "1"));
+static WHEEL_HOLD_LATCH: AtomicBool = AtomicBool::new(false);
+
+/// One step of [`WHEEL_HOLD`]: whether the left shoulder is still to be held. `latch` is set
+/// once the wheel is open with right mouse down and cleared when the button comes up.
+fn wheel_hold_step(latch: &mut bool, rmb: bool, wheel_active: bool) -> bool {
+    if !rmb {
+        *latch = false;
+    } else if wheel_active {
+        *latch = true;
+    }
+    *latch
+}
+
 pub fn native_mouse_enabled() -> bool {
     *NATIVE_MOUSE_ON
 }
@@ -3929,8 +3948,19 @@ mod host {
                     let lmb = phys_lmb && !super::SWALLOW_LMB.load(Ordering::Relaxed);
                     let rmb = phys_rmb && !super::SWALLOW_RMB.load(Ordering::Relaxed);
                     let mmb = phys_mmb && !super::SWALLOW_MMB.load(Ordering::Relaxed);
-                    let (buttons, left_trigger, right_trigger) =
+                    let (mut buttons, left_trigger, right_trigger) =
                         super::overlay_mouse_mapping(seat, wheel_active, lmb, rmb, mmb);
+                    // `DARNER_WHEEL_HOLD=1` (off by default): right mouse held across the
+                    // radial wheel opening in the driver seat keeps the left shoulder pressed.
+                    if *super::WHEEL_HOLD && seat == crate::mousehook::VehicleSeat::Driver {
+                        let mut latch = super::WHEEL_HOLD_LATCH.load(Ordering::Relaxed);
+                        if super::wheel_hold_step(&mut latch, rmb, wheel_active) {
+                            buttons |= super::LEFT_SHOULDER;
+                        }
+                        super::WHEEL_HOLD_LATCH.store(latch, Ordering::Relaxed);
+                    } else {
+                        super::WHEEL_HOLD_LATCH.store(false, Ordering::Relaxed);
+                    }
 
                     let wheel = {
                         let mut ws = super::lock(&super::WHEEL_STATE);
@@ -5466,6 +5496,23 @@ mod tests {
             overlay_mouse_mapping(VehicleSeat::Driver, true, true, true, false),
             (0, 0.0, 0.0)
         );
+        // DARNER_WHEEL_HOLD: right mouse held while the wheel goes closed -> open -> stays held
+        // until right mouse comes up; the wheel opening with right mouse up sets nothing.
+        let mut latch = false;
+        let seq = [
+            (true, false),
+            (true, true),
+            (true, true),
+            (true, false),
+            (false, false),
+            (false, true),
+        ];
+        let out: Vec<bool> = seq
+            .iter()
+            .map(|&(rmb, active)| wheel_hold_step(&mut latch, rmb, active))
+            .collect();
+        assert_eq!(out, [false, true, true, true, false, false]);
+
         // Passenger / None / AircraftPilot keep RMB -> LT, LMB -> RT.
         assert_eq!(
             overlay_mouse_mapping(VehicleSeat::Passenger, false, true, true, false),
