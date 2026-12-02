@@ -1165,7 +1165,8 @@ fn advice(s: &Sample) -> Vec<String> {
     if let Some(left) = s.commit_left.filter(|&left| left < COMMIT_LEFT_LOW_GB) {
         add(
             format!("WARNING: WINDOWS IS OUT OF MEMORY TO GIVE ({left:.1} GB RAM + PAGE FILE)"),
-            "SET THE PAGE FILE TO SYSTEM MANAGED, OR CLOSE OTHER APPS",
+            // (#70: a full drive stops the page file growing; freeing ~30 GB ended the crashes.)
+            "FREE ~30 GB OF DISK FOR THE PAGE FILE, OR CLOSE OTHER APPS",
         );
     }
     let gpu_line = |lead: &str| format!("{lead}: YOUR GPU IS FULLY BUSY ({:.0} OF EVERY {:.0} MS)", s.gpu_ms, s.ms);
