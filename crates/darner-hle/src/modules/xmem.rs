@@ -2981,7 +2981,9 @@ fn map_aliases_by_page(pages: &[(usize, Option<usize>)]) -> bool {
     // will be then.
     {
         let _busy = Busy::begin();
-        let _changing = darner_gpu::title_memory_remapping();
+        // Read-only pre-check: taking `title_memory_remapping()` (`ALL`) here
+        // would stall every concurrent range-locked GPU reader across the whole
+        // address space even though no page mapping changes until the loop below.
         let physical = physical();
         if let Some(from) = missing_source(pages, |page| physical.slice_at(page).is_some()) {
             tracing::warn!(from = format_args!("{from:#x}"), "a page-mapping copy from a page that is not mapped: nothing changed");
