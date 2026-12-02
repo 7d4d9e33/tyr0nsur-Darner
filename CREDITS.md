@@ -54,6 +54,7 @@ The name Darner was suggested by [u/Virtual_Spare_3037](https://www.reddit.com/u
 - BastienRdz
 - BE29ZZ
 - bigboss22869
+- Bionov
 - Biskwit
 - BlackBookOfficial
 - Blitzball996
