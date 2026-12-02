@@ -4356,7 +4356,28 @@ fn title_memory() -> (usize, usize) {
     let (gpu_optimal, standard) = darner_gpu::console::current().title_memory();
     let limit = gpu_optimal + standard - TRANSFERRED.load(Ordering::Relaxed);
     let own = title_memory_own().then(darner_gpu::procmem::title_own).flatten();
-    (limit, title_used(counters.PagefileUsage, own))
+    (limit, title_used(counters.PagefileUsage, own, limit, title_memory_mode()))
+}
+
+/// How the title is told what it uses (`DARNER_TITLE_MEMORY`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum TitleMemory {
+    /// Unset: the process's commit, but never more than 85 % of the title's limit.
+    Kept,
+    /// `process`: the process's commit as it is (the behaviour until v2026.12.01.02).
+    Process,
+    /// `own`: the title's own memory once a walk knows it, else as unset.
+    Own,
+}
+
+/// `DARNER_TITLE_MEMORY`, read once.
+fn title_memory_mode() -> TitleMemory {
+    static MODE: OnceLock<TitleMemory> = OnceLock::new();
+    *MODE.get_or_init(|| match std::env::var("DARNER_TITLE_MEMORY").map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Ok("own") => TitleMemory::Own,
+        Ok("process") => TitleMemory::Process,
+        _ => TitleMemory::Kept,
+    })
 }
 
 /// `DARNER_TITLE_MEMORY=own`: the title is told what it holds itself, not
@@ -4373,9 +4394,25 @@ fn title_memory_own() -> bool {
 }
 
 /// What the title is told it uses: its own memory when that is asked for and
-/// known (a process-memory walk has run), else the process's commit.
-fn title_used(process_commit: usize, own: Option<u64>) -> usize {
-    own.map_or(process_commit, |own| usize::try_from(own).unwrap_or(usize::MAX))
+/// known (a process-memory walk has run); else the process's commit, held to
+/// 85 % of the title's limit unless `DARNER_TITLE_MEMORY=process`.
+///
+/// The process's commit is mostly the layer's (host copies of title memory,
+/// translated shaders, the driver: 30 to 70 GB in a long run) and passes the
+/// title's limit of 13.8 GB within minutes, so the title was told nothing was
+/// available and a load of 100. Logs of v2026.12.01.02 and before end right
+/// after that answer with the title's own breakpoint and a minidump, on PCs
+/// with 96 GB of RAM as on ones with 32 (codeberg #11, #37, #38, #63, #100).
+/// What the title holds itself is not known without a walk of the process's
+/// memory, which is too slow to run while playing; a console never reports
+/// itself past its limit, so neither do we.
+fn title_used(process_commit: usize, own: Option<u64>, limit: usize, mode: TitleMemory) -> usize {
+    let kept = || process_commit.min(limit / 100 * 85);
+    match (mode, own) {
+        (TitleMemory::Own, Some(own)) => usize::try_from(own).unwrap_or(usize::MAX),
+        (TitleMemory::Process, _) => process_commit,
+        _ => kept(),
+    }
 }
 
 /// `GlobalMemoryStatusEx`, with the physical memory the title's: its limit
@@ -5183,13 +5220,19 @@ mod tests {
     #[test]
     fn the_title_is_told_its_own_memory_when_asked() {
         let (limit, process, own) = (7776u64 << 20, 29750usize << 20, 1300u64 << 20);
-        assert_eq!(title_used(process, None), process, "unknown: the process's commit, as before");
-        assert_eq!(title_used(process, Some(own)), own as usize);
+        let limit_bytes = limit as usize;
+        assert_eq!(title_used(process, None, limit_bytes, TitleMemory::Process), process, "the process's commit, as before");
+        assert_eq!(title_used(process, Some(own), limit_bytes, TitleMemory::Own), own as usize);
+        // Unset, or `own` with no walk yet: never past 85 % of the limit, so something is available.
+        assert_eq!(title_used(process, None, limit_bytes, TitleMemory::Kept), process.min(limit_bytes / 100 * 85));
+        assert_eq!(title_used(process, None, limit_bytes, TitleMemory::Own), process.min(limit_bytes / 100 * 85));
+        assert_eq!(title_used(1 << 20, None, limit_bytes, TitleMemory::Kept), 1 << 20, "under the limit: as it is");
+        assert!(title_used(usize::MAX, Some(own), limit_bytes, TitleMemory::Kept) < limit_bytes);
         // SAFETY: plain data; zero is a valid value.
         let mut s: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
         title_memory_status(&mut s, limit, process as u64);
         assert_eq!((s.ullAvailPhys, s.dwMemoryLoad), (0, 100), "the process's commit: no room at all");
-        title_memory_status(&mut s, limit, title_used(process, Some(own)) as u64);
+        title_memory_status(&mut s, limit, title_used(process, Some(own), limit as usize, TitleMemory::Own) as u64);
         assert_eq!((s.ullAvailPhys >> 20, s.dwMemoryLoad), (6476, 16), "its own: the room it has");
     }
 

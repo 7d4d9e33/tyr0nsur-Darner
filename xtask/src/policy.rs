@@ -49,6 +49,10 @@ const EXCEPTIONS: &[(&str, &str)] = &[
         "the project's own icon, built into darner.exe (owner's picture, 2026-12-01)",
     ),
     (
+        "crates/darner-gpu/src/host.rs",
+        "our own source, grown past the size limit (1,064,212 bytes on 2026-12-02): every commit that staged it was refused, contributors' too (codeberg #96, #12). Entered until the file is split; no title bytes",
+    ),
+    (
         "tools/native-dstorage-bridge/bridge.cpp",
         "C++ source of the opt-in DirectStorage bridge DLL from PR #2157 (nawnie), merged by the owner: our own code, no title bytes; only its .cpp type is off the allowlist",
     ),
