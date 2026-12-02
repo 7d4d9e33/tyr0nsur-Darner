@@ -2645,8 +2645,9 @@ impl Menu {
         if !open && line.is_none() {
             return;
         }
-        // Our own copies are not part of a recorded frame (the recorder is in diagnostics builds).
-        #[cfg(feature = "diagnostics")]
+        // Our own copies are not part of a recorded frame (the recorder is in diagnostics builds and
+        // in builds with the `record` feature).
+        #[cfg(any(feature = "diagnostics", feature = "record"))]
         let _ours = crate::replay::record::unrecorded();
         if self.buffers.as_ref().is_none_or(|b| (b.format, b.pct) != (format, pct)) {
             std::mem::forget(self.buffers.take());

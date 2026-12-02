@@ -519,6 +519,7 @@ pub struct Player {
     roots: HashMap<u32, ID3D12RootSignature>,
     pipelines: HashMap<u32, ID3D12PipelineState>,
     signatures: HashMap<u32, ID3D12CommandSignature>,
+    skip_predicate: Option<ID3D12Resource>,
     queries: HashMap<u32, ID3D12QueryHeap>,
     /// Descriptor heaps by id, in their versions; each submission's version.
     descriptors: HashMap<u32, (Vec<Version>, u64)>,
@@ -592,7 +593,7 @@ impl Player {
             .collect::<std::result::Result<_, _>>()?;
         let mut player = Player {
             folder,
-            worker: Worker::new(&device, &queue)?,
+            worker: Worker::replay(&device, &queue)?,
             device,
             info,
             frequency,
@@ -601,6 +602,7 @@ impl Player {
             roots: HashMap::new(),
             pipelines: HashMap::new(),
             signatures: HashMap::new(),
+            skip_predicate: None,
             queries: HashMap::new(),
             descriptors: HashMap::new(),
             version_of: Vec::new(),
@@ -636,6 +638,7 @@ impl Player {
         player.make_resources(options.buffers, &options.only_buffers).context("creating replay resources")?;
         step("resources", &mut at);
         player.make_pipelines(options.shaders.as_deref()).context("creating replay pipelines")?;
+        player.check_commands()?;
         step("pipelines", &mut at);
         player.make_descriptors().context("creating replay descriptor heaps")?;
         step("descriptors", &mut at);
@@ -727,6 +730,58 @@ impl Player {
             .get(&id)
             .map(|o| &o.res)
             .or_else(|| self.extra.get(&id))
+    }
+
+    fn check_commands(&mut self) -> Result<()> {
+        let (mut indirect, mut predicates, mut without_pipeline) = (0, 0, 0);
+        let lists = self.frame.submits.iter().flat_map(|s| &s.lists);
+        for commands in lists.filter_map(|&l| self.commands.get(l as usize)) {
+            let mut bound = NONE;
+            for c in commands {
+                match c {
+                    Cmd::Pipeline { pso } => bound = *pso,
+                    Cmd::Indirect { signature, args, count, .. }
+                        if !self.signatures.contains_key(signature)
+                            || self.resource(*args).is_none()
+                            || *count != NONE && self.resource(*count).is_none() => indirect += 1,
+                    Cmd::Predication { res, at, op } if *res != NONE
+                        && self.predicate(*res, *at, *op).is_none() => predicates += 1,
+                    c if c.runs_shaders() && !self.pipelines.contains_key(&bound) => without_pipeline += 1,
+                    _ => {}
+                }
+            }
+        }
+        if indirect > 0 {
+            self.notes.push(format!(
+                "replay left out {indirect} ExecuteIndirect calls with unsupported arguments or missing objects"
+            ));
+        }
+        if predicates > 0 {
+            let (buffer, data) = gpu::buffer(&self.device, D3D12_HEAP_TYPE_UPLOAD, 8, D3D12_RESOURCE_FLAG_NONE)?;
+            // SAFETY: an eight-byte mapping of our own. EQUAL_ZERO skips
+            // work while a recorded predicate cannot be evaluated.
+            unsafe { data.cast::<u64>().write(0) };
+            self.skip_predicate = Some(buffer);
+            self.notes.push(format!(
+                "replay skipped work guarded by {predicates} SetPredication calls with unavailable predicates"
+            ));
+        }
+        if without_pipeline > 0 {
+            self.notes.push(format!(
+                "replay left out {without_pipeline} draws or dispatches with unavailable pipelines"
+            ));
+        }
+        Ok(())
+    }
+
+    fn predicate(&self, res: u32, at: u64, op: i32) -> Option<&ID3D12Resource> {
+        let object = self.objects.get(&res)?;
+        let desc = &self.frame.resources[object.index].desc;
+        (desc.dimension == D3D12_RESOURCE_DIMENSION_BUFFER.0
+            && at.is_multiple_of(8)
+            && at.checked_add(8).is_some_and(|end| end <= desc.width)
+            && matches!(D3D12_PREDICATION_OP(op), D3D12_PREDICATION_OP_EQUAL_ZERO | D3D12_PREDICATION_OP_NOT_EQUAL_ZERO))
+            .then_some(&object.res)
     }
 
     fn va(&self, va: &Va) -> u64 {
@@ -836,6 +891,9 @@ impl Player {
         let mut moves: BTreeMap<String, (u32, u64)> = BTreeMap::new();
         for (index, r) in self.frame.resources.iter().enumerate() {
             if lean.as_ref().is_some_and(|k| !k.contains(&r.id)) {
+                continue;
+            }
+            if r.made_in == D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE.0 {
                 continue;
             }
             let is_buffer = r.desc.dimension == D3D12_RESOURCE_DIMENSION_BUFFER.0;
@@ -961,7 +1019,7 @@ impl Player {
             }
         }
         for s in &self.frame.signatures {
-            if self.signatures.contains_key(&s.id) {
+            if self.signatures.contains_key(&s.id) || indirect_addresses(s) {
                 continue;
             }
             let desc = D3D12_COMMAND_SIGNATURE_DESC {
@@ -972,10 +1030,9 @@ impl Player {
             };
             let mut made: Option<ID3D12CommandSignature> = None;
             // SAFETY: a description the host took.
-            unsafe {
-                self.device
-                    .CreateCommandSignature(&desc, self.roots.get(&s.root), &mut made)?
-            };
+            if unsafe { self.device.CreateCommandSignature(&desc, self.roots.get(&s.root), &mut made) }.is_err() {
+                continue;
+            }
             self.signatures.extend(made.map(|m| (s.id, m)));
         }
         for q in &self.frame.query_heaps {
@@ -1506,7 +1563,7 @@ impl Player {
                 .collect();
             let buffer = stagings[k].0.clone();
             // The worker is another part of the player than `copy` uses.
-            let other = Worker::new(&self.device, &self.worker.queue)?;
+            let other = Worker::replay(&self.device, &self.worker.queue)?;
             let mut worker = std::mem::replace(&mut self.worker, other);
             let sent = worker.send(|l| copy(self, l, &list, &buffer));
             self.worker = worker;
@@ -1749,6 +1806,7 @@ impl Player {
                     }
                 }
                 Cmd::Indirect { args, count, .. } => named.extend([*args, *count]),
+                Cmd::Predication { res, .. } => _ = named.insert(*res),
                 Cmd::ResolveQuery { dst, .. } => _ = named.insert(*dst),
                 Cmd::ClearUavFloat { view, .. } => _ = named.insert(view.res),
                 _ => {}
@@ -2512,8 +2570,16 @@ impl Player {
         // SAFETY: as above.
         unsafe {
             list.EndQuery(heap, D3D12_QUERY_TYPE_TIMESTAMP, *next);
-            list.Close()
-                .context("a list of the frame could not be recorded again")?;
+            if let Err(e) = list.Close() {
+                // A list refuses to close for a command recorded into it earlier, and the
+                // error code does not say which: with `--debug-layer` its messages do.
+                let said = self.info.as_ref().map(debug_messages).unwrap_or_default();
+                let what = match said.is_empty() {
+                    true => "a list of the frame could not be recorded again".to_owned(),
+                    false => format!("a list of the frame could not be recorded again: {}", said.join("; ")),
+                };
+                return Err(anyhow::Error::from(e).context(what));
+            }
         }
         *next += 1;
         Ok(Built {
@@ -2564,6 +2630,9 @@ impl Player {
         for c in cmds {
             if let Cmd::Pipeline { pso } = c {
                 bound = *pso;
+            }
+            if c.runs_shaders() && !self.pipelines.contains_key(&bound) {
+                continue;
             }
             let merged = self.merged_copy(c);
             if let Some((from, what)) = merged {
@@ -3040,8 +3109,20 @@ impl Player {
                     count,
                     count_at,
                 } => {
-                    if let (Some(s), Some(a)) = (self.signatures.get(signature), res(*args)) {
-                        l.ExecuteIndirect(s, *most, a, *at, res(*count), *count_at);
+                    let counter = res(*count);
+                    if let (Some(s), Some(a)) = (self.signatures.get(signature), res(*args))
+                        && (*count == NONE || counter.is_some())
+                    {
+                        l.ExecuteIndirect(s, *most, a, *at, counter, *count_at);
+                    }
+                }
+                Cmd::Predication { res, at, op } => {
+                    if *res == NONE {
+                        l.SetPredication(None, 0, D3D12_PREDICATION_OP_EQUAL_ZERO);
+                    } else if let Some(buffer) = self.predicate(*res, *at, *op) {
+                        l.SetPredication(buffer, *at, D3D12_PREDICATION_OP(*op));
+                    } else {
+                        l.SetPredication(self.skip_predicate.as_ref(), 0, D3D12_PREDICATION_OP_EQUAL_ZERO);
                     }
                 }
                 Cmd::WriteImmediate { all } => {
@@ -3100,6 +3181,21 @@ impl Player {
                 before,
                 after,
             } => {
+                // 2026-11-29: a side the capture has as a committed resource shares no memory
+                // here (the targets the layer overlays in a heap of its own are recorded so),
+                // and a barrier that names one is refused when the list closes ("committed
+                // resource memory cannot be aliased"), which failed every list of such a
+                // frame. The barrier that names nothing waits for the same writes.
+                let committed = |id: &u32| {
+                    self.objects.get(id).is_some_and(|o| {
+                        !matches!(self.frame.resources[o.index].place, Place::Placed { .. })
+                    })
+                };
+                if committed(before) || committed(after) {
+                    let mut a = alias();
+                    a.Flags = D3D12_RESOURCE_BARRIER_FLAGS(*flags);
+                    return Some(a);
+                }
                 let side = |id: &u32| -> std::mem::ManuallyDrop<Option<ID3D12Resource>> {
                     // SAFETY: a borrowed pointer (or none) never released.
                     self.resource(*id)
@@ -3151,7 +3247,7 @@ impl Player {
         }
         // SAFETY: closed lists whose last run has finished.
         unsafe {
-            for all in &submissions {
+            for (submission, all) in submissions.iter().enumerate() {
                 if !o.wait_lists {
                     self.worker.queue.ExecuteCommandLists(all);
                     if o.pace > 0.0 {
@@ -3164,7 +3260,7 @@ impl Player {
                 }
                 for l in all {
                     self.worker.queue.ExecuteCommandLists(std::slice::from_ref(l));
-                    self.worker.idle()?;
+                    self.worker.idle().with_context(|| format!("waiting for a replay list (submission {submission})"))?;
                 }
             }
             self.worker
@@ -3173,7 +3269,7 @@ impl Player {
         }
         self.worker
             .idle()
-            .context("the card was lost running the frame")?;
+            .context("waiting for the replayed frame")?;
         // SAFETY: the mapping of `count` resolved timestamps.
         Ok(unsafe { std::slice::from_raw_parts(s.data as *const u64, s.count as usize) }.to_vec())
     }
@@ -3181,7 +3277,7 @@ impl Player {
     /// Runs the frame as the options say.
     pub fn run(&mut self, o: &Options) -> Result<Report> {
         let mut made = self.prepare(o)?;
-        let _awake = if o.awake { crate::host::awake::start(&self.device, || true) } else { None };
+        let _awake = if o.awake { crate::host::awake::replay(&self.device) } else { None };
         let mut stamps = Vec::new();
         for _ in 0..o.loops.max(1) {
             stamps.push(self.once(o, &mut made)?);
@@ -3209,7 +3305,11 @@ impl Player {
     fn once(&mut self, o: &Options, (built, report): &mut (Sends, Report)) -> Result<Vec<u64>> {
         self.restore(o.restore).context("restoring the recorded frame")?;
         self.fresh = false;
-        let stamps = self.send(built, o).context("executing recorded command lists")?;
+        let stamps = self.send(built, o).inspect_err(|_| {
+            if o.breadcrumbs {
+                log_replay_breadcrumbs(&self.device);
+            }
+        }).context("executing recorded command lists")?;
         if let Some((db, _, hash, _)) = self.picture_now().context("reading the replayed picture")? {
             report.pictures.push((db, hash));
         }
@@ -3503,6 +3603,19 @@ fn uav_barrier(res: Option<&ID3D12Resource>) -> D3D12_RESOURCE_BARRIER {
             }),
         },
     }
+}
+
+/// ExecuteIndirect packets with host virtual addresses need relocation.
+fn indirect_addresses(signature: &wire::Signature) -> bool {
+    signature.args.iter().any(|a| matches!(
+        D3D12_INDIRECT_ARGUMENT_TYPE(a[0] as i32),
+        D3D12_INDIRECT_ARGUMENT_TYPE_VERTEX_BUFFER_VIEW
+            | D3D12_INDIRECT_ARGUMENT_TYPE_INDEX_BUFFER_VIEW
+            | D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT_BUFFER_VIEW
+            | D3D12_INDIRECT_ARGUMENT_TYPE_SHADER_RESOURCE_VIEW
+            | D3D12_INDIRECT_ARGUMENT_TYPE_UNORDERED_ACCESS_VIEW
+            | D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_RAYS
+    ))
 }
 
 /// Any placed resource to any other: waits for all writes.

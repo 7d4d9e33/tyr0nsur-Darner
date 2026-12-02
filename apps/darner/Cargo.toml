@@ -43,6 +43,10 @@ ab = ["darner-hle/ab"]
 # an outside program reads and writes the game's state. Off by default; never in a
 # release build.
 bench-remote = ["darner-hle/bench-remote"]
+# The frame recorder (`DARNER_RECORD`): in the plain release build too, as nothing is hooked
+# without the variable. `--no-default-features` leaves it out. Replaying a capture needs `diagnostics`.
+record = ["darner-hle/record"]
+default = ["record"]
 
 [lints]
 workspace = true

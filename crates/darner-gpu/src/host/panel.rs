@@ -946,7 +946,7 @@ impl Panel {
         let began = Instant::now();
         self.output = (width, height);
         // Not the title's: the frame recorder leaves it out.
-        #[cfg(feature = "diagnostics")]
+        #[cfg(any(feature = "diagnostics", feature = "record"))]
         let _ours = crate::replay::record::unrecorded();
         // See-through (`DARNER_PANEL_SEE`): painted with alpha and blended.
         let solid = super::overlay::solid().filter(|_| super::overlay::takes(format));
@@ -1035,7 +1035,7 @@ impl Notice {
             self.done = true;
             return;
         }
-        #[cfg(feature = "diagnostics")]
+        #[cfg(any(feature = "diagnostics", feature = "record"))]
         let _ours = crate::replay::record::unrecorded();
         let pct = ui_scale(height);
         if self.buffers.as_ref().is_none_or(|b| (b.format, b.pct) != (format, pct)) {
@@ -1320,7 +1320,7 @@ impl Advisor {
         if self.first && self.first_since.is_none() {
             self.first_since = Some(Instant::now());
         }
-        #[cfg(feature = "diagnostics")]
+        #[cfg(any(feature = "diagnostics", feature = "record"))]
         let _ours = crate::replay::record::unrecorded();
         let pct = ui_scale(height);
         if self.buffers.as_ref().is_none_or(|b| (b.format, b.pct) != (format, pct)) {
