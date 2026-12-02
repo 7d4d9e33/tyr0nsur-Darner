@@ -1037,16 +1037,16 @@ fn stamp(seconds: u64) -> String {
 /// left without a log.
 fn log_file(logs: &Path) -> Result<PathBuf> {
     std::fs::create_dir_all(logs).with_context(|| format!("creating {}", logs.display()))?;
-    let mut old: Vec<PathBuf> = std::fs::read_dir(logs)
+    // By their stamps, not their names: by name, "darner-play-" sorts
+    // before "play-", and the older logs were kept while ours went.
+    let mut old: Vec<(String, PathBuf)> = std::fs::read_dir(logs)
         .into_iter()
         .flatten()
         .flatten()
-        .map(|e| e.path())
-        // ("play-": the name before 2026-11-27; it sorts first, so goes first.)
-        .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(LOG_PREFIX) || n.to_string_lossy().starts_with("play-")))
+        .filter_map(|e| Some((log_stamp(&e.file_name().to_string_lossy())?.to_owned(), e.path())))
         .collect();
     old.sort();
-    for gone in old.iter().rev().skip(9) {
+    for (_, gone) in old.iter().rev().skip(9) {
         let _ = std::fs::remove_file(gone);
     }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
@@ -1056,6 +1056,13 @@ fn log_file(logs: &Path) -> Result<PathBuf> {
 /// The start of the built-in launcher's log names (scripts\play-nvidia.ps1's
 /// are `darner-nvidia-<date>-<time>.log`, kept apart from these).
 const LOG_PREFIX: &str = "darner-play-";
+
+/// The stamp of a log name of ours, or of one from before: `play-` until
+/// 2026-11-27, then `victory-nvidia-play-` until the name was Darner (the
+/// folder carried over keeps them). `None` for other files.
+fn log_stamp(name: &str) -> Option<&str> {
+    [LOG_PREFIX, "victory-nvidia-play-", "play-"].iter().find_map(|prefix| name.strip_prefix(prefix))
+}
 
 /// Runs the fetcher: NVIDIA's files from NVIDIA's GitHub into `to`.
 fn fetch(to: &Path) -> Result<()> {
@@ -2066,6 +2073,35 @@ pub(crate) fn hold_window() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The ten newest logs are kept whatever name they were written under,
+    /// and other files are left alone.
+    #[test]
+    fn the_newest_logs_are_kept_under_any_of_their_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut names = Vec::new();
+        for day in 10..20 {
+            names.push(format!("play-202611{day}-120000-1.log"));
+        }
+        for day in 27..30 {
+            names.push(format!("victory-nvidia-play-202611{day}-120000-1.log"));
+        }
+        for hour in 10..13 {
+            names.push(format!("{LOG_PREFIX}20261202-{hour}0000-1.log"));
+        }
+        names.push("notes.txt".into());
+        for name in &names {
+            std::fs::write(dir.path().join(name), "").unwrap();
+        }
+        let new = log_file(dir.path()).unwrap();
+        assert!(new.file_name().unwrap().to_string_lossy().starts_with(LOG_PREFIX));
+        let mut left: Vec<String> =
+            std::fs::read_dir(dir.path()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        let mut kept: Vec<String> = names[7..].to_vec();
+        kept.sort();
+        assert_eq!(left, kept, "the nine newest and the other file; the new log makes ten");
+    }
 
     /// An older settings file loses its engine switches once (if the player says yes) and
     /// keeps every other line; a file of this version is left as it is.
