@@ -980,10 +980,76 @@ pub(crate) fn casting_support() -> (bool, bool) {
 /// The change's author ran `examples/cast_probe.rs` under the D3D12 debug
 /// layer and found the texture, both views and legacy barriers on it valid
 /// (RTX 5080, driver 621.40).
+///
+/// Windows 11 23H2 (builds 22631 and 22635; RTX 4070 on 621.40, RTX 5070 on
+/// 610.47, CodeFloe #226) reports relaxed casting and then removes the device
+/// (0x887A0001, invalid call) at the first such texture, 0.2-0.6 ms after it is
+/// made; builds 26200 and 26320 run it. So below [`SHARE_FROM_BUILD`] it stays
+/// off on Microsoft's Direct3D 12 (Wine's is vkd3d-proton: not held back);
+/// `DARNER_ALIAS_SHARE=force` turns it on there too.
 #[cfg(windows)]
 pub(crate) fn alias_share() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("DARNER_ALIAS_SHARE").is_some_and(|v| v == "1")) && casting_support().1
+    *ON.get_or_init(|| {
+        let asked = std::env::var("DARNER_ALIAS_SHARE").unwrap_or_default();
+        let on = match asked.as_str() {
+            "force" => true,
+            "1" => {
+                let build = windows_build();
+                let held = !on_wine() && build.is_some_and(|b| b < SHARE_FROM_BUILD);
+                if held {
+                    tracing::info!(
+                        build = build.unwrap_or(0),
+                        "DARNER_ALIAS_SHARE stays off on this Windows build (#226: its Direct3D 12 removes the device at the first shared texture); DARNER_ALIAS_SHARE=force turns it on"
+                    );
+                }
+                !held
+            }
+            _ => false,
+        };
+        on && casting_support().1
+    })
+}
+
+/// The first Windows build [`alias_share`] runs on (24H2).
+#[cfg(windows)]
+const SHARE_FROM_BUILD: u32 = 26100;
+
+/// Windows' build number from `RtlGetVersion` (no compatibility shim changes it);
+/// `DARNER_WINDOWS_BUILD` stands in for it, as in the program's own check.
+#[cfg(windows)]
+fn windows_build() -> Option<u32> {
+    if let Some(build) = std::env::var("DARNER_WINDOWS_BUILD").ok().and_then(|v| v.trim().parse().ok()) {
+        return Some(build);
+    }
+    #[repr(C)]
+    struct OsVersionInfo {
+        size: u32,
+        major: u32,
+        minor: u32,
+        build: u32,
+        platform: u32,
+        service_pack: [u16; 128],
+    }
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn RtlGetVersion(info: *mut OsVersionInfo) -> i32;
+    }
+    let mut info = OsVersionInfo { size: size_of::<OsVersionInfo>() as u32, major: 0, minor: 0, build: 0, platform: 0, service_pack: [0; 128] };
+    // SAFETY: `info` is an OSVERSIONINFOW with its size set, as RtlGetVersion takes.
+    (unsafe { RtlGetVersion(&mut info) } == 0).then_some(info.build)
+}
+
+/// Whether this runs under Wine (Proton included): its ntdll exports `wine_get_version`.
+#[cfg(windows)]
+fn on_wine() -> bool {
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    // SAFETY: ntdll is always loaded; the names are NUL-terminated literals.
+    unsafe {
+        GetModuleHandleW(windows::core::w!("ntdll.dll"))
+            .ok()
+            .is_some_and(|ntdll| GetProcAddress(ntdll, windows::core::s!("wine_get_version")).is_some())
+    }
 }
 
 /// The formats of 32 bits a texel that a host texture shaders write in one
