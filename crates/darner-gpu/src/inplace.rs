@@ -158,16 +158,25 @@ pub(crate) fn openability(start: u64, len: u64) -> Openability {
     }
 }
 
-/// In place now: windows and their bytes, title buffers and their bytes;
+/// Placed now (including in the graphics heap twin): windows and their
+/// bytes, title buffers and their bytes;
 /// then, since the start: asks turned down because the memory is a view
 /// or not private memory committed whole, because the host refused,
 /// because of [`most`]; and what was let go because its memory changed.
 static STATS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 
-/// A buffer placed over title memory, and its heap.
+/// Where a placed buffer gets its bytes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PlacementBacking {
+    TitleMemory,
+    HeapTwin,
+}
+
+/// A buffer placed over title memory or in its GPU-upload twin, and its heap.
 pub(crate) struct Placed {
     pub(crate) buffer: ID3D12Resource,
     pub(crate) heap: ID3D12Heap,
+    pub(crate) backing: PlacementBacking,
     /// The host GPU address of the title memory's first byte.
     pub(crate) gpu: u64,
     /// Bytes from the buffer's first byte to the title memory's first.
@@ -232,7 +241,7 @@ pub(crate) fn place_part(device: &ID3D12Device, start: u64, len: u64) -> Result<
     let buffer = place(device, &heap, 0, bytes).map_err(Some)?;
     // SAFETY: a live buffer.
     let gpu = unsafe { buffer.GetGPUVirtualAddress() } + (start - at);
-    Ok(Placed { buffer, heap, gpu, bias: start - at, keep: None })
+    Ok(Placed { buffer, heap, backing: PlacementBacking::TitleMemory, gpu, bias: start - at, keep: None })
 }
 
 /// Title memory `[start, start + len)` in place, for a window outside
@@ -416,7 +425,7 @@ fn place_view_part(device: &ID3D12Device, start: u64, len: u64) -> Result<Placed
     };
     // SAFETY: a live buffer.
     let gpu = unsafe { buffer.GetGPUVirtualAddress() } + (start - at);
-    Ok(Placed { buffer, heap, gpu, bias: start - at, keep })
+    Ok(Placed { buffer, heap, backing: PlacementBacking::TitleMemory, gpu, bias: start - at, keep })
 }
 
 /// [`place_fallback`]'s view-memory path, without the switch: our own view
@@ -534,13 +543,14 @@ fn say() {
         return;
     }
     let s: Vec<u64> = STATS.iter().map(|s| s.load(Ordering::Relaxed)).collect();
+    let [(windows, window_bytes), (buffers, buffer_bytes)] = crate::residency::direct_live();
     tracing::info!(
         "title memory in place: {} windows {} MB, {} title buffers {} MB (no copy, no refresh, no copy-back), {} whole sections opened (DARNER_XMEM_SEC_COMMIT); \
          turned down: {} not private memory committed whole or not one section run, {} refused by the host, {} over DARNER_INPLACE_MB; {} let go because their memory changed",
-        s[0],
-        s[1] >> 20,
-        s[2],
-        s[3] >> 20,
+        windows,
+        window_bytes >> 20,
+        buffers,
+        buffer_bytes >> 20,
         STATS_SECTIONS.load(Ordering::Relaxed),
         s[4],
         s[5],

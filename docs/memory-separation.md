@@ -81,8 +81,9 @@ budget of its path (section 5).
 
 ## 5. The placement ledger
 
-`residency::placement_line` prints, every 5 seconds while a copy in system memory is alive (or
-when `DARNER_MEMORY_REPORT` is set; `=0` silences it):
+`residency::placement_line` reports active copies in system memory, direct placements and an
+active graphics heap twin. `DARNER_MEMORY_REPORT=1` forces the line and `=0` silences it.
+It includes:
 
 - host buffers made since the start as the API reports them: count and MB by `HeapClass`;
 - copies whose GPU-visible side is system memory: alive count and MB by `Fallback` reason
@@ -90,6 +91,8 @@ when `DARNER_MEMORY_REPORT` is set; `=0` silences it):
   total made since the start;
 - directly backed copies: windows and title buffers alive, total made, and the refused direct asks
   by `NoDirect` reason (not openable, cap, host refused, host unavailable);
+- graphics heap twin: the size of its single `GPU_UPLOAD` allocation. The CPU copies changed
+  pages into it before submissions, as reported by the twin's own per-frame line;
 - the system's DXGI local and shared usage/budget for comparison.
 
 The line is the measurement the direct-access switches are evaluated with: run with the switches
