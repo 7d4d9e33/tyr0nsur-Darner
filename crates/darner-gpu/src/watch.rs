@@ -555,6 +555,11 @@ impl PageEpochs {
     }
 
     fn collect_range(&self, first: usize, last: usize) -> Vec<(usize, u64)> {
+        self.collect_after(first, last, 0)
+    }
+
+    /// Collects only newer writes so a clean range needs no result allocation.
+    fn collect_after(&self, first: usize, last: usize, since: u64) -> Vec<(usize, u64)> {
         use std::sync::atomic::Ordering::Acquire;
         if first >= last || last > Self::MAX_PAGES {
             return Vec::new();
@@ -574,7 +579,7 @@ impl PageEpochs {
             // SAFETY: non-null and permanently allocated.
             let leaf = unsafe { &*leaf_ptr };
             let w = leaf[first & (Self::L2_LEN - 1)].load(Acquire);
-            return if w != 0 { vec![(first, w)] } else { Vec::new() };
+            return if w > since { vec![(first, w)] } else { Vec::new() };
         }
         let mut out = Vec::new();
         let mut page = first;
@@ -600,7 +605,7 @@ impl PageEpochs {
                 let leaf = unsafe { &*leaf_ptr };
                 while page < l1_end {
                     let w = leaf[page & (Self::L2_LEN - 1)].load(Acquire);
-                    if w != 0 {
+                    if w > since {
                         out.push((page, w));
                     }
                     page += 1;
@@ -2401,9 +2406,7 @@ pub(crate) fn writes_since(start: usize, end: usize, guarded: bool, since: u64) 
 pub(crate) fn writes_after(start: usize, end: usize, guarded: bool, after: u64) -> Option<(u64, Vec<(usize, u64)>)> {
     writes_with(start, end, guarded, |j, first, last| {
         if j.sync_epochs {
-            let mut pages = WRITTEN_EPOCHS.collect_range(first, last);
-            pages.retain(|&(_, w)| w > after);
-            pages
+            WRITTEN_EPOCHS.collect_after(first, last, after)
         } else {
             j.written.range(first..last).filter(|&(_, &w)| w > after).map(|(&p, &w)| (p, w)).collect()
         }
@@ -6324,6 +6327,23 @@ mod parts_tests {
         let one = [AtomicU64::new(11)];
         assert!(!table.all_within(high, high + 1, &one, 0));
         assert!(table.all_within(high, high + 1, &one, 12));
+    }
+
+    #[test]
+    fn page_epochs_collect_only_writes_after_the_cutoff() {
+        let table = PageEpochs::new();
+        let boundary = PageEpochs::L1_LEN * PageEpochs::L2_LEN;
+        table.set(boundary - 2, 4);
+        table.set(boundary - 1, 5);
+        table.set(boundary + 1, 7);
+        table.set(boundary + 2, 6);
+        assert_eq!(table.collect_after(boundary - 2, boundary + 3, 5), [(boundary + 1, 7), (boundary + 2, 6)]);
+        assert_eq!(table.collect_after(boundary + 1, boundary + 2, 5), [(boundary + 1, 7)]);
+        let clean = table.collect_after(boundary - 2, boundary + 1, 5);
+        assert!(clean.is_empty());
+        assert_eq!(clean.capacity(), 0);
+        assert_eq!(table.collect_after(boundary - 1, boundary, 5).capacity(), 0);
+        assert_eq!(table.collect_range(boundary - 2, boundary), [(boundary - 2, 4), (boundary - 1, 5)]);
     }
 }
 
