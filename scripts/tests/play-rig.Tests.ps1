@@ -63,9 +63,9 @@ function Invoke-Launcher([string[]]$more) {
     return ($out -join "`n")
 }
 
-function New-Log([string]$name, [double[]]$ms, [string[]]$extra) {
+function New-Log([string]$name, [double[]]$ms, [string[]]$extra, [string]$switches = '') {
     $t = [datetime]'2026-11-28T12:00:00'
-    $lines = @('# console=series-x build=release switches: DARNER_MENU_CONSOLE=series-x DARNER_MENU_RES=1440 DARNER_MENU_DLSS=quality DARNER_MENU_FRAMEGEN=0')
+    $lines = @("# console=series-x build=release switches: DARNER_MENU_CONSOLE=series-x DARNER_MENU_RES=1440 DARNER_MENU_DLSS=quality DARNER_MENU_FRAMEGEN=0 $switches")
     for ($i = 0; $i -lt $ms.Count; $i++) {
         $lines += ('{0:yyyy-MM-ddTHH:mm:ss}.000000Z  INFO darner_gpu::frame_times: frame times: 30 frames, median {1} ms, p95 40.0, p99 45.0, longest 50.0' -f $t.AddSeconds($i), $ms[$i].ToString([Globalization.CultureInfo]::InvariantCulture))
     }
@@ -115,6 +115,14 @@ try {
             $out | Should Match 'of it 3 s in the game'
             $out | Should Match 'median 30\.0 fps'
         }
+        It 'leaves out menus drawn at a frame cap (8.33 ms at 120 fps)' {
+            $log = New-Log 'darner-play-20261128-120000-78.log' @(8.3, 8.4, 33.3, 33.3, 33.3) @() 'DARNER_FRAME_INTERVAL_US=8333'
+            (Invoke-Launcher @('-Summary', '-Log', $log)) | Should Match 'of it 3 s in the game'
+        }
+        It 'finds the newest run log without -Log' {
+            [void](New-Log 'darner-play-20261128-120000-79.log' @(33.3, 33.3))
+            (Invoke-Launcher @('-Summary')) | Should Match 'Run: darner-play-20261128-120000-79\.log'
+        }
     }
 
     Describe '-Compare' {
@@ -128,6 +136,15 @@ try {
         It 'calls a difference under 3 % noise' {
             New-Runs @((Row 'room=80' 30), (Row 'room=80' 30), (Row 'room=80' 30), (Row 'room=84' 30.5), (Row 'room=84' 30.5), (Row 'room=84' 30.5))
             (Invoke-Launcher @('-Compare')) | Should Match 'no clear winner'
+        }
+        It 'reads numbers written with decimal commas (Windows set to a comma locale)' {
+            $rows = foreach ($v in 'cores=layer', 'cores=pcores') { foreach ($i in 1..3) {
+                $r = Row $v 0; $r.FpsMedian = $(if ($v -eq 'cores=layer') { '30,0' } else { '33,0' }); $r.FpsLow = '27,5'
+                $r.CommitStartGB = '33,5'; $r.MinCommitFreeGB = '12,5'; $r } }
+            New-Runs $rows
+            $out = Invoke-Launcher @('-Compare')
+            $out | Should Match 'cores=pcores vs cores=layer: \+10[.,]0 % median fps'
+            $out | Should Match 'took up to 21[.,]0 GB of commit'
         }
         It 'asks for more runs below three a side' {
             New-Runs @((Row 'cores=layer' 30), (Row 'cores=pcores' 33))
