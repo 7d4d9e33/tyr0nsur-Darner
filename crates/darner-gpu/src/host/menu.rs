@@ -157,6 +157,8 @@ const X_RES: &str = "DARNER_MENU_RES";
 const S_RES: &str = "DARNER_MENU_S_RES";
 /// The top row: a whole set of the rows below it at once (`PRESETS`).
 const PRESET: &str = "DARNER_MENU_PRESET";
+/// Which top corner the frame-rate line and the stats panel are in ([`hud_right`]).
+const HUD_SIDE: &str = "DARNER_HUD_SIDE";
 /// Said while a preset is shown that Enter has not applied.
 const PRESET_ASK: &str = "PRESS ENTER TO APPLY THIS PRESET";
 /// Said once Enter applied one, so a preset never changes the picture rows unseen.
@@ -177,7 +179,7 @@ fn page_of(var: &str) -> &'static str {
         "DARNER_INPLACE_VIEW" | "DARNER_VRAM_BUDGET_MB" | "DARNER_SOFT_VIEWS" | "DARNER_TEXTURE_NO_WAIT"
         | "DARNER_TEXTURE_QUALITY" | "DARNER_WC_NO_BACK" => "memory",
         FRAMEGEN | "DARNER_MENU_FG_TYPE" | "DARNER_MOVIE_GATE" | MFG | FORCE_MFG => "framegen",
-        "DARNER_ADVISOR" | "DARNER_FPS_LINE" | "DARNER_FULLSCREEN" => "display",
+        "DARNER_ADVISOR" | "DARNER_FPS_LINE" | HUD_SIDE | "DARNER_FULLSCREEN" => "display",
         v if v == "DARNER_PANEL" || v.starts_with("DARNER_PANEL_") => "stats",
         "DARNER_CONTROLS" | "DARNER_MOUSE_CAPTURE" | "DARNER_MNK" | BINDS | "DARNER_VEHICLE_AUTO_CENTER"
         | "DARNER_IME_ENGLISH" | "DARNER_KEY_STICK_MENU" => "controls",
@@ -326,6 +328,7 @@ const ITEMS: &[Item] = &[
     Item { var: FORCE_MFG, label: "FORCE 3X ON RTX 40 (MOD)", values: UNSET_ON, live: false },
     Item { var: "DARNER_MENU_FPS", label: "FRAME RATE CAP", values: &[("1000", "NONE"), ("120", "120"), ("60", "60"), ("30", "30 (THE GAME)")], live: false },
     Item { var: "DARNER_FPS_LINE", label: "FPS AT THE TOP", values: &[("1", "ON"), ("0", "OFF")], live: true },
+    Item { var: HUD_SIDE, label: "FPS AND STATS POSITION", values: &[("left", "TOP LEFT"), ("right", "TOP RIGHT")], live: true },
     Item { var: "DARNER_PANEL", label: "STATS PANEL (F3)", values: &[("0", "OFF"), ("1", "ON")], live: true },
     // What the stats panel shows, and how much of the game shows through it (panel.rs).
     Item { var: "DARNER_PANEL_SEE", label: "SEE-THROUGH", values: &[("", "OFF (SOLID)"), ("25", "25%"), ("50", "50%"), ("75", "75%")], live: true },
@@ -502,6 +505,11 @@ fn about_item(var: &str) -> [&'static str; 3] {
             "THE LINE AT THE TOP OF THE SCREEN WITH THE FRAME RATE",
             "AND THE TIME EACH FRAME TAKES.",
             "",
+        ],
+        HUD_SIDE => [
+            "WHERE THE FRAME-RATE LINE AND THE STATS PANEL SIT: THE",
+            "TOP LEFT CORNER, OR THE TOP RIGHT IF THE GAME SHOWS",
+            "SOMETHING OF ITS OWN ON THE LEFT.",
         ],
         "DARNER_PANEL" => [
             "A PANEL OF NUMBERS: FRAME TIMES, CARD AND MEMORY USE,",
@@ -881,6 +889,22 @@ fn live(item: &Item) -> bool {
 
 /// Whether the frame-rate line is shown at the top while the menu is closed
 /// (`DARNER_FPS_LINE=0`: not; the menu changes it).
+/// `DARNER_HUD_SIDE=right` (F1, FPS AND STATS POSITION): the frame-rate line and the stats
+/// panel in the top right corner. They sat top left only, over what the title shows there
+/// (asked for in the v2026.12.01.02 discussion).
+pub(super) fn hud_right() -> &'static AtomicBool {
+    static ON: OnceLock<AtomicBool> = OnceLock::new();
+    ON.get_or_init(|| AtomicBool::new(std::env::var_os(HUD_SIDE).is_some_and(|v| v == "right")))
+}
+
+/// The left edge of a box `w` wide in a picture `width` wide, `margin` from the side the
+/// frame-rate line and the panel are on ([`hud_right`]); at the picture's edge where it
+/// does not fit.
+pub(super) fn hud_x(right: bool, w: u32, width: u32, margin: u32) -> u32 {
+    let room = width.saturating_sub(w);
+    if right { room.saturating_sub(margin) } else { margin.min(room) }
+}
+
 fn fps_line_on() -> &'static AtomicBool {
     static ON: OnceLock<AtomicBool> = OnceLock::new();
     ON.get_or_init(|| AtomicBool::new(std::env::var_os("DARNER_FPS_LINE").is_none_or(|v| v != "0")))
@@ -1917,6 +1941,7 @@ impl Menu {
             // Off (0) or the frames shown for each one rendered, from the next present on.
             "DARNER_MENU_FRAMEGEN" => crate::streamline::set_framegen(value.parse().unwrap_or(0)),
             "DARNER_FPS_LINE" => fps_line_on().store(value != "0", Ordering::Relaxed),
+            HUD_SIDE => hud_right().store(value == "right", Ordering::Relaxed),
             "DARNER_PANEL" => super::panel::shown().store(value == "1", Ordering::Relaxed),
             "DARNER_ADVISOR" => super::panel::advisor_shown().store(value == "1", Ordering::Relaxed),
             "DARNER_KEY_STICK_MENU" => crate::set_key_stick_menu(value),
@@ -2654,7 +2679,7 @@ impl Menu {
         let (x, y, w, h) = if line.is_some() {
             let (w, h) = (drawn.0.min(width), drawn.1.min(height));
             let margin = layout.pill().2;
-            (margin.min(width - w), margin.min(height - h), w, h)
+            (hud_x(hud_right().load(Ordering::Relaxed), w, width, margin), margin.min(height - h), w, h)
         } else {
             layout.placed((width, height))
         };

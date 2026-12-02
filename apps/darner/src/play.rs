@@ -673,6 +673,7 @@ fn players_own(key: &str) -> bool {
         "DARNER_ADAPTER",
         "DARNER_ADVISOR",
         "DARNER_FPS_LINE",
+        "DARNER_HUD_SIDE",
         "DARNER_FULLSCREEN",
         "DARNER_CONTROLS",
         "DARNER_NATIVE_MOUSE",

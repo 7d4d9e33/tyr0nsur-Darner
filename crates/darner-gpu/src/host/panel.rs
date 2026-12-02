@@ -802,10 +802,11 @@ impl Buffers {
     }
 }
 
-/// Where a box in a corner lies: its margin from the picture's edges, as far as it fits.
-fn corner(pct: u32, (w, h): (u32, u32), (width, height): (u32, u32)) -> (u32, u32) {
+/// Where a box in a top corner lies (the left one, or the right with `right`): its margin
+/// from the picture's edges, as far as it fits.
+fn corner(pct: u32, (w, h): (u32, u32), (width, height): (u32, u32), right: bool) -> (u32, u32) {
     let margin = s(10, layout_scale(pct));
-    (margin.min(width.saturating_sub(w)), margin.min(height.saturating_sub(h)))
+    (super::menu::hud_x(right, w, width, margin), margin.min(height.saturating_sub(h)))
 }
 
 /// The panel of a presenter.
@@ -965,7 +966,7 @@ impl Panel {
             buffers.write(&canvas, drawn);
         }
         let size = (buffers.width, buffers.drawn);
-        let at = corner(pct, size, (width, height));
+        let at = corner(pct, size, (width, height), super::menu::hud_right().load(Ordering::Relaxed));
         match solid {
             Some(solid) => {
                 // SAFETY: an open list and live buffers.
@@ -1787,8 +1788,13 @@ mod tests {
     /// A box in the corner keeps its margin, and stays in a picture smaller than it.
     #[test]
     fn a_corner_box_stays_in_the_picture() {
-        assert_eq!(corner(100, (264, 400), (1920, 1080)), (10, 10));
-        assert_eq!(corner(275, (726, 1100), (3840, 2160)), (28, 28));
-        assert_eq!(corner(100, (264, 400), (268, 300)), (4, 0));
+        assert_eq!(corner(100, (264, 400), (1920, 1080), false), (10, 10));
+        assert_eq!(corner(275, (726, 1100), (3840, 2160), false), (28, 28));
+        assert_eq!(corner(100, (264, 400), (268, 300), false), (4, 0));
+        // The top right corner: the same margin from the right edge.
+        assert_eq!(corner(100, (264, 400), (1920, 1080), true), (1920 - 264 - 10, 10));
+        assert_eq!(corner(275, (726, 1100), (3840, 2160), true), (3840 - 726 - 28, 28));
+        assert_eq!(corner(100, (264, 400), (268, 300), true), (0, 0));
+        assert_eq!(corner(100, (264, 400), (200, 300), true), (0, 0));
     }
 }
