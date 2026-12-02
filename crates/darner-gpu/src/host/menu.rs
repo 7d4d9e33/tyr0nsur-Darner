@@ -157,6 +157,10 @@ const X_RES: &str = "DARNER_MENU_RES";
 const S_RES: &str = "DARNER_MENU_S_RES";
 /// The top row: a whole set of the rows below it at once (`PRESETS`).
 const PRESET: &str = "DARNER_MENU_PRESET";
+/// Said while a preset is shown that Enter has not applied.
+const PRESET_ASK: &str = "PRESS ENTER TO APPLY THIS PRESET";
+/// Said once Enter applied one, so a preset never changes the picture rows unseen.
+const PRESET_DONE: &str = "PRESET APPLIED: RESOLUTION, RAY TRACING, DLSS AND TEXTURES SET BY IT";
 /// Ray tracing in one row: off, the game's own in shaders (`DARNER_BVH_BUILDER`), or the
 /// card's ray tracing cores (`DARNER_HW_RT`); apps\darner\src\play.rs sets the two.
 const RT: &str = "DARNER_MENU_RT";
@@ -462,7 +466,7 @@ fn about_item(var: &str) -> [&'static str; 3] {
         PRESET => [
             "SETS RESOLUTION, CONSOLE, DLSS, RAY TRACING AND LIGHT AT",
             "ONCE: ULTRA PERFORMANCE (MOST FPS) UP TO MAX (BEST LOOK).",
-            "CHANGE A ROW AFTER: CUSTOM. RESTART NEEDED.",
+            "LEFT/RIGHT PICKS ONE, ENTER APPLIES IT. RESTART NEEDED.",
         ],
         "DARNER_ADVISOR" => [
             "A LINE AT THE TOP SAYS WHAT HOLDS THE FRAME RATE BACK",
@@ -1515,6 +1519,9 @@ pub(super) struct Menu {
     backbuffer: (u32, u32),
     /// Last mapped swap-chain cursor position, so stationary cursor doesn't fight Up/Down.
     last_cursor: Option<(u32, u32)>,
+    /// The preset shown on the PRESETS row but not applied yet: left and right only pick one,
+    /// Enter applies it (a stray press must not change resolution and ray tracing).
+    preset_pick: Option<String>,
 }
 
 impl Menu {
@@ -1539,7 +1546,7 @@ impl Menu {
                 }
             })
             .collect();
-        Menu { started: values.clone(), launched: values.clone(), values, at: 0, note: String::new(), changed: true, painted: None, buffers: None, failed: false, failed_at: None, imports: Vec::new(), import_at: 0, picking: false, binds: None, backbuffer: (0, 0), last_cursor: None }
+        Menu { started: values.clone(), launched: values.clone(), values, at: 0, note: String::new(), changed: true, painted: None, buffers: None, failed: false, failed_at: None, imports: Vec::new(), import_at: 0, picking: false, binds: None, backbuffer: (0, 0), last_cursor: None, preset_pick: None }
     }
 
     fn open() -> bool {
@@ -1655,7 +1662,11 @@ impl Menu {
             .map(|&row| {
                 if let Some(item) = ITEMS.get(row) {
                     let value = &self.values[row];
-                    let shown = shown_value(item, value);
+                    let pick = self.preset_pick.as_ref().filter(|_| item.var == PRESET);
+                    let shown = match pick {
+                        Some(pick) => format!("{} (ENTER)", shown_value(item, pick)),
+                        None => shown_value(item, value),
+                    };
                     let mark = if item.var == PAGE {
                         ""
                     } else if *value != self.started[row] { if live(item) { "*LIVE" } else { "*" } } else if live(item) { "LIVE" } else { "" };
@@ -1788,6 +1799,10 @@ impl Menu {
     /// the list lacks it (set by hand, as `DARNER_AMBIENT=1.5`): after the last one.
     fn change(&mut self, i: usize, step: isize) {
         let item = &ITEMS[i];
+        if item.var == PRESET {
+            self.pick_preset(i, step);
+            return;
+        }
         let listed = item.values();
         let own = self.launched.get(i).filter(|v| index_of(item, v).is_none());
         let n = (listed.len() + usize::from(own.is_some())) as isize;
@@ -1795,13 +1810,6 @@ impl Menu {
             .or_else(|| (own == Some(&self.values[i])).then_some(listed.len()))
             .map_or(-1, |x| x as isize);
         let mut next = if now < 0 { if step > 0 { 0 } else { n - 1 } } else { (now + step).rem_euclid(n) };
-        // PRESETS does not go round: one press left from CUSTOM was MAX (4K, hardware ray
-        // tracing), applied at once and shown as CUSTOM again after the next row changed; a
-        // start with it stopped before the menu could be opened (2026-12-01). It stops at
-        // its ends.
-        if item.var == PRESET && now >= 0 && !(0..n).contains(&(now + step)) {
-            return;
-        }
         // No DLAA on Series S (`S_MODES`): the DLSS line goes past it.
         if item.var == DLSS && listed.get(next as usize).is_some_and(|(v, _)| *v == "dlaa") && self.value(CONSOLE) == "series-s" {
             next = (next + step.signum()).rem_euclid(n);
@@ -1816,17 +1824,41 @@ impl Menu {
             "RESTART REQUIRED TO ENABLE FRAME GENERATION".clone_into(&mut self.note);
         }
         self.match_series_s(item.var);
-        if item.var == PRESET {
-            self.apply_preset();
-            // Said, so a preset never changes the picture rows unseen.
-            if self.value(PRESET) != "custom" {
-                "PRESET APPLIED: RESOLUTION, RAY TRACING, DLSS AND TEXTURES SET BY IT".clone_into(&mut self.note);
-            }
-        } else if PRESET_ROWS.contains(&item.var)
+        if PRESET_ROWS.contains(&item.var)
             && let Some(p) = ITEMS.iter().position(|i| i.var == PRESET)
         {
             "custom".clone_into(&mut self.values[p]);
+            self.preset_pick = None;
         }
+    }
+
+    /// Left and right on PRESETS only pick the preset shown; nothing is set until Enter
+    /// ([`Menu::apply_picked_preset`]). The row stops at its ends: one press left from CUSTOM
+    /// was MAX (4K, hardware ray tracing), applied at once, and a start with it stopped
+    /// before the menu could be opened (2026-12-01).
+    fn pick_preset(&mut self, i: usize, step: isize) {
+        let listed = ITEMS[i].values();
+        let shown = self.preset_pick.as_deref().unwrap_or(&self.values[i]);
+        let now = listed.iter().position(|(v, _)| *v == shown).unwrap_or(0) as isize;
+        let Some((next, _)) = usize::try_from(now + step).ok().and_then(|n| listed.get(n)) else {
+            return;
+        };
+        self.preset_pick = (*next != self.values[i]).then(|| (*next).to_owned());
+        self.note.clear();
+        if self.preset_pick.is_some() {
+            PRESET_ASK.clone_into(&mut self.note);
+        }
+    }
+
+    /// Enter on PRESETS: the preset picked becomes the row's value and sets its rows. Whether
+    /// there was one to apply.
+    fn apply_picked_preset(&mut self) -> bool {
+        let (Some(pick), Some(p)) = (self.preset_pick.take(), ITEMS.iter().position(|i| i.var == PRESET)) else {
+            return false;
+        };
+        self.values[p] = pick;
+        self.apply_preset();
+        true
     }
 
     /// The preset picked sets its rows (`PRESETS`); CUSTOM leaves them as they are.
@@ -2153,6 +2185,9 @@ impl Menu {
     /// menu without the save lines, and lost them. The save lines stay (and restart, preload).
     fn change_and_save(&mut self, i: usize, step: isize) {
         self.change(i, step);
+        if ITEMS[i].var == PRESET {
+            return;
+        }
         if self.save() && live(&ITEMS[i]) {
             self.note = "SAVED. ON NOW".to_owned();
         }
@@ -2166,6 +2201,7 @@ impl Menu {
         self.picking = false;
         self.binds = None;
         self.last_cursor = None;
+        self.preset_pick = None;
         self.changed = true;
     }
 
@@ -2517,8 +2553,13 @@ impl Menu {
                 continue;
             }
             match vk {
-                VK_UP => self.at = self.step(-1),
-                VK_DOWN => self.at = self.step(1),
+                VK_UP | VK_DOWN => {
+                    // A preset picked and left without Enter is dropped.
+                    if self.preset_pick.take().is_some() {
+                        self.note.clear();
+                    }
+                    self.at = self.step(if vk == VK_UP { -1 } else { 1 });
+                }
                 VK_LEFT if self.at < ITEMS.len() => self.change_and_save(self.at, -1),
                 VK_RIGHT if self.at < ITEMS.len() => self.change_and_save(self.at, 1),
                 VK_RETURN if ITEMS.get(self.at).is_some_and(|i| i.var == BINDS) => match binds::Binds::open() {
@@ -2528,6 +2569,14 @@ impl Menu {
                     }
                     None => BINDS_OFF.clone_into(&mut self.note),
                 },
+                VK_RETURN if ITEMS.get(self.at).is_some_and(|i| i.var == PRESET) => {
+                    if self.apply_picked_preset() {
+                        self.save();
+                        if self.value(PRESET) != "custom" {
+                            PRESET_DONE.clone_into(&mut self.note);
+                        }
+                    }
+                }
                 VK_RETURN if self.at < ITEMS.len() => self.change_and_save(self.at, 1),
                 VK_RETURN => self.activate_action(self.at - ITEMS.len(), confirmed),
                 _ => {}
@@ -2868,7 +2917,7 @@ mod tests {
         Menu {
             launched: started.clone(), started, values, at: 0, note: String::new(), changed: true, painted: None,
             buffers: None, failed: false, failed_at: None, imports: Vec::new(), import_at: 0, picking: false,
-            binds: None, backbuffer: (0, 0), last_cursor: None,
+            binds: None, backbuffer: (0, 0), last_cursor: None, preset_pick: None,
         }
     }
 
@@ -2963,7 +3012,7 @@ mod tests {
         }
         let row = ITEMS.iter().position(|i| i.var == "DARNER_SHADOW_LIFT").unwrap();
         let values: Vec<String> = ITEMS.iter().map(|i| get(i.var)).collect();
-        let mut menu = Menu { started: values.clone(), launched: values.clone(), values, at: row, note: String::new(), changed: true, painted: None, buffers: None, failed: false, failed_at: None, imports: Vec::new(), import_at: 0, picking: false, binds: None, backbuffer: (0, 0), last_cursor: None };
+        let mut menu = Menu { started: values.clone(), launched: values.clone(), values, at: row, note: String::new(), changed: true, painted: None, buffers: None, failed: false, failed_at: None, imports: Vec::new(), import_at: 0, picking: false, binds: None, backbuffer: (0, 0), last_cursor: None, preset_pick: None };
         assert_eq!(shown_value(&ITEMS[row], ""), "0% (OFF)");
         assert!(live(&ITEMS[row]));
         for percent in 1..=10 {
@@ -3019,7 +3068,7 @@ mod tests {
         assert_eq!(shown_value(&ITEMS[row], ""), "OFF");
         assert!(live(&ITEMS[row]));
         let values: Vec<String> = ITEMS.iter().map(|i| get(i.var)).collect();
-        let mut menu = Menu { started: values.clone(), launched: values.clone(), values, at: row, note: String::new(), changed: true, painted: None, buffers: None, failed: false, failed_at: None, imports: Vec::new(), import_at: 0, picking: false, binds: None, backbuffer: (0, 0), last_cursor: None };
+        let mut menu = Menu { started: values.clone(), launched: values.clone(), values, at: row, note: String::new(), changed: true, painted: None, buffers: None, failed: false, failed_at: None, imports: Vec::new(), import_at: 0, picking: false, binds: None, backbuffer: (0, 0), last_cursor: None, preset_pick: None };
         turn_to(&mut menu, "picture");
         assert!(menu.rows().contains(&row));
         for (value, expected) in [("0.2", 0.2), ("0.35", 0.35), ("0.5", 0.5), ("0.7", 0.7), ("1", 1.0), ("0", 0.0)] {
@@ -3117,7 +3166,7 @@ mod tests {
             std::env::remove_var("DARNER_MENU_FILE");
             std::env::set_var("DARNER_HOME", &home);
         }
-        let mut menu = Menu { values: ITEMS.iter().map(|_| String::new()).collect(), started: Vec::new(), launched: Vec::new(), at: 0, note: String::new(), changed: false, painted: None, buffers: None, failed: false, failed_at: None, imports: Vec::new(), import_at: 0, picking: false, binds: None, backbuffer: (0, 0), last_cursor: None };
+        let mut menu = Menu { values: ITEMS.iter().map(|_| String::new()).collect(), started: Vec::new(), launched: Vec::new(), at: 0, note: String::new(), changed: false, painted: None, buffers: None, failed: false, failed_at: None, imports: Vec::new(), import_at: 0, picking: false, binds: None, backbuffer: (0, 0), last_cursor: None, preset_pick: None };
         menu.started = menu.values.clone();
         let dlss = ITEMS.iter().position(|i| i.var == "DARNER_MENU_DLSS").expect("in the menu");
         menu.change_and_save(dlss, 1);
@@ -3165,7 +3214,7 @@ mod tests {
 
     #[test]
     fn the_link_is_always_right_under_the_note() {
-        let mut menu = Menu { values: ITEMS.iter().map(|_| String::new()).collect(), started: Vec::new(), launched: Vec::new(), at: 0, note: String::new(), changed: false, painted: None, buffers: None, failed: false, failed_at: None, imports: Vec::new(), import_at: 0, picking: false, binds: None, backbuffer: (0, 0), last_cursor: None };
+        let mut menu = Menu { values: ITEMS.iter().map(|_| String::new()).collect(), started: Vec::new(), launched: Vec::new(), at: 0, note: String::new(), changed: false, painted: None, buffers: None, failed: false, failed_at: None, imports: Vec::new(), import_at: 0, picking: false, binds: None, backbuffer: (0, 0), last_cursor: None, preset_pick: None };
         menu.started = menu.values.clone();
         for note in ["", "SAVED"] {
             menu.note = note.to_owned();
@@ -3267,7 +3316,7 @@ mod tests {
 
     #[test]
     fn the_picture_line_is_the_consoles() {
-        let mut menu = Menu { values: ITEMS.iter().map(|_| String::new()).collect(), started: Vec::new(), launched: Vec::new(), at: 0, note: String::new(), changed: false, painted: None, buffers: None, failed: false, failed_at: None, imports: Vec::new(), import_at: 0, picking: false, binds: None, backbuffer: (0, 0), last_cursor: None };
+        let mut menu = Menu { values: ITEMS.iter().map(|_| String::new()).collect(), started: Vec::new(), launched: Vec::new(), at: 0, note: String::new(), changed: false, painted: None, buffers: None, failed: false, failed_at: None, imports: Vec::new(), import_at: 0, picking: false, binds: None, backbuffer: (0, 0), last_cursor: None, preset_pick: None };
         menu.started = menu.values.clone();
         let at = |var: &str| ITEMS.iter().position(|i| i.var == var).expect("in the menu");
         let (console, x, s, dlss) = (at(CONSOLE), at(X_RES), at(S_RES), at(DLSS));
@@ -3332,7 +3381,7 @@ mod tests {
         let b = binds::Binds::of(&edited);
         assert_eq!((b.value("rt").as_str(), b.value("Y").as_str(), b.value("LB").as_str()), ("MOUSE1", "E", ""));
         assert_eq!((binds::name(b'W'), binds::name(1), binds::name(0xA2)), ("W".to_owned(), "Mouse1".to_owned(), "0xA2".to_owned()));
-        let mut menu = Menu { values: ITEMS.iter().map(|_| String::new()).collect(), started: Vec::new(), launched: Vec::new(), at: 0, note: String::new(), changed: false, painted: None, buffers: None, failed: false, failed_at: None, imports: Vec::new(), import_at: 0, picking: false, binds: Some(b), backbuffer: (0, 0), last_cursor: None };
+        let mut menu = Menu { values: ITEMS.iter().map(|_| String::new()).collect(), started: Vec::new(), launched: Vec::new(), at: 0, note: String::new(), changed: false, painted: None, buffers: None, failed: false, failed_at: None, imports: Vec::new(), import_at: 0, picking: false, binds: Some(b), backbuffer: (0, 0), last_cursor: None, preset_pick: None };
         menu.started = menu.values.clone();
         let mut fixed = [BINDS_TITLE, BINDS_HINT, BINDS_HELP, BINDS_BACK, BINDS_OFF, BINDS_LOST, "COULD NOT SAVE BINDINGS.INI", "MOUSE SENSITIVITY: 0.150"].map(str::to_owned).to_vec();
         fixed.extend(binds::ROWS.iter().map(|(_, l)| format!("PRESS A KEY OR MOUSE BUTTON: {l}")));
@@ -3393,20 +3442,30 @@ mod tests {
         // At the very top, then the resolution, then the console.
         assert_eq!((preset, x, s, console), (0, 2, 3, 4));
         "custom".clone_into(&mut menu.values[preset]);
+        // Left and right only pick: nothing is set until Enter.
+        let before = menu.values.clone();
         menu.change(preset, 1);
+        assert_eq!((menu.preset_pick.as_deref(), menu.note.as_str()), (Some("ultra"), PRESET_ASK));
+        assert_eq!(menu.values, before);
+        assert!(menu.apply_picked_preset() && !menu.apply_picked_preset());
         assert_eq!(menu.values[preset], "ultra");
         assert_eq!((menu.values[console].as_str(), menu.values[s].as_str(), menu.values[dlss].as_str(), menu.values[rt].as_str()), ("series-s", "540", "performance", "off"));
         // PRESETS stops at its ends: left from CUSTOM is not MAX (it was, and one stray
         // press set 4K with hardware ray tracing).
         menu.change(preset, -2);
-        assert_eq!(menu.values[preset], "ultra");
+        assert_eq!(menu.preset_pick, None);
         menu.change(preset, -1);
-        assert_eq!(menu.values[preset], "custom");
+        assert_eq!(menu.preset_pick.as_deref(), Some("custom"));
         menu.change(preset, -1);
-        assert_eq!(menu.values[preset], "custom");
-        menu.change(preset, 6);
-        assert_eq!(menu.values[preset], "max");
+        assert_eq!(menu.preset_pick.as_deref(), Some("custom"));
+        // back on the applied one: nothing left to apply
         menu.change(preset, 1);
+        assert_eq!((menu.preset_pick.as_deref(), menu.values[preset].as_str()), (None, "ultra"));
+        menu.change(preset, 5);
+        assert_eq!(menu.preset_pick.as_deref(), Some("max"));
+        menu.change(preset, 1);
+        assert_eq!((menu.preset_pick.as_deref(), menu.values[x].as_str() == "4k"), (Some("max"), false));
+        assert!(menu.apply_picked_preset());
         assert_eq!(menu.values[preset], "max");
         assert_eq!((menu.values[console].as_str(), menu.values[x].as_str(), menu.values[dlss].as_str(), menu.values[rt].as_str()), ("series-x", "4k", "dlaa", "hardware"));
         // every preset names only rows of the menu, and each of its values is listed there
@@ -3469,7 +3528,7 @@ mod tests {
 
     #[test]
     fn values_cycle_both_ways() {
-        let mut menu = Menu { values: ITEMS.iter().map(|i| i.values[0].0.to_owned()).collect(), started: Vec::new(), launched: Vec::new(), at: 0, note: String::new(), changed: false, painted: None, buffers: None, failed: false, failed_at: None, imports: Vec::new(), import_at: 0, picking: false, binds: None, backbuffer: (0, 0), last_cursor: None };
+        let mut menu = Menu { values: ITEMS.iter().map(|i| i.values[0].0.to_owned()).collect(), started: Vec::new(), launched: Vec::new(), at: 0, note: String::new(), changed: false, painted: None, buffers: None, failed: false, failed_at: None, imports: Vec::new(), import_at: 0, picking: false, binds: None, backbuffer: (0, 0), last_cursor: None, preset_pick: None };
         menu.started = menu.values.clone();
         // (Not PRESETS, the row at 0: that one stops at its ends.)
         let row = ITEMS.iter().position(|i| i.var == "DARNER_PANEL_SEE").expect("in the menu");
@@ -3484,7 +3543,7 @@ mod tests {
 
     #[test]
     fn a_value_set_by_hand_stays_in_the_cycle_both_ways() {
-        let mut menu = Menu { values: ITEMS.iter().map(|_| String::new()).collect(), started: Vec::new(), launched: Vec::new(), at: 0, note: String::new(), changed: false, painted: None, buffers: None, failed: false, failed_at: None, imports: Vec::new(), import_at: 0, picking: false, binds: None, backbuffer: (0, 0), last_cursor: None };
+        let mut menu = Menu { values: ITEMS.iter().map(|_| String::new()).collect(), started: Vec::new(), launched: Vec::new(), at: 0, note: String::new(), changed: false, painted: None, buffers: None, failed: false, failed_at: None, imports: Vec::new(), import_at: 0, picking: false, binds: None, backbuffer: (0, 0), last_cursor: None, preset_pick: None };
         let ambient = ITEMS.iter().position(|i| i.var == "DARNER_AMBIENT").expect("in the menu");
         let listed = ITEMS[ambient].values;
         for own in ["1.5", "constant:0.25"] {
@@ -3530,7 +3589,7 @@ mod tests {
     #[test]
     fn a_shared_save_name_is_shown_in_letters_the_menu_has() {
         let names = vec!["save 2026-11-27 23-45-10.zip".to_owned(), "my save ~ 100% [\u{e9}] and a very long name that goes on and on.zip".to_owned()];
-        let mut menu = Menu { values: ITEMS.iter().map(|_| String::new()).collect(), started: Vec::new(), launched: Vec::new(), at: ITEMS.len() + IMPORT, note: String::new(), changed: false, painted: None, buffers: None, failed: false, failed_at: None, imports: names, import_at: 0, picking: true, binds: None, backbuffer: (0, 0), last_cursor: None };
+        let mut menu = Menu { values: ITEMS.iter().map(|_| String::new()).collect(), started: Vec::new(), launched: Vec::new(), at: ITEMS.len() + IMPORT, note: String::new(), changed: false, painted: None, buffers: None, failed: false, failed_at: None, imports: names, import_at: 0, picking: true, binds: None, backbuffer: (0, 0), last_cursor: None, preset_pick: None };
         menu.started = menu.values.clone();
         let check = |menu: &Menu| {
             let lines = menu.lines();
@@ -3597,7 +3656,7 @@ mod tests {
             picking: false,
             binds: None,
             backbuffer: (1920, 1080),
-            last_cursor: None,
+            last_cursor: None, preset_pick: None,
         }
     }
 

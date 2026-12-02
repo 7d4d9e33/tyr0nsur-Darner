@@ -929,7 +929,9 @@ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (
             _ => {}
         }
     }
-    for (k, v) in o.more.iter().filter_map(|m| m.split_once('=')) {
+    // (`--set VICTORY_X=1`, the name from before the rename, sets `DARNER_X`: scripts keep working.)
+    let more: Vec<String> = o.more.iter().map(|m| darner_core::renamed::new_names(m)).collect();
+    for (k, v) in more.iter().filter_map(|m| m.split_once('=')) {
         if k.trim() == "DARNER_TEXTURE_ROOM_PERCENT" {
             s.remove("DARNER_FRAMEGEN_ROOM_RESERVE");
         }
@@ -2578,7 +2580,7 @@ DARNER_MENU_S_RES=360
     #[test]
     fn an_explicit_texture_room_limit_is_not_marked_as_a_frame_generation_reserve() {
         let mut o = options();
-        o.more = vec!["DARNER_TEXTURE_ROOM_PERCENT=92".to_owned()];
+        o.more = vec!["VICTORY_TEXTURE_ROOM_PERCENT=92".to_owned()];
         let (s, _) = settings(&o, &[], Some(Path::new(r"C:\nvidia")));
         assert_eq!(s.get("DARNER_TEXTURE_ROOM_PERCENT").map(String::as_str), Some("92"));
         assert!(!s.contains_key("DARNER_FRAMEGEN_ROOM_RESERVE"));
