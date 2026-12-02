@@ -252,6 +252,7 @@ The name Darner was suggested by [u/Virtual_Spare_3037](https://www.reddit.com/u
 - Mateus Biegalski
 - Matheus
 - mattiolocoding
+- MeckeDev
 - Mehmet Can Özcan
 - Melow-code
 - meower
