@@ -2282,6 +2282,14 @@ fn record(list: *mut c_void, textures: &Textures, camera: &plan::Camera, pre_exp
     record_mode(list, textures, camera, pre_exposure, id, None)
 }
 
+/// `DARNER_DLSS_PLANES_ORDER=1` (read once; off by default): DLSS upscaling
+/// is told the camera's planes in order, nearer first ([`plan::Camera::for_upscaling`];
+/// from stasadance's PR #3743 on the old GitHub repo), and its constants are logged
+/// 8 in a row every 240 upscalings. Unset or any other value: the planes as named.
+fn dlss_planes_order_on() -> bool {
+    crate::asked_for!("DARNER_DLSS_PLANES_ORDER")
+}
+
 fn record_mode(list: *mut c_void, textures: &Textures, camera: &plan::Camera, pre_exposure: f32, id: u64, selected: Option<u32>) -> Result<Recorded, String> {
     let (Some(plan), Some(sl), Some(functions)) = (PLAN.get(), SL.get(), FUNCTIONS.get()) else {
         return Err("Streamline is not ready".into());
@@ -2383,7 +2391,33 @@ fn record_mode(list: *mut c_void, textures: &Textures, camera: &plan::Camera, pr
     calls.last = Some((mode, camera.render, output));
     *LAST_UPSCALE.lock().unwrap_or_else(|e| e.into_inner()) = Some((mode, camera.render, output, plan.asked.preset, std::time::Instant::now()));
     let token = frame_token(sl, id as u32).ok_or("no frame token")?;
-    let constants = camera.constants(plan.asked.jitter, plan.asked.mvec);
+    // `DARNER_DLSS_PLANES_ORDER=1` (read once, off by default; from
+    // stasadance's PR #3743 on the old GitHub repo, a48d4df058 + 29cdc4af46): the nearer
+    // plane as the near one, as frame generation has it. The title names the
+    // far plane first (near 10000, far 0.05, inverted depth), which as named
+    // made an endless projection from 10000 on and DLSS linearised depth
+    // against it (a smear, worst where depth tells most apart). Off: the
+    // planes as named, as upscaling was recorded before.
+    let in_order = dlss_planes_order_on();
+    let constants = camera.for_upscaling(in_order).constants(plan.asked.jitter, plan.asked.mvec);
+    if in_order {
+        // The jitter sequence and the rest of what upscaling is told, now and then: a smear
+        // that comes and goes is matched to these by time.
+        static N: AtomicU64 = AtomicU64::new(0);
+        let n = N.fetch_add(1, Relaxed);
+        if n % 240 < 8 {
+            tracing::info!(
+                n,
+                render = ?camera.render,
+                jitter = ?constants.jitter_offset,
+                mvec_scale = ?constants.mvec_scale,
+                reset = constants.reset,
+                near = constants.camera_near,
+                far = constants.camera_far,
+                "DLSS: upscaling constants (8 in a row every 240)"
+            );
+        }
+    }
     // SAFETY: constants for this frame and viewport.
     let code = unsafe { (sl.set_constants)(&constants, token, &viewport) };
     if code != 0 {
