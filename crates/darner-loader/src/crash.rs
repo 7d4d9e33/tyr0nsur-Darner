@@ -58,6 +58,8 @@ pub fn log_crashes_to(file: std::path::PathBuf) {
                 std::thread::current().name().unwrap_or("?"),
                 title_output()
             ));
+            // The play log's lines before it, as at an unhandled exception.
+            darner_core::logging::flush(std::time::Duration::from_secs(2));
         }));
     }
 }
@@ -534,6 +536,10 @@ fn stacks_at_kill() -> bool {
 pub unsafe fn report_unhandled(info: *const EXCEPTION_POINTERS) {
     // SAFETY: forwarded from the caller.
     unsafe { report("unhandled exception", info, true) };
+    // The play log's last lines, those that lead to the crash, are still
+    // queued for the log's thread, which ends with the process (as on a
+    // lost GPU device, `darner_hle`'s d3d12x).
+    darner_core::logging::flush(std::time::Duration::from_secs(2));
 }
 
 /// Read at most 15 bytes from the faulting page. The page can become

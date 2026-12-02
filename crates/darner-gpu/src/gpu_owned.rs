@@ -30,7 +30,7 @@
 //! The blocks one submission leaves owned are not protected again by the next
 //! (`arm` sees them owned by the same copy and only replaces the fence slot),
 //! so the repeated work is one `VirtualProtect` per newly written block, not
-//! per frame. A copy no submission has touched for [`IDLE_FRAMES`] frames is
+//! per frame. A copy no submission has touched for `idle_frames` frames is
 //! brought back whole (`sweep_idle`), so an idle window's `Arc<Shadow>` can go.
 //!
 //! Everything here is behind the switch: off, `on()` is one cached `String`
@@ -715,7 +715,7 @@ pub(crate) fn drop_range(at: usize, len: usize) {
 }
 
 /// Called before a submission starts (`Shadow::let_go_idle`): brings back the
-/// blocks no submission wrote for `IDLE_FRAMES` frames, so an idle window's
+/// blocks no submission wrote for `idle_frames` frames, so an idle window's
 /// `Arc<Shadow>` can go. With the switch turned off (`DARNER_AB`), every
 /// block is brought back.
 pub(crate) fn sweep_idle(idle_frames: u64) {
@@ -1048,7 +1048,10 @@ mod tests {
             OWNED_BITS.set(view / BLOCK);
             DEMOTED_BITS.set(view / BLOCK);
         }
-        assert!(any_in(first / BLOCK, first / BLOCK + 3));
+        // `any_in` says nothing while no block is owned, whatever the bits say
+        // (`has_any`), and this test sets the bits without making an entry: ask
+        // the bits themselves.
+        assert!(OWNED_BITS.any(first / BLOCK, first / BLOCK + 3));
         for &view in &aliases {
             OWNED_BITS.clear(view / BLOCK);
             DEMOTED_BITS.clear(view / BLOCK);
@@ -1057,6 +1060,6 @@ mod tests {
             assert!(!OWNED_BITS.contains(view / BLOCK));
             assert!(!DEMOTED_BITS.contains(view / BLOCK));
         }
-        assert!(!any_in(first / BLOCK, first / BLOCK + 3));
+        assert!(!OWNED_BITS.any(first / BLOCK, first / BLOCK + 3));
     }
 }

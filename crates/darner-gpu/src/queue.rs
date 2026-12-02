@@ -537,8 +537,10 @@ fn release_where(force: &dyn Fn(usize) -> bool) {
                 }
                 moved = true;
             }
+            // Taken off the list while still locked: a thread that adds to
+            // the line in between found it listed, did not list it again,
+            // and its work then stood off the list for good.
             if held.is_empty() {
-                drop(held);
                 unregister(&line);
             }
         }

@@ -62,7 +62,7 @@ fn icon() {
         out.extend(0x0409u16.to_le_bytes()); // language
         out.extend([0u8; 8]); // version, characteristics
         out.extend(data);
-        while out.len() % 4 != 0 {
+        while !out.len().is_multiple_of(4) {
             out.push(0);
         }
     }

@@ -886,7 +886,7 @@ fn report(st: &State, memory: Option<[u64; 4]>, weighed: Option<u64>, frame: u64
         p.not[Not::Held as usize].0,
         not(Not::NoTiny),
         p.not[Not::NoTiny as usize].0,
-        not(Not::NotPlaced),
+        not(Not::Unplaced),
         not(Not::Written),
         not(Not::Tiled),
         p.not[Not::Busy as usize].0,

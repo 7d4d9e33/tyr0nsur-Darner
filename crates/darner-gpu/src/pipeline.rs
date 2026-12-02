@@ -576,6 +576,11 @@ pub(crate) fn bound(this: This) {
 /// not translate, the host refuses it, or it is still being made (its first
 /// use starts that, see [`make`]).
 #[cfg(windows)]
+/// Whether the title pipeline `this` is left out on purpose (`make::left_out`).
+pub(crate) fn is_left_out(this: This) -> bool {
+    !this.is_null() && make::is_left_out(&pipeline(this).host)
+}
+
 pub(crate) fn host_pipeline<'a>(this: This) -> Option<&'a host::HostPipeline> {
     if this.is_null() {
         return None;

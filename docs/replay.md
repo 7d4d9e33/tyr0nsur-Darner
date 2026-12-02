@@ -1,20 +1,26 @@
 # Recording a frame and running it again
 
-A diagnostics build can write down one frame's D3D12 work (what the host
-layer sends to the card, and the memory it reads) and run it again without
-the title, to see where the card's time goes and to try changes in seconds.
+The frame recorder writes down one frame's D3D12 work (what the host
+layer sends to the card, and the memory it reads); a diagnostics build runs
+it again without the title, to see where the card's time goes and to try
+changes in seconds. Recording needs no diagnostics build (see Recording);
+replaying still does.
 Code: `crates/darner-gpu/src/replay`.
 
 ## Recording
 
-Off unless `DARNER_RECORD` is set. Build with
-`cargo build --locked --profile diag -p darner --features diagnostics`.
+Off unless `DARNER_RECORD` is set. The recorder is in the plain release build
+(`cargo build --release --locked -p darner`: the cargo feature `record`, on by
+default; `--no-default-features` leaves it out) and in the diagnostics build
+(`cargo build --locked --profile diag -p darner --features diagnostics`).
+Without the variable nothing is hooked. Replaying a capture (`darner replay`)
+needs the diagnostics build.
 
 | variable | meaning |
 |---|---|
 | `DARNER_RECORD=<folder>` | on; the capture goes to `<folder>\capture-<n>` (outside the repository) |
 | `DARNER_RECORD_AT=<seconds>` or `f<frame>` | when: seconds after the device was made, or a number of presents. Unset: only the trigger file |
-| file `<folder>\go` | when it appears, the capture starts (always watched) |
+| file `<folder>\go`, or F6 pressed with the title's window in front | when it appears or the key is pressed, the capture starts (always watched); one capture per process |
 | `DARNER_RECORD_FRAMES=<n>` | frames to capture (1) |
 | `DARNER_RECORD_ALWAYS=1` | record lists from the start: needed only if notes say lists were not recorded (a title that submits old lists again) |
 
@@ -135,17 +141,27 @@ The `--diverge` family runs the recorded copies without the merge.
 
 ## Limits
 
+- Translated ray tracing uses compute dispatches. The by-address directory
+  and backing buffers are ordinary captured resources. The recorder takes
+  their device-local contents at frame start, then records the drawing
+  queue's dispatches and copies, CPU-visible buffer deltas and descriptor
+  changes. Native DXR state objects, acceleration structures and dispatches
+  are omitted and reported.
 - Not recorded, but reported when used: reserved (tiled) resources, bundles,
-  ray tracing, render passes, enhanced barriers, predication, stream output,
+  render passes, unsupported enhanced barriers, stream output,
   `ClearUnorderedAccessView`, shading rate, newer creation methods
   (`CreateCommittedResource1` and on).
 - Not kept: contents of multisampled textures, of textures in memory the CPU
   sees, and of texture levels over 256 MB; resources of other queues' work.
 - Texture states come from the barriers seen. A resource that overlaps the
   one last used (aliasing) is taken as without contents.
-- Addresses in memory are not rewritten: indirect arguments with addresses
-  (vertex buffers, root views) are reported, and would be wrong. Descriptors
-  and root arguments are.
+- Indirect calls with host GPU addresses in their argument records are
+  omitted and counted. Descriptors and root addresses are relocated.
+- New captures keep predication and the predicate buffer's bytes. Older
+  captures replay with the predication information they originally kept,
+  including any omission reported by the recorder.
+- A replay fence has 30 seconds to complete. A timeout ends the replay
+  with the pending fence value and the last completed one.
 - Views replaced during the frame get a heap of their own per submission in
   the replay (64 MB for two million views).
 - Upload heaps become custom write-combined ones in the replay, as the card

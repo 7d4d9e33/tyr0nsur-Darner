@@ -80,6 +80,9 @@ codegen-units = 1
 
 # The development build: release code generation plus the `diagnostics`
 # feature (`cargo build --profile diag -p darner --features diagnostics`),
-# kept in its own folder so it does not evict the plain release build.
+# kept in its own folder so it does not evict the plain release build. Fat LTO
+# still optimises the program as one unit; several codegen units let the
+# compile before it use every core.
 [profile.diag]
 inherits = "release"
+codegen-units = 16

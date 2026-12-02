@@ -980,10 +980,76 @@ pub(crate) fn casting_support() -> (bool, bool) {
 /// The change's author ran `examples/cast_probe.rs` under the D3D12 debug
 /// layer and found the texture, both views and legacy barriers on it valid
 /// (RTX 5080, driver 621.40).
+///
+/// Windows 11 23H2 (builds 22631 and 22635; RTX 4070 on 621.40, RTX 5070 on
+/// 610.47, CodeFloe #226) reports relaxed casting and then removes the device
+/// (0x887A0001, invalid call) at the first such texture, 0.2-0.6 ms after it is
+/// made; builds 26200 and 26320 run it. So below [`SHARE_FROM_BUILD`] it stays
+/// off on Microsoft's Direct3D 12 (Wine's is vkd3d-proton: not held back);
+/// `DARNER_ALIAS_SHARE=force` turns it on there too.
 #[cfg(windows)]
 pub(crate) fn alias_share() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("DARNER_ALIAS_SHARE").is_some_and(|v| v == "1")) && casting_support().1
+    *ON.get_or_init(|| {
+        let asked = std::env::var("DARNER_ALIAS_SHARE").unwrap_or_default();
+        let on = match asked.as_str() {
+            "force" => true,
+            "1" => {
+                let build = windows_build();
+                let held = !on_wine() && build.is_some_and(|b| b < SHARE_FROM_BUILD);
+                if held {
+                    tracing::info!(
+                        build = build.unwrap_or(0),
+                        "DARNER_ALIAS_SHARE stays off on this Windows build (#226: its Direct3D 12 removes the device at the first shared texture); DARNER_ALIAS_SHARE=force turns it on"
+                    );
+                }
+                !held
+            }
+            _ => false,
+        };
+        on && casting_support().1
+    })
+}
+
+/// The first Windows build [`alias_share`] runs on (24H2).
+#[cfg(windows)]
+const SHARE_FROM_BUILD: u32 = 26100;
+
+/// Windows' build number from `RtlGetVersion` (no compatibility shim changes it);
+/// `DARNER_WINDOWS_BUILD` stands in for it, as in the program's own check.
+#[cfg(windows)]
+fn windows_build() -> Option<u32> {
+    if let Some(build) = std::env::var("DARNER_WINDOWS_BUILD").ok().and_then(|v| v.trim().parse().ok()) {
+        return Some(build);
+    }
+    #[repr(C)]
+    struct OsVersionInfo {
+        size: u32,
+        major: u32,
+        minor: u32,
+        build: u32,
+        platform: u32,
+        service_pack: [u16; 128],
+    }
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn RtlGetVersion(info: *mut OsVersionInfo) -> i32;
+    }
+    let mut info = OsVersionInfo { size: size_of::<OsVersionInfo>() as u32, major: 0, minor: 0, build: 0, platform: 0, service_pack: [0; 128] };
+    // SAFETY: `info` is an OSVERSIONINFOW with its size set, as RtlGetVersion takes.
+    (unsafe { RtlGetVersion(&mut info) } == 0).then_some(info.build)
+}
+
+/// Whether this runs under Wine (Proton included): its ntdll exports `wine_get_version`.
+#[cfg(windows)]
+fn on_wine() -> bool {
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    // SAFETY: ntdll is always loaded; the names are NUL-terminated literals.
+    unsafe {
+        GetModuleHandleW(windows::core::w!("ntdll.dll"))
+            .ok()
+            .is_some_and(|ntdll| GetProcAddress(ntdll, windows::core::s!("wine_get_version")).is_some())
+    }
 }
 
 /// The formats of 32 bits a texel that a host texture shaders write in one
@@ -5079,8 +5145,12 @@ fn compact_plan(memory: Option<[u64; 4]>) -> Option<std::collections::HashSet<(u
     let card_over = memory.is_some_and(|[budget, used, ..]| used > budget);
     let park_tight = crate::pool::park_on()
         && (!crate::pool::park_shared_room() || crate::residency::pressured() || crate::residency::host_room_low());
+    let park_waste = park_holes && crate::switch::on("DARNER_PARK_COMPACT_WASTE") && {
+        let [blocks, free, ..] = crate::pool::park_blocks();
+        park_wasteful(blocks * crate::pool::PARK_BLOCK, free)
+    };
     let do_card = card_holes && (short_of_commit || card_over);
-    let do_park = park_holes && (short_of_commit || park_tight);
+    let do_park = park_holes && (short_of_commit || park_tight || park_waste);
     if !do_card && !do_park {
         return None;
     }
@@ -5105,6 +5175,24 @@ fn compact_plan(memory: Option<[u64; 4]>) -> Option<std::collections::HashSet<(u
     }
     (!sparse.is_empty()).then_some(sparse)
 }
+
+/// Parked blocks of `held` bytes with `free` of them free hold more holes than
+/// is worth keeping: [`PARK_WASTE`] or more free, and more free than taken.
+///
+/// #201 (RTX 3090, 64 GB of RAM, 83 minutes on v2026.12.02.01): 137 parked blocks held 8,768 MB
+/// for 1.5 to 2.3 GB of textures, 99 of them under a quarter full; the PC's memory shared with
+/// the card grew from 3.1 to 15.8 GB. With 20 GB of RAM free and the shared memory under its
+/// line, neither the commit nor the park's room made compaction run, and a block with one
+/// texture left in it is never given back.
+#[cfg(windows)]
+fn park_wasteful(held: u64, free: u64) -> bool {
+    free >= PARK_WASTE && free.saturating_mul(2) > held
+}
+
+/// Free bytes in parked blocks from which they are compacted whatever the PC's room
+/// (`DARNER_PARK_COMPACT_WASTE=1`, off by default until tested in long runs).
+#[cfg(windows)]
+const PARK_WASTE: u64 = 2 << 30;
 
 /// Lets the idle textures of `sparse` blocks go ([`compact_plan`]), as the
 /// sweep lets an idle texture go: held by its title texture alone, no list
@@ -5169,7 +5257,7 @@ fn compact_sparse(all: &std::collections::BTreeSet<usize>, sparse: &std::collect
     let looks = COMPACTED[0].fetch_add(1, Relaxed) + 1;
     COMPACTED[1].fetch_add(went, Relaxed);
     COMPACTED[2].fetch_add(bytes, Relaxed);
-    if looks.is_power_of_two() || looks % 30 == 0 {
+    if looks.is_power_of_two() || looks.is_multiple_of(30) {
         tracing::info!(
             "texture compaction (DARNER_COMPACT_SPARSE; the PC short of commit or the card over its budget): {went} idle \
              textures ({} MB) let go from {} sparse blocks; since the start {} looks, {} textures, {} MB",
@@ -6112,6 +6200,21 @@ fn tally_line(frame: u64, tallies: &[(&str, TargetTally)], placed_title: u64, pl
     vec![first, second]
 }
 
+#[cfg(all(test, windows))]
+mod park_waste_tests {
+    use super::park_wasteful;
+    const MB: u64 = 1 << 20;
+
+    #[test]
+    fn parked_blocks_mostly_holes_are_compacted() {
+        // #201 at the end: 137 blocks, 8,768 MB, 6,672 MB free.
+        assert!(park_wasteful(8768 * MB, 6672 * MB));
+        // Under 2 GB free, or no more free than taken: kept as before.
+        assert!(!park_wasteful(3000 * MB, 1900 * MB));
+        assert!(!park_wasteful(9000 * MB, 4000 * MB));
+    }
+}
+
 #[cfg(test)]
 mod card_ledger_target_tests {
     use super::*;
@@ -6933,7 +7036,7 @@ pub(crate) fn buffer_bytes(this: This) -> Option<(*mut u8, u64)> {
 /// (canonical, below the 47-bit line) on an 8-byte boundary. Free to check,
 /// unlike [`is_resource`], which reads the object.
 fn plausible_object(at: usize) -> bool {
-    at >> 47 == 0 && at % align_of::<usize>() == 0
+    at >> 47 == 0 && at.is_multiple_of(align_of::<usize>())
 }
 
 // Keep the nonblocking remap guard through detachment, but not through staging cleanup.

@@ -535,7 +535,7 @@ mod tests {
             // SAFETY: the window stays until it is closed below.
             unsafe { one::open(window.as_mut_ptr() as usize, cap, 0) };
             for _ in 0..1 + rng(&mut seed) % 8 {
-                if rng(&mut seed) % 4 == 0 {
+                if rng(&mut seed).is_multiple_of(4) {
                     let a = rng(&mut seed) % LEN;
                     let b = (a + 1 + rng(&mut seed) % 3000).min(LEN);
                     cpu[a..b].iter_mut().for_each(|v| *v = v.wrapping_add(9));
