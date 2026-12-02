@@ -8120,7 +8120,7 @@ mod membench;
 pub(crate) mod gaps;
 mod hdr;
 pub use hdr::hdr_display_info;
-pub(crate) use hdr::{hdr_active, set_plane_color_space};
+pub(crate) use hdr::{hdr_active, paper_white, set_plane_color_space};
 mod menu;
 pub use menu::{settings_pad_capture, settings_pad_key};
 mod pace;

@@ -35,6 +35,54 @@ pub(crate) fn set_plane_color_space(color_space: Option<u32>) {
     PLANE_COLOR_SPACE.store(color_space.unwrap_or(u32::MAX), Ordering::Relaxed);
 }
 
+/// How bright SDR content (the game's interface, our F1/F3 text) is shown
+/// on an HDR output, in nits (`DARNER_HDR_PAPER_WHITE`, 80 to 500, default 150).
+pub(crate) fn paper_white() -> f32 {
+    static NITS: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *NITS.get_or_init(|| {
+        std::env::var("DARNER_HDR_PAPER_WHITE")
+            .ok()
+            .and_then(|s| s.trim().parse::<f32>().ok())
+            .filter(|v| v.is_finite())
+            .unwrap_or(150.0)
+            .clamp(80.0, 500.0)
+    })
+}
+
+/// SMPTE ST 2084's constants, written as the standard writes them.
+const PQ_M1: f64 = 2610.0 / 16384.0;
+const PQ_M2: f64 = 2523.0 / 4096.0 * 128.0;
+const PQ_C1: f64 = 3424.0 / 4096.0;
+const PQ_C2: f64 = 2413.0 / 4096.0 * 32.0;
+const PQ_C3: f64 = 2392.0 / 4096.0 * 32.0;
+
+/// Linear BT.709 to linear BT.2020, rows applied to a column (r, g, b); the
+/// compose shader carries the same seven digits.
+pub(crate) const P709_TO_P2020: [[f64; 3]; 3] = [
+    [0.6274039, 0.3292830, 0.0433131],
+    [0.0690973, 0.9195404, 0.0113623],
+    [0.0163914, 0.0880133, 0.8955953],
+];
+
+/// SMPTE ST 2084 inverse EOTF: nits (0 to 10000) to the 0 to 1 PQ signal.
+pub(crate) fn pq_encode(nits: f64) -> f64 {
+    let y = if nits.is_finite() { nits.clamp(0.0, 10000.0) / 10000.0 } else { 0.0 };
+    let p = y.powf(PQ_M1);
+    ((PQ_C1 + PQ_C2 * p) / (1.0 + PQ_C3 * p)).powf(PQ_M2)
+}
+
+/// An SDR colour (8-bit, gamma 2.2, BT.709) as an R10G10B10A2 word on an
+/// HDR10 output: BT.2020 in PQ, its white at `white` nits.
+pub(crate) fn pq_word([r, g, b]: [u8; 3], white: f32) -> u32 {
+    let lin = [r, g, b].map(|c| (f64::from(c) / 255.0).powf(2.2));
+    let code = |row: &[f64; 3]| {
+        let l = row[0] * lin[0] + row[1] * lin[1] + row[2] * lin[2];
+        (pq_encode(l * f64::from(white)) * 1023.0).round() as u32
+    };
+    let [cr, cg, cb] = P709_TO_P2020.each_ref().map(code);
+    cr | cg << 10 | cb << 20 | 3 << 30
+}
+
 /// Host display HDR luminance `[min, max, max_full_frame]` in nits when
 /// `DARNER_HDR=1` and the display is in HDR (`IDXGIOutput6::GetDesc1`), with
 /// fallbacks and an optional `DARNER_HDR_MAX_NITS` override.

@@ -52,20 +52,6 @@ impl Placement {
     }
 }
 
-/// How bright the SDR interface is shown over an HDR scene, in nits
-/// (`DARNER_HDR_PAPER_WHITE`, 80 to 500, default 150).
-fn paper_white() -> f32 {
-    static NITS: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-    *NITS.get_or_init(|| {
-        std::env::var("DARNER_HDR_PAPER_WHITE")
-            .ok()
-            .and_then(|s| s.trim().parse::<f32>().ok())
-            .filter(|v| v.is_finite())
-            .unwrap_or(150.0)
-            .clamp(80.0, 500.0)
-    })
-}
-
 /// Root constants: each plane's source and place (8 each), whether there
 /// is a second plane, the shadow lift, whether the output is HDR10 (PQ),
 /// then the interface's paper white.
@@ -131,9 +117,9 @@ float3 linear_to_pq(float3 l) {
     return pow((PQ_C1 + PQ_C2 * p) / (1 + PQ_C3 * p), PQ_M2);
 }
 static const float3x3 BT709_TO_BT2020 = {
-    0.6274040, 0.3292820, 0.0433136,
-    0.0690970, 0.9195400, 0.0113612,
-    0.0163916, 0.0880132, 0.8955950,
+    0.6274039, 0.3292830, 0.0433131,
+    0.0690973, 0.9195404, 0.0113623,
+    0.0163914, 0.0880133, 0.8955953,
 };
 // An HDR10 scene with the SDR interface (gamma 2.2, BT.709, premultiplied)
 // over it at paper white, blended in linear light.
@@ -295,7 +281,7 @@ impl Composer {
         constants[16] = u32::from(overlay.is_some());
         constants[17] = shadow_lift().to_bits();
         constants[18] = u32::from(self.format == DXGI_FORMAT_R10G10B10A2_UNORM && crate::host::hdr_active());
-        constants[19] = paper_white().to_bits();
+        constants[19] = crate::host::paper_white().to_bits();
         while self.views.len() <= slot {
             let heap = unsafe {
                 host.device
