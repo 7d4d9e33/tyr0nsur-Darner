@@ -1149,7 +1149,19 @@ pub fn verify_signature(path: &Path) -> Result<(), String> {
     if code == 0 {
         Ok(())
     } else {
-        Err(format!("{} is not validly signed ({:#x})", path.display(), code as u32))
+        Err(format!("{} is not validly signed ({:#x}: {})", path.display(), code as u32, signature_trouble(code as u32)))
+    }
+}
+
+/// What a `WinVerifyTrust` failure means for the player: #134 read
+/// "not validly signed" for 0x80092003, a file Windows could not read.
+fn signature_trouble(code: u32) -> &'static str {
+    match code {
+        0x8009_2003 => "Windows could not read the file: it is missing, cut short or blocked; copy it again from its download",
+        0x800B_0100 => "the file has no signature: it is not the vendor's DLL",
+        0x8009_6010 => "the file was changed after it was signed: copy it again from its download",
+        0x800B_0109 | 0x800B_010A => "the signature's certificate is not trusted on this PC",
+        _ => "replace the file with the vendor's own copy",
     }
 }
 
@@ -3643,6 +3655,13 @@ pub(crate) fn line(frames: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unreadable_dll_is_not_called_badly_signed() {
+        assert!(signature_trouble(0x8009_2003).starts_with("Windows could not read the file"));
+        assert!(signature_trouble(0x800B_0100).contains("no signature"));
+        assert!(signature_trouble(0x1234).contains("vendor's own copy"));
+    }
 
     static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
