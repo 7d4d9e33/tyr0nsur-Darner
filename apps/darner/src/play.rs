@@ -1048,6 +1048,10 @@ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (
         // (A limit the player saved stays theirs: on a card of 32 GB ULTRA's 6 GB read as
         // "VIDEO MEMORY FULL 6.0 OF 6.0" with nothing to change it, codeberg #10.)
         for (k, v) in ULTRA_MEMORY {
+            // F1 writes AUTO as an empty value, distinct from an unsaved row.
+            if *k == "DARNER_VRAM_BUDGET_MB" && saved(k) == Some("") {
+                continue;
+            }
             s.entry((*k).to_owned()).or_insert_with(|| (*v).to_owned());
         }
     }
@@ -2527,6 +2531,28 @@ DARNER_MENU_ULTRA=1
 "), None);
         assert!(!series_s && !s.contains_key("DARNER_VRAM_BUDGET_MB"));
         assert_eq!(s.get("DARNER_MENU_ULTRA").map(String::as_str), Some("0"));
+    }
+
+    #[test]
+    fn ultra_performance_honours_the_saved_video_memory_limit() {
+        let run = |limit: &str, cli_limit: Option<&str>| {
+            let menu = parse_menu(&format!("DARNER_MENU_PRESET=ultra\n{limit}"));
+            let mut opts = options();
+            if let Some(value) = cli_limit {
+                opts.more.push(format!("DARNER_VRAM_BUDGET_MB={value}"));
+            }
+            settings(&opts, &menu, Some(Path::new("sdk"))).0
+        };
+        let limit = "DARNER_VRAM_BUDGET_MB";
+        let default = run("", None);
+        assert_eq!(default.get(limit).map(String::as_str), Some("6144"));
+        let auto = run("DARNER_VRAM_BUDGET_MB=\n", None);
+        assert!(!auto.contains_key(limit));
+        assert_eq!(auto.get("DARNER_MEMORY_CARD_MB").map(String::as_str), Some("1536"));
+        let saved = run("DARNER_VRAM_BUDGET_MB=8192\n", None);
+        assert_eq!(saved.get(limit).map(String::as_str), Some("8192"));
+        let cli = run("DARNER_VRAM_BUDGET_MB=\n", Some("10240"));
+        assert_eq!(cli.get(limit).map(String::as_str), Some("10240"));
     }
 
     #[test]

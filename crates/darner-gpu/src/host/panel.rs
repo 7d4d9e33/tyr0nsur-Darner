@@ -331,6 +331,7 @@ struct Numbers {
     /// The game's committed memory, and the card's: the budget, what is used, and shared.
     private: u64,
     budget: u64,
+    windows_budget: u64,
     used: u64,
     shared: u64,
     console: &'static str,
@@ -390,9 +391,10 @@ fn rows(n: &Numbers, parts: Parts) -> Vec<StatRow> {
     if parts.memory {
         // Video memory near its budget shows in the warning colour.
         let vram = if n.budget > 0 && n.used as f64 > n.budget as f64 * 0.85 { theme::CORAL } else { theme::TEXT };
+        let label = if n.budget < n.windows_budget { "VRAM LIMIT" } else { "VRAM" };
         groups.push(vec![
             metric("GAME RAM", format!("{:.1} GB", gb(n.private)), theme::TEXT),
-            metric("VRAM", format!("{:.1}/{:.1} GB", gb(n.used), gb(n.budget)), vram),
+            metric(label, format!("{:.1}/{:.1} GB", gb(n.used), gb(n.budget)), vram),
             metric("SHARED", format!("{:.1} GB", gb(n.shared)), theme::MUTED),
         ]);
     }
@@ -436,7 +438,7 @@ fn rows(n: &Numbers, parts: Parts) -> Vec<StatRow> {
 #[allow(clippy::too_many_arguments)]
 fn numbers(c: [f64; COUNTERS], ms: f64, worst: f64, cost: f64, pc: Pc, output: (u32, u32), host: &Host, parts: Parts) -> Numbers {
     let (_, private) = process_memory();
-    let [budget, used, _, shared] = host.video_memory().unwrap_or_default();
+    let ([budget, used, _, shared], windows_budget) = host.video_memory_with_windows_budget().unwrap_or_default();
     let console = match crate::console::current() {
         crate::console::Console::SeriesS => "SERIES S",
         crate::console::Console::SeriesX => "SERIES X",
@@ -459,6 +461,7 @@ fn numbers(c: [f64; COUNTERS], ms: f64, worst: f64, cost: f64, pc: Pc, output: (
         pc,
         private,
         budget,
+        windows_budget,
         used,
         shared,
         console,
@@ -1125,9 +1128,10 @@ struct Sample {
     /// Pipelines being made, and draws a frame skipped for want of one.
     making: u64,
     dropped: f64,
-    /// Video memory in use and the budget, in GB.
+    /// Local GPU memory in use, Darner's effective limit, and the DXGI budget, in GB.
     vram: f64,
     budget: f64,
+    windows_budget: f64,
     /// The frame rate cap (0: none), ray tracing, the upscaler's mode, frame generation's factor.
     cap: f64,
     rays: bool,
@@ -1206,10 +1210,15 @@ fn advice(s: &Sample) -> Vec<String> {
         let idle = (s.ms - s.gpu_ms).max(0.0);
         add(format!("LIMIT: YOUR CPU (THE GPU WAITS {idle:.0} OF EVERY {:.0} MS)", s.ms), help);
     }
-    if s.budget > 0.0 && s.vram >= s.budget * 0.97 {
+    if s.windows_budget > 0.0 && s.vram >= s.windows_budget * 0.97 {
         add(
-            format!("ALSO: VIDEO MEMORY IS FULL ({:.1} OF {:.1} GB)", s.vram, s.budget),
-            "A LOWER DLSS MODE, OR CLOSE APPS THAT USE THE GPU",
+            format!("ALSO: WINDOWS VRAM BUDGET NEARLY FULL ({:.1} OF {:.1} GB)", s.vram, s.windows_budget),
+            "LOWER TEXTURE QUALITY OR CLOSE APPS THAT USE THE GPU",
+        );
+    } else if s.budget > 0.0 && s.budget < s.windows_budget && s.vram >= s.budget * 0.97 {
+        add(
+            format!("ALSO: NEAR DARNER'S VRAM LIMIT ({:.1} OF {:.1} GB)", s.vram, s.budget),
+            "ADJUST VIDEO MEMORY LIMIT IN F1, OR LOWER TEXTURE QUALITY",
         );
     }
     if s.making == 0 && s.dropped >= 1.0 {
@@ -1290,7 +1299,7 @@ impl Advisor {
         let c = counters.since(self.before, frames);
         self.before = counters;
         let ms = elapsed.as_secs_f64() * 1e3 / frames;
-        let [budget, used, shared_budget, shared] = host.video_memory().unwrap_or_default();
+        let ([budget, used, shared_budget, shared], windows_budget) = host.video_memory_with_windows_budget().unwrap_or_default();
         let gb = |bytes: u64| bytes as f64 / (1u64 << 30) as f64;
         let dlss = crate::streamline::upscaled_lately().map(|(mode, ..)| mode);
         let dlss = dlss.and_then(|m| {
@@ -1306,6 +1315,7 @@ impl Advisor {
             dropped: c[8],
             vram: gb(used),
             budget: gb(budget),
+            windows_budget: gb(windows_budget),
             cap: cap.unwrap_or(0.0),
             rays: std::env::var_os("DARNER_BVH_BUILDER").is_some_and(|v| v == "1"),
             dlss,
@@ -1489,6 +1499,7 @@ mod tests {
             pc: Pc { cpu_game: 100.0, cpu_pc: 100.0, free: 127 << 30, total: 128 << 30, commit_left: 199 << 30 },
             private: 99 << 30,
             budget: 48 << 30,
+            windows_budget: 48 << 30,
             used: 47 << 30,
             shared: 99 << 30,
             console: "SERIES X",
@@ -1544,6 +1555,9 @@ mod tests {
         let full = rows(&n, ALL);
         assert_eq!(colour(&full, "DROPPED"), Some(theme::CORAL));
         assert_eq!(colour(&full, "VRAM"), Some(theme::CORAL));
+        let limited = rows(&Numbers { budget: 32 << 30, ..fullest() }, Parts { memory: true, ..NONE });
+        assert_eq!(label_and_value(&limited[1]), ("VRAM LIMIT", "47.0/32.0 GB"));
+        assert_eq!(colour(&limited, "VRAM LIMIT"), Some(theme::CORAL));
         let calm = rows(&Numbers { c: [0.0; COUNTERS], used: 4 << 30, pc: Pc { free: 1 << 30, ..n.pc }, ..fullest() }, ALL);
         assert_eq!(colour(&calm, "DROPPED"), Some(theme::MINT));
         assert_eq!(colour(&calm, "VRAM"), Some(theme::TEXT));
@@ -1696,6 +1710,7 @@ mod tests {
             gpu_ms: 46.0,
             wait_ms: 1.0,
             budget: 10.0,
+            windows_budget: 10.0,
             vram: 6.0,
             rays: true,
             dlss: Some("quality"),
@@ -1707,8 +1722,15 @@ mod tests {
         let cpu = advice(&Sample { gpu_ms: 20.0, ..base });
         assert!(cpu[1].starts_with("LIMIT: YOUR CPU") && cpu[1].contains("WAITS 30"), "{cpu:?}");
         let busy = advice(&Sample { making: 40, dropped: 12.0, vram: 10.0, ..base });
-        assert!(busy[1].starts_with("LIMIT: 40 SHADERS") && busy[3].starts_with("ALSO: YOUR GPU") && busy[5].starts_with("ALSO: VIDEO MEMORY"), "{busy:?}");
+        assert!(busy[1].starts_with("LIMIT: 40 SHADERS") && busy[3].starts_with("ALSO: YOUR GPU") && busy[5].starts_with("ALSO: WINDOWS VRAM BUDGET"), "{busy:?}");
         assert_eq!(busy.len(), ADVICE_LINES);
+        let limited = advice(&Sample { vram: 6.0, budget: 6.0, windows_budget: 31.0, ..base });
+        assert!(limited[3].contains("DARNER'S VRAM LIMIT (6.0 OF 6.0 GB)"), "{limited:?}");
+        assert!(limited[4].contains("VIDEO MEMORY LIMIT IN F1"), "{limited:?}");
+        let pressed = advice(&Sample { vram: 7.9, budget: 6.0, windows_budget: 8.0, ..base });
+        assert!(pressed[3].contains("WINDOWS VRAM BUDGET NEARLY FULL (7.9 OF 8.0 GB)"), "{pressed:?}");
+        let unknown = advice(&Sample { vram: 6.0, budget: 6.0, windows_budget: 0.0, ..base });
+        assert!(!unknown.iter().any(|line| line.contains("VRAM")), "{unknown:?}");
         let skipped = advice(&Sample { dropped: 47.0, ..base });
         assert!(skipped[3].starts_with("NOTE: 47 DRAWS SKIPPED"), "{skipped:?}");
         let capped = advice(&Sample { fps: 60.0, ms: 16.7, cap: 60.0, ..base });
@@ -1727,7 +1749,7 @@ mod tests {
         for pct in SCALES {
             let (w, _) = box_size(Kind::Advisor, pct);
             let (left, _, px, _) = advisor_measures(pct);
-            for (i, line) in lines.iter().chain(&cpu).chain(&busy).chain(&skipped).chain(&capped).chain(&compiling).chain(&commit).chain(&first).enumerate() {
+            for (i, line) in lines.iter().chain(&cpu).chain(&busy).chain(&limited).chain(&pressed).chain(&skipped).chain(&capped).chain(&compiling).chain(&commit).chain(&first).enumerate() {
                 assert!(line.len() <= ADVICE_COLUMNS, "{line}");
                 let (_, bold) = advice_look(i, line);
                 let wide = measure.text_width(line, Face::mono(px, bold)) as u32;
@@ -1798,6 +1820,7 @@ mod tests {
             pc: Pc { cpu_game: 31.0, cpu_pc: 44.0, free: 14 << 30, total: 32 << 30, commit_left: 21 << 30 },
             private: 11 << 30,
             budget: 11 << 30,
+            windows_budget: 11 << 30,
             used: 6 << 30,
             shared: 1 << 30,
             build: "v2026.11.30.01-4".to_owned(),
@@ -1815,7 +1838,7 @@ mod tests {
         let kind = Kind::Notice(lines.iter().map(|l| l.len() as u32).max().unwrap().min(NOTICE_COLUMNS), lines.len() as u32);
         let canvas = render_notice(&lines, kind, pct).expect("a picture");
         shot("notice", &canvas, canvas.height);
-        let sample = Sample { fps: 20.0, ms: 50.0, gpu_ms: 46.0, wait_ms: 1.0, budget: 10.0, vram: 9.9, rays: true, dlss: Some("quality"), making: 40, dropped: 12.0, ..Sample::default() };
+        let sample = Sample { fps: 20.0, ms: 50.0, gpu_ms: 46.0, wait_ms: 1.0, budget: 10.0, windows_budget: 10.0, vram: 9.9, rays: true, dlss: Some("quality"), making: 40, dropped: 12.0, ..Sample::default() };
         let mut lines = advice(&sample);
         lines.extend(FIRST_START.map(str::to_owned));
         let (canvas, drawn) = render_advisor(&lines, pct).expect("a picture");
