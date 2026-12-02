@@ -6327,7 +6327,12 @@ impl State {
         let selected_slot = |mask: &[u64; 4], slot: u8| mask[usize::from(slot / 64)] & (1u64 << (slot % 64)) != 0;
         for group in &plan.groups {
             let slot = group.slot;
-            let needs_snapshot = group.has_cbv
+            // (A table whose constant buffers all read in the graphics heap's
+            // twin, `DARNER_CBV_ALIGN`, is mirrored at its place like others.)
+            let cbvs_fresh = group.has_cbv
+                && !(crate::heap_twin::cbv_direct()
+                    && matches!(self.roots_ref(compute).get(usize::from(slot)), Some(&Root::Table(table)) if cbvs_direct(group, table)));
+            let needs_snapshot = cbvs_fresh
                 || match self.roots_ref(compute).get(usize::from(slot)) {
                     Some(&Root::Table(table)) => self.heap_of(table).is_some_and(|heap| {
                         heap.host()
@@ -8153,7 +8158,30 @@ impl RecordHash {
     }
 }
 
+/// A constant buffer view read where the title wrote it, in the graphics
+/// heap's twin (`crate::heap_twin`, `DARNER_CBV_ALIGN`): nothing to bring up
+/// to date, and no copy at 256 bytes to make.
+fn constant_direct(view: &View) -> bool {
+    let &View::Constant(address, size) = view else {
+        return false;
+    };
+    let bytes = u64::from(size).next_multiple_of(256).max(256);
+    address.is_multiple_of(256) && crate::heap_twin::constants_at(address, bytes).is_some_and(|(_, gpu)| gpu.is_multiple_of(256))
+}
+
+/// Whether every constant buffer view of `group`'s table at `table` reads in
+/// the twin ([`constant_direct`]).
+fn cbvs_direct(group: &TableGroup, table: u64) -> bool {
+    group.entries.iter().filter(|u| u.kind == ResourceType::Cbv).all(|u| {
+        let handle = table + u64::from(u.table_offset_dwords) * 4;
+        crate::descriptor::view(handle).is_some_and(|view| constant_direct(&view))
+    })
+}
+
 fn readable(list: &HostList, kind: ResourceType, view: &View) {
+    if kind == ResourceType::Cbv && crate::heap_twin::cbv_direct() && constant_direct(view) {
+        return;
+    }
     #[cfg(feature = "diagnostics")]
     let mut mark = crate::copystat::stage_mark();
     const UNORDERED_ACCESS: u32 = 0x8;

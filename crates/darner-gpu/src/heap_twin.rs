@@ -89,10 +89,7 @@ struct Twin {
     end: usize,
     /// The twin mapped for the CPU (written, never read).
     mapped: usize,
-    // (Read by the constant buffer views of `DARNER_CBV_ALIGN`.)
-    #[allow(dead_code)]
     buffer: ID3D12Resource,
-    #[allow(dead_code)]
     gpu: u64,
     heap: ID3D12Heap,
     /// Of each [`CHUNK`]: whether the card reads it (a title buffer or a
@@ -485,6 +482,35 @@ pub(crate) fn wrote_through(at: usize, len: usize) {
     unsafe { std::ptr::copy_nonoverlapping(at as *const u8, (t.mapped + (at - t.start)) as *mut u8, len) };
 }
 
+/// `DARNER_CBV_ALIGN`, 0 to 2, read once; 0 without `DARNER_HEAP_TWIN=1`.
+pub(crate) fn cbv_align_level() -> u32 {
+    static LEVEL: OnceLock<u32> = OnceLock::new();
+    *LEVEL.get_or_init(|| {
+        let asked: u32 = std::env::var("DARNER_CBV_ALIGN").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+        if asked > 0 && !self::asked() {
+            tracing::warn!(asked, "DARNER_CBV_ALIGN needs DARNER_HEAP_TWIN=1: left off");
+            return 0;
+        }
+        asked.min(2)
+    })
+}
+
+/// Whether constant buffer views in the twin are bound where the title wrote
+/// them (`DARNER_CBV_ALIGN` with the twin made, and renderer port 5 off,
+/// which reads constants its own way).
+#[inline]
+pub(crate) fn cbv_direct() -> bool {
+    active() && cbv_align_level() > 0 && !crate::port_cbv::on()
+}
+
+/// The buffer and host GPU address that read `bytes` at title `address` in
+/// the twin, for a constant buffer view (`None`: not there).
+pub(crate) fn constants_at(address: u64, bytes: u64) -> Option<(ID3D12Resource, u64)> {
+    let t = of(address, bytes)?;
+    note_used(address, bytes);
+    Some((t.buffer.clone(), t.gpu + (address - t.start as u64)))
+}
+
 /// For the frame-rate line.
 pub(crate) fn log(frames: f64) {
     if !active() {
@@ -552,6 +578,8 @@ mod tests {
         assert_eq!(start_of(0x1000_0000), None);
         assert_eq!(stamp(), 0);
         assert_eq!(needed(&[]), 0);
+        assert!(!cbv_direct());
+        assert_eq!(constants_at(0x1000_0000, 256).map(|(_, gpu)| gpu), None);
     }
 
     #[test]

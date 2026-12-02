@@ -27,6 +27,9 @@ pub struct KnownBuild {
     /// The title's graphics heap, for `DARNER_HEAP_TWIN` (`None`: not known
     /// for this build, the switch does nothing).
     pub graphics_heap: Option<GraphicsHeap>,
+    /// The changes `DARNER_CBV_ALIGN` makes (`None`: not known for this
+    /// build, the switch does nothing).
+    pub cbv_align: Option<CbvAlign>,
 }
 
 /// How the title asks for its graphics heap: one reservation below 4 GiB of
@@ -38,6 +41,44 @@ pub struct GraphicsHeap {
     pub total: usize,
     pub prefix: usize,
     pub kind: u32,
+}
+
+/// A change to title code that goes through code of ours: at `rva`, the
+/// bytes `expect` become a jump to `body` (our own instructions), which
+/// jumps back to the instruction after them.
+#[derive(Debug, Clone, Copy)]
+pub struct CodeDetour {
+    pub name: &'static str,
+    pub rva: u32,
+    pub expect: &'static [u8],
+    pub body: &'static [u8],
+}
+
+/// The places `DARNER_CBV_ALIGN` changes so that the title's constant
+/// buffers start on 256 bytes, the PC's constant buffer placement, instead
+/// of 16. Each is checked against `expect` before anything is written.
+#[derive(Debug, Clone, Copy)]
+pub struct CbvAlign {
+    /// Level 1: the alignment its transient pool is asked for, 16 -> 256,
+    /// at each place a constant buffer is put in that pool (the same
+    /// instruction with another immediate). Each place on its own.
+    pub pool: &'static [CodePatch],
+    /// Level 2: the per-view constant block's alignment, 1 -> 256.
+    pub view_block: CodePatch,
+    /// Level 2: the material constant heap counted in 256-byte units instead
+    /// of 16: three shift counts 4 -> 8 in place, and two round-ups that need
+    /// a longer immediate than fits, through code of ours. All or none.
+    pub heap_shifts: &'static [CodePatch],
+    pub heap_rounds: &'static [CodeDetour],
+}
+
+/// `mov r8d, 10h` and `mov r8d, 100h`.
+const MOV_R8D_16: &[u8] = &[0x41, 0xb8, 0x10, 0x00, 0x00, 0x00];
+const MOV_R8D_256: &[u8] = &[0x41, 0xb8, 0x00, 0x01, 0x00, 0x00];
+
+/// A pool alignment place of [`CbvAlign::pool`].
+const fn pool_site(name: &'static str, rva: u32) -> CodePatch {
+    CodePatch { name, rva, expect: MOV_R8D_16, write: MOV_R8D_256 }
 }
 
 /// A file of the package that the build needs, relative to its folder
@@ -128,6 +169,61 @@ pub const KNOWN_BUILDS: &[KnownBuild] = &[KnownBuild {
     // treatment, the last three are the transient pool, the per-frame arenas
     // and the constant heaps the card reads.
     graphics_heap: Some(GraphicsHeap { total: 0xb90_0000, prefix: 0xb0_0000, kind: 0x4_2000 }),
+    cbv_align: Some(CbvAlign {
+        pool: &[
+            pool_site("graphics constants, copied", 0x3_78dd),
+            pool_site("graphics constants, written by a callback", 0x248_d6ed),
+            pool_site("graphics constants, copied (second form)", 0x4d9_f530),
+            pool_site("compute constants, copied", 0x4_c11d),
+            pool_site("compute constants, written by a callback", 0x248_d79d),
+            pool_site("compute constants, copied (second form)", 0x4ee_ccd0),
+        ],
+        view_block: CodePatch {
+            name: "per-view constant block",
+            rva: 0x2bd_271a,
+            expect: &[0x41, 0xb8, 0x01, 0x00, 0x00, 0x00],
+            write: MOV_R8D_256,
+        },
+        heap_shifts: &[
+            // shr rdx, 4 -> 8: the heap's units from its bytes.
+            CodePatch {
+                name: "material heap: units",
+                rva: 0x5ac_f120,
+                expect: &[0x48, 0xc1, 0xea, 0x04],
+                write: &[0x48, 0xc1, 0xea, 0x08],
+            },
+            // shl rax, 4 -> 8: a unit's address.
+            CodePatch {
+                name: "material heap: address of a unit",
+                rva: 0xf_a08f,
+                expect: &[0x48, 0xc1, 0xe0, 0x04],
+                write: &[0x48, 0xc1, 0xe0, 0x08],
+            },
+            // shr rax, 4 -> 8: the first unit given back.
+            CodePatch {
+                name: "material heap: first unit given back",
+                rva: 0x4fb_0356,
+                expect: &[0x48, 0xc1, 0xe8, 0x04],
+                write: &[0x48, 0xc1, 0xe8, 0x08],
+            },
+        ],
+        heap_rounds: &[
+            // add rdx, 0Fh; shr rdx, 4 -> add rdx, 0FFh; shr rdx, 8.
+            CodeDetour {
+                name: "material heap: units taken",
+                rva: 0xf_9f11,
+                expect: &[0x48, 0x83, 0xc2, 0x0f, 0x48, 0xc1, 0xea, 0x04],
+                body: &[0x48, 0x81, 0xc2, 0xff, 0x00, 0x00, 0x00, 0x48, 0xc1, 0xea, 0x08],
+            },
+            // add r8, 0Fh; shr r8, 4 -> add r8, 0FFh; shr r8, 8.
+            CodeDetour {
+                name: "material heap: units given back",
+                rva: 0x4fb_033b,
+                expect: &[0x49, 0x83, 0xc0, 0x0f, 0x49, 0xc1, 0xe8, 0x04],
+                body: &[0x49, 0x81, 0xc0, 0xff, 0x00, 0x00, 0x00, 0x49, 0xc1, 0xe8, 0x08],
+            },
+        ],
+    }),
 }];
 
 /// What is wrong with a package's required files: those not there, and
@@ -178,6 +274,16 @@ mod tests {
             for patch in build.patches {
                 assert!(!patch.write.is_empty(), "{}", patch.name);
                 assert_eq!(patch.expect.len(), patch.write.len(), "{}", patch.name);
+            }
+            if let Some(cbv) = build.cbv_align {
+                // Same-length swaps; detours long enough for a 5-byte jump.
+                for p in cbv.pool.iter().chain(cbv.heap_shifts).chain([&cbv.view_block]) {
+                    assert_eq!(p.expect.len(), p.write.len(), "{}", p.name);
+                    assert_ne!(p.expect, p.write, "{}", p.name);
+                }
+                for d in cbv.heap_rounds {
+                    assert!(d.expect.len() >= 5 && !d.body.is_empty(), "{}", d.name);
+                }
             }
             if let Some(heap) = build.graphics_heap {
                 // Whole 64 KiB pages below 4 GiB, the twin's part not empty.

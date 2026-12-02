@@ -232,6 +232,16 @@ pub fn heap_twin_wanted() -> Option<(u32, usize)> {
 pub fn title_heap_private(at: usize, len: usize) {
     heap_twin::heap_private(at, len);
 }
+
+/// `DARNER_CBV_ALIGN` (experimental, off by default): 0 nothing; 1 the
+/// title's pool constant buffers at 256 bytes; 2 those and its per-view and
+/// material constants. Only with `DARNER_HEAP_TWIN=1` (else 0, said once):
+/// the buffers so placed are read where the title wrote them, in the heap's
+/// twin.
+#[cfg(windows)]
+pub fn cbv_align_level() -> u32 {
+    heap_twin::cbv_align_level()
+}
 #[cfg(windows)]
 mod land;
 pub mod list;
