@@ -32,6 +32,9 @@ ab = []
 # tool reads and writes the game's state through it. A benchmark tool only, off by
 # default: without this feature the switch is not read and no block is opened.
 bench-remote = []
+# The frame recorder (`DARNER_RECORD`, crate::replay::record) without the rest of diagnostics:
+# the offline player stays in diagnostics builds.
+record = []
 
 [lints]
 workspace = true

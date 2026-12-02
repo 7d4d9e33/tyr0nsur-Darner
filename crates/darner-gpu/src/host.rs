@@ -1909,7 +1909,7 @@ fn create() -> anyhow::Result<Host> {
             .context("D3D12CreateDevice returned an empty device")?;
         require_direct_heaps(&device);
         // Before anything is made with it (`DARNER_RECORD`).
-        #[cfg(feature = "diagnostics")]
+        #[cfg(any(feature = "diagnostics", feature = "record"))]
         crate::replay::record::from_env(&device);
         // Before anything else has a static sampler (`pipeline::samplers`): the
         // first thing made with the device, in the run as in the tools. Made
@@ -3628,7 +3628,7 @@ pub(crate) fn name(object: &impl Interface, text: impl FnOnce() -> String) {
 }
 
 fn name_it(object: &impl Interface, text: impl FnOnce() -> String) {
-    #[cfg(feature = "diagnostics")]
+    #[cfg(any(feature = "diagnostics", feature = "record"))]
     if crate::replay::record::on() {
         let text = text();
         crate::replay::record::name(object, &text);
@@ -19365,7 +19365,7 @@ impl Host {
                     crate::capture::save_read_back(frame, &buffer, &footprint);
                 }
             }
-            #[cfg(feature = "diagnostics")]
+            #[cfg(any(feature = "diagnostics", feature = "record"))]
             crate::replay::record::present(texture, state);
             let showing = crate::timeline::span("the host's Present");
             // Diagnostics: where this thread is inside the Present (frame

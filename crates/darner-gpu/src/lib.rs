@@ -263,7 +263,7 @@ pub mod query;
 pub mod queue;
 #[cfg(windows)]
 pub mod remote;
-#[cfg(all(windows, feature = "diagnostics"))]
+#[cfg(all(windows, any(feature = "diagnostics", feature = "record")))]
 pub mod replay;
 #[cfg(windows)]
 mod residency;
