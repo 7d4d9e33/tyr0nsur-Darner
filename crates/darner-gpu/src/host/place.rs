@@ -581,7 +581,7 @@ impl HostList {
                         return false;
                     };
                     unsafe {
-                        self.list.CopyBufferRegion(&between, 0, &from.buffer, offset, len as u64);
+                        { let _m = crate::marks::copy(&*self.list, "title: buffer copy, into between"); self.list.CopyBufferRegion(&between, 0, &from.buffer, offset, len as u64); }
                         if narrow {
                             let mut mid = [
                                 buf_barrier(
@@ -613,15 +613,15 @@ impl HostList {
                             crate::barstat::rb(&self.list, &[transition(&between, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
                             wait_for_all(host, self);
                         }
-                        self.list.CopyBufferRegion(&to.buffer, at, &between, 0, len as u64);
+                        { let _m = crate::marks::copy(&*self.list, "title: buffer copy, from between"); self.list.CopyBufferRegion(&to.buffer, at, &between, 0, len as u64); }
                     }
                 } else {
-                    unsafe { self.list.CopyBufferRegion(&to.buffer, at, &from.buffer, offset, len as u64) };
+                    { let _m = crate::marks::copy(&*self.list, "title: buffer copy"); unsafe { self.list.CopyBufferRegion(&to.buffer, at, &from.buffer, offset, len as u64) }; }
                 }
                 STATS[2].fetch_add(1, Ordering::Relaxed);
             }
             (None, Some((from, offset, _))) => unsafe {
-                self.list.CopyBufferRegion(&to.buffer, at, from, *offset, len as u64);
+                { let _m = crate::marks::copy(&*self.list, "title: buffer copy, from upload"); self.list.CopyBufferRegion(&to.buffer, at, from, *offset, len as u64); }
             },
             (None, None) => return false,
         }
@@ -757,7 +757,7 @@ impl HostList {
                 )]);
             }
             wait_for_all(host, self);
-            self.list.CopyBufferRegion(&cbv_buf, at, &from.buffer, from.offset(src as u64), len as u64);
+            { let _m = crate::marks::copy(&*self.list, "ours: constants snapshot"); self.list.CopyBufferRegion(&cbv_buf, at, &from.buffer, from.offset(src as u64), len as u64); }
             crate::barstat::rb(&self.list, &[transition(
                 &cbv_buf,
                 D3D12_RESOURCE_STATE_COPY_DEST,
@@ -797,7 +797,7 @@ impl HostList {
                 if !ok {
                     wait_for_all(host, self);
                 }
-                self.list.CopyBufferRegion(&between, 0, &from.buffer, from.offset(src as u64), len as u64);
+                { let _m = crate::marks::copy(&*self.list, "ours: copy source snapshot"); self.list.CopyBufferRegion(&between, 0, &from.buffer, from.offset(src as u64), len as u64); }
                 let mut post = [
                     buf_barrier(
                         &between,
@@ -823,7 +823,7 @@ impl HostList {
                 }
             } else {
                 wait_for_all(host, self);
-                self.list.CopyBufferRegion(&between, 0, &from.buffer, from.offset(src as u64), len as u64);
+                { let _m = crate::marks::copy(&*self.list, "ours: copy source snapshot"); self.list.CopyBufferRegion(&between, 0, &from.buffer, from.offset(src as u64), len as u64); }
                 crate::barstat::rb(&self.list, &[transition(&between, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
                 wait_for_all(host, self);
             }

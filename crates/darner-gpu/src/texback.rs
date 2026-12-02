@@ -522,7 +522,7 @@ fn record_texture(
             Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: i as u32 },
         };
         // SAFETY: an open list; the texture is in the copy-source state.
-        unsafe { list.CopyTextureRegion(&to, 0, 0, 0, &from, None) };
+        { let _m = crate::marks::copy(&*list, "ours: texture back to title memory"); unsafe { list.CopyTextureRegion(&to, 0, 0, 0, &from, None) }; }
     }
     Some(Back { buffer, footprints, layout, ticket })
 }

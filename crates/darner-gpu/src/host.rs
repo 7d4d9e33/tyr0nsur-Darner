@@ -3306,7 +3306,7 @@ fn record_twin_copy(
     }
     let Some(through) = &twin.through else {
         // SAFETY: an open list and two live textures.
-        unsafe { list.CopyResource(to, from) };
+        { let _m = crate::marks::copy(&*list, "ours: texture twin, whole"); unsafe { list.CopyResource(to, from) }; }
         return;
     };
     // A stencil plane and its twin: each mip and slice of the plane goes
@@ -3360,12 +3360,12 @@ fn record_twin_copy(
         crate::barstat::rb(list, &[transition(through, common, dest)]);
         for (i, row) in rows.iter().enumerate() {
             let index = first_from + i as u32;
-            list.CopyTextureRegion(&placed(row), 0, 0, 0, &subresource(from, index), None);
+            { let _m = crate::marks::copy(&*list, "ours: texture twin, out to rows"); list.CopyTextureRegion(&placed(row), 0, 0, 0, &subresource(from, index), None); }
         }
         crate::barstat::rb(list, &[transition(through, dest, source)]);
         for (i, row) in rows.iter().enumerate() {
             let index = first_to + i as u32;
-            list.CopyTextureRegion(&subresource(to, index), 0, 0, 0, &placed(row), None);
+            { let _m = crate::marks::copy(&*list, "ours: texture twin, in from rows"); list.CopyTextureRegion(&subresource(to, index), 0, 0, 0, &placed(row), None); }
         }
         crate::barstat::rb(list, &[transition(through, source, common)]);
     }
@@ -8985,7 +8985,7 @@ impl Host {
                         if own.is_none() && !ranges.is_empty() {
                             if let Some(staging) = staging {
                                 for &(a, b) in ranges.iter() {
-                                    list.CopyBufferRegion(&shadow.buffer, a as u64, staging, a as u64, (b - a) as u64);
+                                    { let _m = crate::marks::copy(&*list, "ours: buffer refresh from staging"); list.CopyBufferRegion(&shadow.buffer, a as u64, staging, a as u64, (b - a) as u64); }
                                 }
                             } else {
                                 self.snapshot_private_ranges(list, &shadow.buffer, |a, to, n| {
@@ -9439,7 +9439,7 @@ impl Host {
                 // SAFETY: the ranges are inside the copy and the new mapping fits their sum.
                 unsafe {
                     source(a, mapped.add(offset), b - a);
-                    list.CopyBufferRegion(destination, a as u64, &upload, offset as u64, (b - a) as u64);
+                    { let _m = crate::marks::copy(&*list, "ours: private ranges snapshot"); list.CopyBufferRegion(destination, a as u64, &upload, offset as u64, (b - a) as u64); }
                 }
                 offset += b - a;
             }
@@ -9474,7 +9474,7 @@ impl Host {
                 // SAFETY: the pieces are inside the copy and the new mapping fits their sum.
                 unsafe {
                     source(a, mapped.add(offset), b - a);
-                    list.CopyBufferRegion(destination, a as u64, &upload, offset as u64, (b - a) as u64);
+                    { let _m = crate::marks::copy(&*list, "ours: private ranges snapshot"); list.CopyBufferRegion(destination, a as u64, &upload, offset as u64, (b - a) as u64); }
                 }
                 offset += b - a;
             }
@@ -9930,7 +9930,7 @@ impl Host {
                 allocator.Reset()?;
                 list.Reset(&allocator, None)?;
                 for (shadow, lo, hi, at) in check.as_ref().map_or(&pieces, |c| &c.copies) {
-                    list.CopyBufferRegion(&buffer, *at, &shadow.buffer, *lo as u64, (*hi - *lo) as u64);
+                    { let _m = crate::marks::copy(&*list, "ours: relay card back"); list.CopyBufferRegion(&buffer, *at, &shadow.buffer, *lo as u64, (*hi - *lo) as u64); }
                 }
                 list.Close()?;
                 let lists = [Some(list.cast::<ID3D12CommandList>()?)];
@@ -10335,7 +10335,7 @@ impl Host {
                     allocator.Reset()?;
                     list.Reset(allocator, None)?;
                     for &(i, lo, hi, at) in &pieces {
-                        list.CopyBufferRegion(fetched, at, &plan.ranges[i].shadow.buffer, lo as u64, (hi - lo) as u64);
+                        { let _m = crate::marks::copy(&*list, "ours: card back"); list.CopyBufferRegion(fetched, at, &plan.ranges[i].shadow.buffer, lo as u64, (hi - lo) as u64); }
                     }
                     list.Close()?;
                     before_send(&self.queue);
@@ -14028,7 +14028,7 @@ impl HostList {
                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                 D3D12_RESOURCE_STATE_COPY_SOURCE,
             )]);
-            self.list.CopyBufferRegion(mapped, offset + 4, card, 4, 16);
+            { let _m = crate::marks::copy(&*self.list, "ours: card budget out"); self.list.CopyBufferRegion(mapped, offset + 4, card, 4, 16); }
             crate::barstat::rb(&self.list, &[transition(
                 card,
                 D3D12_RESOURCE_STATE_COPY_SOURCE,
@@ -17356,7 +17356,7 @@ mod present_aside {
                 super::transition(&c.from, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_SOURCE),
                 super::transition(&back, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_DEST),
             ]);
-            c.list.CopyResource(&back, &c.from);
+            { let _m = crate::marks::copy(&*c.list, "ours: present copy in"); c.list.CopyResource(&back, &c.from); }
             c.list.ResourceBarrier(&[
                 super::transition(&c.from, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_PRESENT),
                 super::transition(&back, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT),
@@ -17830,6 +17830,25 @@ fn frame_times_line(intervals: &mut Vec<f32>) {
         over(100.0)
     );
     intervals.clear();
+    exit_after_world();
+}
+
+/// `DARNER_EXIT_AFTER_WORLD_S=<n>` (a bench aid, off by default): the process
+/// ends `n` seconds after the world was first drawn (`crate::world_since`),
+/// so that an unattended run's capture can stop without anyone at the
+/// controls. Looked at with each frame-times line.
+fn exit_after_world() {
+    static AFTER_S: OnceLock<Option<u64>> = OnceLock::new();
+    let Some(after_s) = *AFTER_S.get_or_init(|| std::env::var("DARNER_EXIT_AFTER_WORLD_S").ok().and_then(|v| v.trim().parse().ok())) else {
+        return;
+    };
+    let Some(since) = crate::world_since() else { return };
+    if since.elapsed().as_secs() >= after_s {
+        tracing::info!(after_s, "ending the process {after_s} s after the world was first drawn (DARNER_EXIT_AFTER_WORLD_S)");
+        // (The log writer drains and flushes in this time.)
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        std::process::exit(0);
+    }
 }
 
 struct Meter {
@@ -18994,7 +19013,7 @@ impl Host {
                     D3D12_RESOURCE_STATE_COPY_DEST,
                 ));
                 crate::barstat::rb(list, &pre);
-                list.CopyResource(&back, texture);
+                { let _m = crate::marks::copy(&*list, "ours: present placed"); list.CopyResource(&back, texture); }
             }
             // (`read_now`: asked once per frame; a `now` file landing between two asks
             // must not send a read-back of a list that was sent ahead.)
@@ -20442,7 +20461,7 @@ pub(crate) fn bind_defrag_counter(list: &ID3D12GraphicsCommandList) -> Option<u6
     if !counter.armed {
         // SAFETY: the list is open and records this before the dispatch that adds.
         unsafe {
-            list.CopyBufferRegion(&counter.gpu, 0, &counter.upload, 0, 16);
+            { let _m = crate::marks::copy(&*list, "ours: defrag counter"); list.CopyBufferRegion(&counter.gpu, 0, &counter.upload, 0, 16); }
             crate::barstat::rb(list, &[transition(
                 &counter.gpu,
                 D3D12_RESOURCE_STATE_COPY_DEST,
@@ -20514,7 +20533,7 @@ impl Host {
                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                 D3D12_RESOURCE_STATE_COPY_SOURCE,
             )]);
-            list.CopyBufferRegion(&counter.readback, 0, &counter.gpu, 0, 16);
+            { let _m = crate::marks::copy(&*list, "ours: defrag counter"); list.CopyBufferRegion(&counter.readback, 0, &counter.gpu, 0, 16); }
             list.Close().ok()?;
             self.queue.ExecuteCommandLists(&[Some(list.cast().ok()?)]);
             let fence: ID3D12Fence = self.device.CreateFence(0, D3D12_FENCE_FLAG_NONE).ok()?;

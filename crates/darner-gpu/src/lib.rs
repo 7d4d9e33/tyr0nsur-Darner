@@ -207,6 +207,8 @@ pub fn port_constants_on() -> bool {
 mod port_cbv;
 #[cfg(windows)]
 mod heap_twin;
+#[cfg(windows)]
+mod marks;
 
 /// The graphics heap of the build that runs (`darner-game`'s
 /// `GraphicsHeap`), given before the title runs: with `DARNER_HEAP_TWIN=1`

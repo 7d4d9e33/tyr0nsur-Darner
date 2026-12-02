@@ -1492,7 +1492,7 @@ For logs and tests:
 
 </details>
 
-<details><summary><b>Tests and developer tools</b> (143 settings)</summary>
+<details><summary><b>Tests and developer tools</b> (145 settings)</summary>
 
 For logs and tests:
 
@@ -1533,6 +1533,7 @@ For logs and tests:
 | `DARNER_CHECK_SR_INIT_FAIL` | 1 = on | off (not set) | Only for the frame generation self-check: makes upscaling fail to start on purpose. |
 | `DARNER_CHECK_TEARDOWN` | 0 = leave out | on (not set) | Only for the upscaler self-check: 0 leaves out shutting Streamline down at the end. |
 | `DARNER_CONSOLE_DXC` | a file path | not set | Path of a shader compiler for a developer comparison test. Not used by the game. |
+| `DARNER_COPY_MARKS` | 1 = on | off (not set) | Experimental, for GPU traces (Nsight Graphics, PIX): each copy the program records itself is wrapped in a named event saying where it comes from, so a trace can sum the copies' graphics card time by source. |
 | `DARNER_COPY_MODE` | plain, none | guarded (not set) | How the program's copies of game memory run: guarded (normal), plain, or not at all. For timing only; none breaks the picture. Only in diagnostics builds, not in the release darner.exe. |
 | `DARNER_D3D12_WARP` | 1 = on | off (not set) | Runs the game on Windows' software renderer instead of the graphics card, so a shader's bad memory access becomes a crash report instead of a GPU fault. Only in diagnostics builds, not in the release darner.exe. |
 | `DARNER_DESERIALIZE_DUMP` | a folder path | not set | Writes the descriptions of console shaders the game loads to files in that folder, for development. |
@@ -1544,6 +1545,7 @@ For logs and tests:
 | `DARNER_DXIL` | a file path to dxil.dll | the newest Windows SDK's | Which dxil.dll checks translated shaders in `darner translate --validate` and the tests. Not used by the game. |
 | `DARNER_EMIT_DUMP` | a folder path | off (not set) | Developer tool for `darner translate` and the shader tests: writes translated shaders (with --list) and the first validator failures into that folder. |
 | `DARNER_EMIT_OUT` | a folder path | off (not set) | Developer tool for `darner translate`: writes each translated shader's DXIL into that folder, to inspect with dxc. |
+| `DARNER_EXIT_AFTER_WORLD_S` | a number of seconds | off (not set) | Experimental, for unattended benchmark runs: the program ends that many seconds after the game first drew its world (a frame of 500 draws or more), so a recording script can stop without anyone at the controls. |
 | `DARNER_EXIT_CHILD` | set by a test | not set | Used only by a developer test. |
 | `DARNER_FAIL_DUMP` | a folder path | off (not set) | Developer tool for `darner translate`: saves the first 3 shaders of each translation failure reason into that folder, to work on them offline. |
 | `DARNER_FENCE_WAIT_MS` | a number of ms | no limit (not set) | A wait for the card gives up with an error after this many ms. For finding waits nothing ever ends; can break the game. |
