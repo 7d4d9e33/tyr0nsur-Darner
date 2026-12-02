@@ -395,13 +395,13 @@ static FG_SHOWN_ALL: AtomicU64 = AtomicU64::new(0);
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 /// [`check`] presents from its one thread, with nothing else submitting.
 static CHECKING: AtomicBool = AtomicBool::new(false);
-/// MFG Unlocker is in this process: [`load_mod`] loaded it. Its wrapping of NVIDIA's frame
+/// MFG Unlocker is in this process: [`load_mfg`] loaded it. Its wrapping of NVIDIA's frame
 /// generation is what may make DLSS Frame Generation run on a card the driver says has none.
 /// The launcher's variable alone proves nothing — the DLL can fail to load, and the launcher
 /// only reports that on the console.
 static MFG_LOADED: AtomicBool = AtomicBool::new(false);
 
-/// Whether MFG Unlocker actually loaded here ([`load_mod`]).
+/// Whether MFG Unlocker actually loaded here ([`load_mfg`]).
 pub fn mfg_loaded() -> bool {
     MFG_LOADED.load(Acquire)
 }
@@ -1113,10 +1113,19 @@ pub fn load_mod(what: &str, path: &Path) -> Result<(), u32> {
         tracing::warn!(dll = %path.display(), code, "{what}: did not load");
         Err(code)
     } else {
-        MFG_LOADED.store(true, Release);
         tracing::info!(dll = %path.display(), "{what}: loaded");
         Ok(())
     }
+}
+
+/// [`load_mod`] for MFG Unlocker itself, which [`mfg_loaded`] then tells. Any other mod (one of
+/// `darner\mods`) loaded with [`load_mod`] counted as MFG Unlocker: the start notice said frame
+/// generation was unlocked by a mod, and the card's own answer about DLSS Frame Generation was
+/// passed over.
+pub fn load_mfg(what: &str, path: &Path) -> Result<(), u32> {
+    load_mod(what, path)?;
+    MFG_LOADED.store(true, Release);
+    Ok(())
 }
 
 /// The Authenticode signature of `path` (NVIDIA signs its DLLs), checked
