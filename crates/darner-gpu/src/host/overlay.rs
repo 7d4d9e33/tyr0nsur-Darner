@@ -19,7 +19,7 @@ use super::{Host, HostList, transition};
 
 const SOURCE: &str = r#"
 #define RS "RootConstants(num32BitConstants=8, b0), SRV(t0)"
-cbuffer Set : register(b0) { uint left; uint top; uint pitch; uint linear_light; float solid; uint s0; uint s1; uint s2; };
+cbuffer Set : register(b0) { uint left; uint top; uint pitch; uint linear_light; float solid; uint wide; uint high; uint s2; };
 ByteAddressBuffer picture : register(t0);
 [RootSignature(RS)]
 float4 corner(uint i : SV_VertexID) : SV_Position {
@@ -27,7 +27,10 @@ float4 corner(uint i : SV_VertexID) : SV_Position {
 }
 [RootSignature(RS)]
 float4 shade(float4 at : SV_Position) : SV_Target {
-    uint2 p = uint2(at.xy) - uint2(left, top);
+    // Kept inside the box: the helper lanes of a 2x2 quad the scissor cuts (a box at an odd x or
+    // y) run here too, one pixel before it, where the difference would wrap to 0xFFFFFFFF and the
+    // read land far outside the buffer (a root SRV has no bounds check: device removed, #277).
+    uint2 p = uint2(clamp(int2(at.xy) - int2(left, top), int2(0, 0), int2(wide, high) - 1));
     uint word = picture.Load(p.y * pitch + p.x * 4);
     float4 c = float4(word & 255, (word >> 8) & 255, (word >> 16) & 255, word >> 24) / 255.0;
     if (linear_light != 0) {
@@ -159,7 +162,7 @@ pub(super) fn draw(
     let Some(pipeline) = pass.pipeline(host, format) else { return false };
     let rtv = host.rtv(Some(back), None);
     let linear = u32::from(format == DXGI_FORMAT_R16G16B16A16_FLOAT);
-    let words = [at.0, at.1, pitch, linear, solid.to_bits(), 0, 0, 0];
+    let words = [at.0, at.1, pitch, linear, solid.to_bits(), size.0.max(1), size.1.max(1), 0];
     let rect = RECT {
         left: at.0 as i32,
         top: at.1 as i32,
