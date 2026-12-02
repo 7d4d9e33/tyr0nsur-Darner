@@ -5830,11 +5830,13 @@ fn split_send() -> bool {
     // The copy queue is asked for last: only a run with the switch on makes
     // it here, before the first submission is published, and the answer
     // stays (the thread that lands flights takes the same one).
-    (crate::asked_for!("DARNER_SUBMIT_SPLIT") || split2::on())
-        && relay_exact()
-        && relay_copy()
-        && send::own()
-        && host_made().is_some_and(|host| host.relay_copying().is_some())
+    (crate::asked_for!("DARNER_SUBMIT_SPLIT") || split2::on()) && can_publish()
+}
+
+/// What publishing a submission for [`sender`] needs ([`split_send`]'s text
+/// says why).
+fn can_publish() -> bool {
+    relay_exact() && relay_copy() && send::own() && host_made().is_some_and(|host| host.relay_copying().is_some())
 }
 
 /// Declared ranges passed from [`Host::card_take`] to [`Host::card_record`].
@@ -6174,19 +6176,130 @@ struct Handoff {
 // thread that publishes it and then by the sender alone.
 unsafe impl Send for Handoff {}
 
-/// With [`split_send`]: the submissions published and not taken by [`sender`]
-/// yet, oldest first; how many were published, and how many sent.
-static SENDS: Mutex<(std::collections::VecDeque<Box<Handoff>>, u64, u64)> =
+/// Whether a present with frame generation is called by the thread that
+/// sends published submissions ([`sender`]), in its place among them, and the
+/// line's thread goes on preparing the next frame's submissions meanwhile,
+/// publishing them behind it (`DARNER_PRESENT_SENT=1`; off by default: an
+/// experiment. It needs what [`split_send`] needs, the relay's second stage
+/// with its copy queue and the sends taken at preparing, and does nothing
+/// without them).
+///
+/// Why. With DLSS Frame Generation the swap chain is Streamline's, and its
+/// `Present` returns when the card has run the frame and the generated one is
+/// made: 5.4 to 8.7 ms a frame at 2x (RTX 4090, 2560x1440, DLSS Quality,
+/// traffic; runs combo-fg-2 and refresh-prof-1 of 2026-12-01, "the presenting
+/// thread ... ms in it"). The call is made by the line's thread, which is
+/// what the frame waits for there (it worked 38.0 of a 37 ms frame in
+/// refresh-prof-1: 27.4 ms in its submissions and 8.7 in the present), while
+/// some ten submissions of the next frame stood in the line and the card had
+/// nothing of ours queued for 9 ms a frame. A present without frame
+/// generation is held by a thread of its own already ([`pace`]); one with it
+/// was left out there, because Streamline reads what was tagged when the
+/// present is called and later submissions must not have been sent by then.
+///
+/// What it does. The frame's copy into the back buffer is sent where it was,
+/// and the frame's markers, constants and tags are set where they were
+/// (`crate::streamline::present_begins`), by the line's thread, in the
+/// frame's place. Only the call into the swap chain, the markers after it and
+/// the frame meter go to the sender, as an entry of [`SENDS`]. Until the
+/// sender has done it, every submission the line's thread prepares is
+/// published behind it, as with `DARNER_SUBMIT_SPLIT` (its CPU work done,
+/// nothing of it on the queue), and the sender sends them when the present
+/// has returned. So the order on the queue is what it was: the copy, the
+/// present, then the next frame's lists. Once nothing published is left the
+/// line's thread sends its submissions itself again.
+///
+/// What changes for the title: its present call returns when the line's
+/// thread has handed the present over, not when it was shown, so the title
+/// begins its next frame up to a present's length earlier. The next present
+/// waits for the one before it to have returned before it touches the swap
+/// chain ([`wait_sent`]).
+///
+/// What it gave (the same PC, on and off every 12 s of one run, with the
+/// title's window not in front, where frame generation shows one frame a
+/// present and its call takes longer than in play). Run refresh-ab-1, heavy
+/// traffic, eleven phases a side: the line's thread worked 33.0 ms a frame
+/// against 40.1, the present's part of that 1.5 against 7.6; frames 38.4
+/// against 41.0 ms, the slowest hundredth 15.8 against 13.9 a second (and
+/// 5.5 against 11.3 ms from one frame to the next in the phases with that
+/// run's other switch off). Run refresh-ab-5, lighter
+/// traffic: the thread 28.0 against 31.9 ms, but frames 33.6 against 33.2 ms:
+/// there the frame was not that thread's any more. Nothing is sent while the
+/// present stands, so the card waits for it as the thread did (6 ms a frame
+/// with nothing of ours queued), and a frame is the card's work and the
+/// present's call on end. Sending behind it without waiting needs the
+/// frame's depth and motion kept apart from the next frame's lists
+/// (`DARNER_FRAMEGEN_SNAPSHOT`), and was not tried.
+///
+/// What is published behind a present follows the split's second mode
+/// ([`split2::careful`]): a submission whose fills are left for later, or
+/// whose sends have no memory of their own, waits for the present and is sent
+/// by the line's thread, so no frame is drawn with an earlier one's bytes.
+///
+/// Not together with `DARNER_SUBMIT_SPLIT`: run refresh-ab-4 ended five
+/// seconds after that was switched on beside this, in the loading screens,
+/// with a host list that did not close. (That switch alone, on fifteen times
+/// in run refresh-ab-6 of the same build, ended no run; why the two together
+/// did was not found.)
+fn present_sent() -> bool {
+    crate::asked_for!("DARNER_PRESENT_SENT") && can_publish()
+}
+
+/// A present published for [`sender`] ([`present_sent`]): the swap chain,
+/// whether it may tear, the title's frame, what frame generation began for
+/// it and when the call was to begin.
+struct Showing {
+    chain: IDXGISwapChain3,
+    tearing: bool,
+    frame: u64,
+    presenting: Option<crate::streamline::Presenting>,
+    called: Option<Instant>,
+}
+
+// SAFETY: the swap chain is called by one thread at a time (the line's
+// thread waits for a published present before it touches the chain again,
+// `Host::present_placed`), and what frame generation began is handed over
+// whole: its token is used by the sender alone from here on.
+unsafe impl Send for Showing {}
+
+/// What the line's thread publishes for [`sender`].
+enum Published {
+    /// A submission ([`split_send`], or behind a published present).
+    Run(Box<Handoff>),
+    /// A present ([`present_sent`]).
+    Show(Box<Showing>),
+}
+
+/// With [`split_send`] or [`present_sent`]: what was published and not taken
+/// by [`sender`] yet, oldest first; how many were published, and how many
+/// done.
+static SENDS: Mutex<(std::collections::VecDeque<Published>, u64, u64)> =
     Mutex::new((std::collections::VecDeque::new(), 0, 0));
 static SENDS_MOVED: std::sync::Condvar = std::sync::Condvar::new();
+
+/// Since the last frame-rate line ([`present_sent`]): presents published,
+/// the microseconds of their calls on the sender, and submissions published
+/// behind one.
+static SHOWN_SENT: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+
+/// Whether something published is not done yet: a submission prepared now
+/// goes behind it ([`present_sent`]).
+fn sends_pending() -> bool {
+    if !EVER_PUBLISHED.load(Ordering::Relaxed) {
+        return false;
+    }
+    let sends = SENDS.lock().unwrap_or_else(|e| e.into_inner());
+    sends.1 != sends.2
+}
 
 /// Since the last frame-rate line, of [`sender`]: submissions sent,
 /// microseconds it worked, of them waiting for landings; microseconds other
 /// submissions waited for it ([`wait_sent`]).
 static SEND_STATS: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
 
-/// A submission is published ([`split_send`]): the sender sends it.
-fn publish(handoff: Box<Handoff>) {
+/// A submission or a present is published ([`split_send`],
+/// [`present_sent`]): the sender does it.
+fn publish(published: Published) {
     static STARTED: std::sync::Once = std::sync::Once::new();
     STARTED.call_once(|| {
         if let Err(e) = std::thread::Builder::new().name("darner-send".into()).spawn(sender) {
@@ -6196,7 +6309,7 @@ fn publish(handoff: Box<Handoff>) {
     });
     EVER_PUBLISHED.store(true, Ordering::Relaxed);
     let mut sends = SENDS.lock().unwrap_or_else(|e| e.into_inner());
-    sends.0.push_back(handoff);
+    sends.0.push_back(published);
     sends.1 += 1;
     drop(sends);
     SENDS_MOVED.notify_all();
@@ -6240,16 +6353,19 @@ fn sender() {
     };
     let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         loop {
-            let handoff = {
+            let published = {
                 let mut sends = SENDS.lock().unwrap_or_else(|e| e.into_inner());
                 loop {
-                    if let Some(handoff) = sends.0.pop_front() {
-                        break handoff;
+                    if let Some(published) = sends.0.pop_front() {
+                        break published;
                     }
                     sends = SENDS_MOVED.wait(sends).unwrap_or_else(|e| e.into_inner());
                 }
             };
-            host.send_published(*handoff);
+            match published {
+                Published::Run(handoff) => host.send_published(*handoff),
+                Published::Show(showing) => host.show_published(*showing),
+            }
             SENDS.lock().unwrap_or_else(|e| e.into_inner()).2 += 1;
             SENDS_MOVED.notify_all();
         }
@@ -7797,6 +7913,14 @@ fn late_line(frames: f64) {
         return;
     }
     let sends: Vec<f64> = SEND_STATS.iter().map(|s| s.swap(0, Ordering::Relaxed) as f64 / frames).collect();
+    let [shows, show_us, behind] = [0, 1, 2].map(|i| SHOWN_SENT[i].swap(0, Ordering::Relaxed) as f64 / frames);
+    if shows > 0.0 {
+        tracing::info!(
+            "presents called by the thread that sends, per frame (DARNER_PRESENT_SENT=1): {shows:.2}, {:.2} ms in the call and \
+             what follows it; {behind:.1} submissions prepared meanwhile and published behind one",
+            show_us / 1000.0
+        );
+    }
     if sends[0] > 0.0 || split_send() {
         tracing::info!(
             "the thread that sends prepared submissions, per frame (DARNER_SUBMIT_SPLIT): {:.1} sent, it worked {:.1} ms, \
@@ -8849,7 +8973,7 @@ impl Host {
         let own = if send::own() { send::take(self, &dirty) } else { None };
         taking.end();
         // What the take saw of the copies' hashes ([`split2`], case 4).
-        let befores = (split2::on() || split2::check()).then(|| {
+        let befores = (split2::careful() || split2::check()).then(|| {
             let mut had: Vec<usize> = dirty
                 .iter()
                 .map(|(s, _)| s)
@@ -8925,7 +9049,7 @@ impl Host {
             if now != then {
                 split2::add(split2::stat::BEFORES_LATE, 1);
             }
-            if split2::on() { then && now } else { now }
+            if split2::careful() { then && now } else { now }
         };
         let shared = CARD_SHARED.get()?;
         let mut used: Vec<(bool, Prelude)> = Vec::new();
@@ -10489,7 +10613,13 @@ impl Host {
     }
 
     fn send_late(&self, lists: Vec<crate::list::Detached>, order: Vec<usize>, parts: &[usize]) {
-        let apart = split_send();
+        // (Behind a published present, or whatever was published behind
+        // it and is not sent yet: published too, [`present_sent`].)
+        let behind_present = !split_send() && present_sent() && sends_pending();
+        if behind_present {
+            SHOWN_SENT[2].fetch_add(1, Ordering::Relaxed);
+        }
+        let apart = split_send() || behind_present;
         let sent = {
             let runs: Vec<&HostList> = order.iter().map(|&i| lists[i].host()).collect();
             self.submit(&runs, parts, true, apart)
@@ -10524,7 +10654,7 @@ impl Host {
         };
         // Published: in the air from here on; the sender sends it.
         if let Some(handoff) = sent.handoff {
-            publish(handoff);
+            publish(Published::Run(handoff));
         }
         LATE_STATS[0].fetch_add(1, Ordering::Relaxed);
         RELAY_MOVED.notify_one();
@@ -10591,6 +10721,42 @@ impl Host {
         RELAY_MOVED.notify_one();
         drop(submitted);
         number
+    }
+
+    /// [`sender`]: a published present ([`present_sent`]). The call into the
+    /// swap chain, in its place among what is published; then what follows
+    /// a present (`Presenter::show`), with the presenter's lock for the
+    /// part that counts the frame. The line's thread does not hold that lock
+    /// while it waits for this ([`Host::present_placed`] waits first).
+    fn show_published(&self, s: Showing) {
+        let began = std::time::Instant::now();
+        let _showing = crate::timeline::span("the host's Present call");
+        let Showing { chain, tearing, frame, presenting, called } = s;
+        // (The call's time is counted from here, not from its publishing.)
+        let called = called.map(|_| std::time::Instant::now());
+        // SAFETY: our own live swap chain; nothing else calls it until this
+        // has returned (the next present waits for what is published).
+        let shown = unsafe { chain.Present(0, if tearing { DXGI_PRESENT_ALLOW_TEARING } else { DXGI_PRESENT(0) }) };
+        // (Refused where it may tear: once more at the next refresh, and
+        // the presents after it too, as on the line's thread.)
+        // SAFETY: as above.
+        let retry = (shown.is_err() && tearing).then(|| unsafe { chain.Present(0, DXGI_PRESENT(0)) }.0);
+        crate::streamline::present_returned(called);
+        crate::streamline::present_ends(presenting);
+        crate::streamline::fsr::presented(&chain, frame);
+        SHOWN_SENT[1].fetch_add(began.elapsed().as_micros() as u64, Ordering::Relaxed);
+        let mut presentation = self.presenter.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(p) = presentation.presenter.as_mut() else {
+            return;
+        };
+        if retry.is_some() {
+            tracing::warn!(code = %shown, frame, "a present shown at once was refused; presenting at the next refresh for the rest of the run");
+            p.presents_tearing = false;
+        } else if shown.is_err() && !p.present_refused {
+            p.present_refused = true;
+            tracing::warn!(code = %shown, frame, "a present was refused (logged once)");
+        }
+        p.shown(shown.0, retry, frame, Some(began.elapsed().as_micros() as u64));
     }
 
     /// [`sender`]: the rest of [`Host::submit`] for a published submission
@@ -11348,7 +11514,7 @@ impl Host {
             None
         };
         let publish = match kept {
-            Some(why) if split2::on() => {
+            Some(why) if split2::careful() => {
                 split2::add(split2::stat::KEPT + why as usize, 1);
                 wait_sent();
                 false
@@ -11406,7 +11572,7 @@ impl Host {
         // published (its number is above theirs), as the sender would have, and
         // the submission is sent here.
         let own_none = publish
-            && split2::on()
+            && split2::careful()
             && take.as_ref().is_some_and(|t| t.own.is_none() && t.dirty.iter().any(|(_, r)| !r.is_empty()));
         let publish = match split2::keep_after_take(own_none) {
             Some(_) => {
@@ -17715,6 +17881,20 @@ impl Presenter {
     ) {
         let mut showing = crate::timeline::span("the host's Present call");
         let called = crate::streamline::present_called(&presenting);
+        // With frame generation: the call is the sender's, in this present's
+        // place among what is published ([`present_sent`]); what follows it
+        // (`Presenter::shown`) is done there, when it has returned.
+        if presenting.is_some() && self.own.is_none() && !present_aside::on() && present_sent() {
+            SHOWN_SENT[0].fetch_add(1, Ordering::Relaxed);
+            publish(Published::Show(Box::new(Showing {
+                chain: self.swap_chain.clone(),
+                tearing: self.presents_tearing,
+                frame,
+                presenting,
+                called,
+            })));
+            return;
+        }
         let issued = Instant::now();
         // (The benchmark record times the host's Present call.)
         let call_began = crate::bench::get().map(|_| Instant::now());
@@ -17763,13 +17943,22 @@ impl Presenter {
                 tracing::info!("{line}");
             }
         }
-        self.pace.shown(Instant::now());
         showing.next("the frame meter");
+        self.shown(shown.0, retry, frame, call_us);
+        showing.end();
+    }
+
+    /// A present has returned with `code` (`retry`: what the second call
+    /// said, if the first was refused): the pace, the panel, the menu and
+    /// the frame meter count the frame. `frame` and `call_us`: the title
+    /// frame it showed and the microseconds the call took, for the benchmark
+    /// record.
+    fn shown(&mut self, code: i32, retry: Option<i32>, frame: u64, call_us: Option<u64>) {
+        self.pace.shown(Instant::now());
         self.panel.frame(self.meter.line_due());
         self.advisor.frame();
         self.menu.frame();
-        self.meter.frame(self.hwnd, shown.0, retry, frame, call_us);
-        showing.end();
+        self.meter.frame(self.hwnd, code, retry, frame, call_us);
     }
 }
 
@@ -18762,6 +18951,12 @@ impl Host {
             return None;
         };
         let (width, height) = (desc.Width as u32, desc.Height);
+        // A present published for the sender ([`present_sent`]) has returned
+        // before the swap chain is touched again, and before the presenter's
+        // lock is taken, which the sender takes after its call. (Whatever the
+        // switch says now: it may have been on when the last one was
+        // published. With nothing published this is one load of a flag.)
+        wait_sent();
         let mut presentation = self.presenter.lock().unwrap_or_else(|e| e.into_inner());
         let Presentation { presenter, retry } = &mut *presentation;
         if presenter.is_none() {

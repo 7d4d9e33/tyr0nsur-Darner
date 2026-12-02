@@ -79,6 +79,14 @@ pub(crate) fn on() -> bool {
     *ON.get_or_init(|| std::env::var_os("DARNER_SUBMIT_SPLIT").is_some_and(|v| v == "2"))
 }
 
+/// Whether what is published follows mode 2's rules (the cases above): with
+/// mode 2, and with `DARNER_PRESENT_SENT=1`, whose submissions behind a
+/// published present are published as the split's are
+/// ([`super::present_sent`]). Mode 1 alone stays as it was.
+pub(crate) fn careful() -> bool {
+    on() || crate::asked_for!("DARNER_PRESENT_SENT")
+}
+
 /// `DARNER_SPLIT_CHECK=1`: what is published is checked against what is
 /// sent (the bytes of the sends and of the fills, the "before" hashes, the
 /// fills left out); mismatches are logged with the address.
