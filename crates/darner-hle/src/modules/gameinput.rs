@@ -2675,11 +2675,12 @@ fn map_drag_stick_fallback(dx: i32, dy: i32, sens: f32, invert: bool) -> (f32, f
 /// across the radial wheel opening keeps the left shoulder pressed, so the wheel stays open
 /// until the button is let go. Without it the left shoulder drops once the wheel is active
 /// (`overlay_mouse_mapping`), and the wheel opens and closes in a loop while right mouse is held.
-static WHEEL_HOLD: LazyLock<bool> =
-    LazyLock::new(|| std::env::var_os("DARNER_WHEEL_HOLD").is_some_and(|v| v == "1"));
+fn wheel_hold() -> bool {
+    darner_gpu::asked_for!("DARNER_WHEEL_HOLD")
+}
 static WHEEL_HOLD_LATCH: AtomicBool = AtomicBool::new(false);
 
-/// One step of [`WHEEL_HOLD`]: whether the left shoulder is still to be held. `latch` is set
+/// One step of [`wheel_hold`]: whether the left shoulder is still to be held. `latch` is set
 /// once the wheel is open with right mouse down and cleared when the button comes up.
 fn wheel_hold_step(latch: &mut bool, rmb: bool, wheel_active: bool) -> bool {
     if !rmb {
@@ -3952,7 +3953,7 @@ mod host {
                         super::overlay_mouse_mapping(seat, wheel_active, lmb, rmb, mmb);
                     // `DARNER_WHEEL_HOLD=1` (off by default): right mouse held across the
                     // radial wheel opening in the driver seat keeps the left shoulder pressed.
-                    if *super::WHEEL_HOLD && seat == crate::mousehook::VehicleSeat::Driver {
+                    if super::wheel_hold() && seat == crate::mousehook::VehicleSeat::Driver {
                         let mut latch = super::WHEEL_HOLD_LATCH.load(Ordering::Relaxed);
                         if super::wheel_hold_step(&mut latch, rmb, wheel_active) {
                             buttons |= super::LEFT_SHOULDER;
@@ -5537,6 +5538,15 @@ mod tests {
         assert_eq!(pilot_pitch_down.left_y, -1.0);
         assert_eq!(pilot_pitch_down.left_trigger, 1.0);
         assert_eq!(pilot_pitch_down.right_trigger, 1.0);
+    }
+
+    #[test]
+    fn wheel_hold_is_asked_for_with_exactly_one() {
+        // `asked_for!`: on only when `DARNER_WHEEL_HOLD` is exactly `1`, and the same answer
+        // on every call (read once).
+        let asked = std::env::var_os("DARNER_WHEEL_HOLD").is_some_and(|v| v == "1");
+        assert_eq!(wheel_hold(), asked);
+        assert_eq!(wheel_hold(), asked);
     }
 
     #[test]
