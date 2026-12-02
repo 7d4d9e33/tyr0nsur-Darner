@@ -216,7 +216,9 @@ const SETTINGS: &[(&str, &str)] = &[
     ("DARNER_HEAP_TWIN", "1"),
     ("DARNER_CBV_ALIGN", "1"),
     ("DARNER_WRITE_SITES", "auto"),
-    ("DARNER_ALIAS_SHARE", "1"),
+    // DARNER_ALIAS_SHARE is not a default any more: it removed the device (0x887A0001) at load on
+    // Windows 11 23H2 and on a 4080 SUPER on Windows 11 (CodeFloe #226, #230, #242; =0 reached the
+    // world every time) for about 2 ms of card time a frame. Set it to 1 to try it.
     // The rest of the Scarlett tree's defaults, the build the player played (2026-12-02): split
     // sending (mode 1), the present queue, the title's threads left to Windows' scheduler (its
     // `fast` mapping measured 4.7 ms a frame slower on an i9-13900K), and GPU writes into
