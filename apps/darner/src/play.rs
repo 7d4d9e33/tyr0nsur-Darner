@@ -675,12 +675,32 @@ fn has_streamline(dir: &Path) -> bool {
     dir.join("sl.interposer.dll").is_file()
 }
 
+/// What `scripts\get-nvidia-sdks.ps1` fetches (its `$dlls`).
+const STREAMLINE_FILES: [&str; 8] = [
+    "sl.interposer.dll",
+    "sl.common.dll",
+    "sl.dlss.dll",
+    "sl.dlss_g.dll",
+    "sl.reflex.dll",
+    "sl.pcl.dll",
+    "nvngx_dlss.dll",
+    "nvngx_dlssg.dll",
+];
+
+/// Whether a fetch into `dir` finished: every file of it is there. The interposer alone is
+/// left by one that stopped part way (the connection lost, or a file that failed its signature
+/// check and was removed), and counted as done, it was never offered or fetched again.
+fn fetched_streamline(dir: &Path) -> bool {
+    STREAMLINE_FILES.iter().all(|f| dir.join(f).is_file())
+}
+
 /// The folder with NVIDIA's files: the one `DARNER_STREAMLINE_DIR` names,
 /// where `get-dlss` puts them, or beside this program (a repository's
 /// `nvidia-sdk`, or the files themselves).
 fn streamline_dir(here: &Path) -> Option<PathBuf> {
     let named = std::env::var_os("DARNER_STREAMLINE_DIR").filter(|v| !v.is_empty()).map(PathBuf::from);
-    let ours = nvidia_home().ok().map(|d| d.join("Streamline").join("bin").join("x64"));
+    // Ours only once a fetch finished there; a folder of one's own may hold less (DLSS alone).
+    let ours = nvidia_home().ok().map(|d| d.join("Streamline").join("bin").join("x64")).filter(|d| fetched_streamline(d));
     let beside = [here.join("nvidia-sdk").join("Streamline").join("bin").join("x64"), here.to_path_buf()];
     named.into_iter().chain(ours).chain(beside).find(|d| has_streamline(d))
 }
@@ -1201,7 +1221,7 @@ fn fetch(to: &Path) -> Result<()> {
         .context("starting Windows PowerShell")?;
     let _ = std::fs::remove_file(&script);
     anyhow::ensure!(
-        status.success() && has_streamline(&to.join("Streamline").join("bin").join("x64")),
+        status.success() && fetched_streamline(&to.join("Streamline").join("bin").join("x64")),
         "NVIDIA's files did not arrive (see above); the title runs without DLSS and frame generation"
     );
     Ok(())
@@ -2285,6 +2305,18 @@ mod tests {
         let mut kept: Vec<String> = names[7..].to_vec();
         kept.sort();
         assert_eq!(left, kept, "the nine newest and the other file; the new log makes ten");
+    }
+
+    /// A fetch that stopped after the interposer is not a finished one.
+    #[test]
+    fn a_fetch_is_finished_only_with_every_file() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("sl.interposer.dll"), b"").unwrap();
+        assert!(has_streamline(dir.path()) && !fetched_streamline(dir.path()));
+        for f in STREAMLINE_FILES {
+            std::fs::write(dir.path().join(f), b"").unwrap();
+        }
+        assert!(fetched_streamline(dir.path()));
     }
 
     /// An older settings file loses its engine switches once (if the player says yes) and
