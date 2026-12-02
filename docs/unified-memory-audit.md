@@ -1161,16 +1161,16 @@ In this repository: `README.md`, `docs/findings.md`,
 `docs/README-fxceless.md`, `docs/replay.md`, and the comments of the files
 named.
 
-Upstream, [Marvisak/VIctory](https://github.com/Marvisak/VIctory):
-[407](https://github.com/Marvisak/VIctory/issues/407) one address space;
-[1905](https://github.com/Marvisak/VIctory/issues/1905) remaps under in-place memory;
-[2583](https://github.com/Marvisak/VIctory/issues/2583) copy back on touch, with the first-touch count;
-[2584](https://github.com/Marvisak/VIctory/issues/2584) hosts with one pool;
-[3028](https://github.com/Marvisak/VIctory/issues/3028) card time in ordinary draws;
-[3102](https://github.com/Marvisak/VIctory/pull/3102) the shared pool simulated in video memory;
-[3118](https://github.com/Marvisak/VIctory/pull/3118) lazy copy-back, closed as a null result;
-[3312](https://github.com/Marvisak/VIctory/pull/3312) copies in video memory;
-[3703](https://github.com/Marvisak/VIctory/issues/3703) the five-track plan and its replies.
+Upstream, Marvisak/VIctory:
+407 one address space;
+1905 remaps under in-place memory;
+2583 copy back on touch, with the first-touch count;
+2584 hosts with one pool;
+3028 card time in ordinary draws;
+3102 the shared pool simulated in video memory;
+3118 lazy copy-back, closed as a null result;
+3312 copies in video memory;
+3703 the five-track plan and its replies.
 
 Forks: [fever308/victory-corgi](https://github.com/fever308/victory-corgi)
 (`DARNER_LAZY_BACK`, `DARNER_REBAR`),

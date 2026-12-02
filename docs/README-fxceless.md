@@ -4,7 +4,7 @@
 
 # Darner fork (work in progress)
 
-A work-in-progress fork of [VIctory](https://github.com/Marvisak/VIctory), a
+A work-in-progress fork of VIctory, a
 compatibility layer that runs an Xbox Series title natively on Windows from
 files the user supplies. This fork follows upstream
 `main` and adds fixes aimed at one goal: getting the game's world to render
@@ -16,7 +16,7 @@ developer or publisher.
 
 ## Credits
 
-- **[VIctory](https://github.com/Marvisak/VIctory)** by Marvisak and its
+- **VIctory** by Marvisak and its
   contributors is the base of everything here: the loader, the runtime
   services, the Direct3D 12 back end and the shader recompiler. Licensed
   GPL-3.0-or-later; so is this fork. Upstream's history is kept intact below
@@ -25,7 +25,7 @@ developer or publisher.
   (GPL-2.0-only) was used as a reference for how the same title behaves under
   another layer. Fixes inspired by it were written anew in Darner's code.
 - The guard over every view of a memory page is code by **myokex**
-  ([darner-amd](https://github.com/myokex/victory-amd), commit `c6dc4d8`), which
+  (darner-amd, commit `c6dc4d8`), which
   adapts pull request #115 here by Spexivus, its correction by joroyt and a part of
   Darner #1122 by tightfall. The read-beside fix for kernel reads into title
   memory is by **Joshua Odom** (commit `10ea38e` of the same fork family). Both

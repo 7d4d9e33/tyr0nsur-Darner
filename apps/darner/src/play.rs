@@ -224,8 +224,10 @@ const SETTINGS: &[(&str, &str)] = &[
     // 15.39/15.32 fps against 13.40/14.66 without them, flicker 11/29 against 23/27, no deaths.
     // A player's report (Codeberg, 2026-12-02): SUBMIT_SPLIT=1 alone took submit-thread prep from
     // 43.4 to 27.3 ms over 32 minutes in the world, frames over 50 ms from 8.5/s to 2.2/s.
-    ("DARNER_SUBMIT_SPLIT", "1"),
-    ("DARNER_PRESENT_QUEUE", "1"),
+    // Split sending and the present queue are off again (user's play of the 79548f7e test build,
+    // 2026-12-02): with them, distant trees flickered out now and then; `--set
+    // DARNER_SUBMIT_SPLIT=0 --set DARNER_PRESENT_QUEUE=0` took that away, NONCOHERENT_NO_BACK=0 did
+    // not. `--set DARNER_SUBMIT_SPLIT=1` (and PRESENT_QUEUE=1) has them for measuring.
     ("DARNER_TITLE_AFFINITY", "free"),
     ("DARNER_NONCOHERENT_NO_BACK", "1"),
     // The wave-wide programs the skip list leaves out (the temporal resolves and the SSR
@@ -424,6 +426,14 @@ pub(crate) struct Play {
 }
 
 /// What a preload is, said before it begins.
+/// Play mode's default switches, `NAME=VALUE` a line ([`SETTINGS`]): `darner play-defaults`, read
+/// by `scripts\play-nvidia.ps1` so that its starts and `darner play`'s cannot drift apart (#205).
+pub(crate) fn print_defaults() {
+    for (name, value) in SETTINGS {
+        println!("{name}={value}");
+    }
+}
+
 pub(crate) fn explain_preload() {
     println!();
     println!("Preloading shaders: every shader of the title is translated, then the pipelines the game");
@@ -2162,6 +2172,24 @@ mod tests {
 
     /// An older settings file loses its engine switches once (if the player says yes) and
     /// keeps every other line; a file of this version is left as it is.
+    /// #205: the PowerShell launcher takes play mode's defaults from `darner play-defaults`;
+    /// its own table must not set any of them to something else (the menu and `-More` still can).
+    #[test]
+    fn the_powershell_launcher_sets_no_play_default_differently() {
+        let script = include_str!("../../../scripts/play-nvidia.ps1");
+        let table = &script[script.find("$settings = @{").unwrap()..];
+        let table = &table[..table.find("\n}").unwrap()];
+        for line in table.lines().filter(|l| !l.trim_start().starts_with('#')) {
+            for part in line.split(';') {
+                let Some((name, value)) = part.split_once('=') else { continue };
+                let (name, value) = (name.trim(), value.trim().trim_matches('\''));
+                if let Some((_, ours)) = SETTINGS.iter().find(|(n, _)| *n == name) {
+                    assert_eq!(value, *ours, "scripts\\play-nvidia.ps1 sets {name}={value}, play mode {name}={ours}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn an_older_settings_file_loses_its_engine_switches_once() {
         let old = "# Saved\r\nDARNER_MENU_RES=1440\r\nDARNER_ALIAS_TARGETS=0\r\nDARNER_TEX_PARK=\r\nDARNER_AMBIENT=0.8\r\nDARNER_RELAY=2\r\nDARNER_TEXTURE_QUALITY=half\r\nDARNER_PANEL_SEE=25\r\n";

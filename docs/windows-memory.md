@@ -141,8 +141,8 @@ room draws the geometry untextured, and needs the reserve released.
 - fxceless reports a similar allocation abort during a scene transition with
   32 GB RAM and a 16 GB GPU. An open proposal throttles pipeline workers and
   pauses speculative prewarming as commit headroom falls.
-  [Report #771](https://github.com/fxceless/victory-fork/issues/771),
-  [proposal #777](https://github.com/fxceless/victory-fork/pull/777)
+  Report #771,
+  proposal #777
 - A Darner report on a 16 GB RAM machine found pressure on shared GPU
   memory. The author used CPU-mapped VRAM for some buffers. The launcher work
   was later made opt-in and predates the current foxhound base.
@@ -151,7 +151,7 @@ room draws the geometry untextured, and needs the reserve released.
 - DexNom reports a repeatable game breakpoint after reaching the world on a
   different 8 GB GPU. Matching the failure signature helps separate that
   issue from Windows commit exhaustion.
-  [Report #104](https://github.com/DexNom/VIctory/pull/104)
+  Report #104
 - Two open proposals on Darner address the Series S upscaler and the
   VRAM kept for future render targets. Both can be evaluated separately from
   Windows paging.

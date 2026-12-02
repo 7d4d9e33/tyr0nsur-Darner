@@ -399,8 +399,8 @@ to a live process.
 Two compiler corrections avoid increasing worker stacks: iterative ordered
 decision-diagram evaluation from [#1103](https://github.com/trustno1-coder/VIctory-NVIDIA/pull/1103),
 and single-latch DXIL loop normalization from
-[canonical #2309](https://github.com/Marvisak/VIctory/pull/2309).
-The backing policy follows [canonical #2519](https://github.com/Marvisak/VIctory/pull/2519),
+canonical #2309.
+The backing policy follows canonical #2519,
 adapted to this fork's section windows and native-import paths.
 These changes do not alter wave semantics, add shader exclusions, or disable
 the title watchdog.
@@ -439,7 +439,7 @@ nor does it certify gameplay. The external resource guards must remain enabled.
 
 The `VKD3D_DISABLE_EXTENSIONS=VK_NV_raw_access_chains` workaround described in
 [fork #1199](https://github.com/trustno1-coder/VIctory-NVIDIA/pull/1199) and
-[canonical #542](https://github.com/Marvisak/VIctory/pull/542) passed the focused
+canonical #542 passed the focused
 stock-vkd3d GPU copy/scatter checks here, but did not prevent the loading-time
 telemetry stop. It is not a demonstrated fix for this laptop's remaining stall.
 

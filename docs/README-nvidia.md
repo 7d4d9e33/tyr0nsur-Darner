@@ -2,7 +2,7 @@
 
 Darner is an emulator for Xbox Series X|S games on Windows PCs: it runs a game's own code natively and
 emulates the console's system and graphics, from files **you** supply. It began as a fork of
-[VIctory](https://github.com/Marvisak/VIctory). Darner is tuned for **NVIDIA RTX** GPUs: DLSS Super Resolution and
+VIctory. Darner is tuned for **NVIDIA RTX** GPUs: DLSS Super Resolution and
 DLSS Frame Generation in place of the title's own upscaling, the Series X profile at a native 2560x1440, and fewer
 stalls at scene cuts.
 
@@ -168,18 +168,18 @@ checks the asset policy.
 A tree of other people's work with more on top; the history is kept, and commits taken from elsewhere name the
 commit and its author.
 
-- **[VIctory](https://github.com/Marvisak/VIctory)** by Marvisak and its contributors: the loader, the runtime
+- **VIctory** by Marvisak and its contributors: the loader, the runtime
   services, the Direct3D 12 back end and the shader recompiler.
-- **[fxceless/victory-fork](https://github.com/fxceless/victory-fork)** and the people whose pull requests it carries.
-- **[avatarmanz/VIctory-7900XTX](https://github.com/avatarmanz/VIctory-7900XTX)**: the submission line, write
+- **fxceless/victory-fork** and the people whose pull requests it carries.
+- **avatarmanz/VIctory-7900XTX**: the submission line, write
   guards, relay and much of the speed work this fork starts from.
-- **[codec-d/cool_fox](https://github.com/codec-d/cool_fox)**: the base this fork was taken from.
-- **[DexNom/VIctory](https://github.com/DexNom/VIctory)**: native 1440p output, the FidelityFX path on Series X,
+- **codec-d/cool_fox**: the base this fork was taken from.
+- **DexNom/VIctory**: native 1440p output, the FidelityFX path on Series X,
   ray tracing fixes.
-- **[Belobug/VIctory-Belobug-AMD](https://github.com/Belobug/VIctory-Belobug-AMD)**: the light estimate, renderer
+- **Belobug/VIctory-Belobug-AMD**: the light estimate, renderer
   ports (constants heap in place, heap records), texture upload order, the frame rate switch; ported commits name
   their source.
-- **[FQY55kai/ZJOU-DARNER](https://github.com/FQY55kai/ZJOU-DARNER)**, **[myokex/victory-amd](https://github.com/myokex/victory-amd)**
+- **FQY55kai/ZJOU-DARNER**, **myokex/victory-amd**
   (with Spexivus, joroyt and tightfall), Joshua Odom, **Geckomacabre** and **cxy0072019-sketch**.
 - **[XCL](https://github.com/ivall/xcl)** (GPL-2.0-only) was read for how the same title behaves under another
   layer. One part was ported from it (the decoder and emulation of console-only CPU instructions,
