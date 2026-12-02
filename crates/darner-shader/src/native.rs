@@ -627,6 +627,11 @@ pub fn loose_metadata(meta: &[u8]) -> Result<LooseMetadata, ShaderError> {
     if u32_at(meta, 4)? as usize + head != meta.len() {
         return Err(Malformed("loose metadata size disagrees"));
     }
+    // A size that agrees does not make the head whole: [`loose_compute`]
+    // takes the records from `from` on.
+    if meta.len() < from {
+        return Err(Malformed("loose metadata shorter than its head"));
+    }
     let (layout, used) = records(meta, from)?;
     Ok(LooseMetadata {
         version,
@@ -648,9 +653,10 @@ pub fn loose_compute(packet: &[u8], code: &[u8], meta: &[u8]) -> Result<Vec<u8>,
     if packet.len() != 0x1c {
         return Err(Malformed("loose pipeline registers of an unknown size"));
     }
-    let threads: u32 = (0..3)
-        .map(|i| u16_at(packet, PACKET_THREADS + 2 * i).map(u32::from))
-        .product::<Result<u32, _>>()?;
+    // (In 64 bits: three u16 overflow 32, and a wrapped product passed.)
+    let threads: u64 = (0..3)
+        .map(|i| u16_at(packet, PACKET_THREADS + 2 * i).map(u64::from))
+        .product::<Result<u64, _>>()?;
     if threads == 0 || threads > 1024 || u32_at(packet, PACKET_RSRC2)? == 0 {
         return Err(Malformed("loose pipeline registers without a thread group"));
     }
@@ -1894,6 +1900,22 @@ mod tests {
         let mut long = meta.clone();
         long.push(0);
         assert!(loose_metadata(&long).is_err());
+    }
+
+    /// Metadata whose size field agrees but which ends before its records
+    /// start, and a thread group past 32 bits, are refused, not a panic on
+    /// the title's thread.
+    #[test]
+    fn short_loose_metadata_and_huge_thread_groups_are_refused() {
+        for (version, len) in [(2u32, 0xc), (3, 0x14), (0x403, 0x14)] {
+            let mut meta = vec![0u8; len];
+            meta[..4].copy_from_slice(&version.to_le_bytes());
+            assert!(loose_metadata(&meta).is_err(), "version {version:#x}, {len} bytes");
+            let code = vec![0u8; 0x40];
+            assert!(loose_compute(&packet([64, 1, 1], 0x8c), &code, &meta).is_err());
+        }
+        let code = vec![0u8; 0x40];
+        assert!(loose_compute(&packet([1162, 1162, 54075], 0x8c), &code, &loose_v3()).is_err());
     }
 
     #[test]
