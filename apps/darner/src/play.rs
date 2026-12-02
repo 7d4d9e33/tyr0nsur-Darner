@@ -1377,7 +1377,7 @@ fn mfg_loaded(s: &BTreeMap<String, String>) -> bool {
 /// place of `winmm.dll`. It writes its own logs and settings (`RTXMFG-...`) beside the program;
 /// Backspace opens its menu.
 fn load_mfg_dll(dll: &Path) {
-    match darner_hle::streamline::load_mod("MFG Unlocker (F1, MFG UNLOCKER)", dll) {
+    match darner_hle::streamline::load_mfg("MFG Unlocker (F1, MFG UNLOCKER)", dll) {
         Ok(()) => println!("MFG Unlocker loaded ({}). Backspace opens its menu.", dll.display()),
         Err(code) => println!("MFG Unlocker did not load (Windows error {code}): running without it."),
     }
