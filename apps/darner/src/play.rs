@@ -816,6 +816,22 @@ fn migrated(text: &str) -> Option<(String, Vec<String>)> {
     Some((kept, gone))
 }
 
+/// `text` as the whole of `file` (the settings file), written beside it and then put in its
+/// place, a link followed as the F1 menu does: `std::fs::write` empties the file first, and a
+/// full disk left it empty, every F1 choice gone.
+fn write_whole(file: &Path, text: &str) -> std::io::Result<()> {
+    let target = if std::fs::symlink_metadata(file).is_ok_and(|e| e.is_symlink()) {
+        std::fs::canonicalize(file)?
+    } else {
+        file.to_owned()
+    };
+    let dir = target.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let mut pending = tempfile::NamedTempFile::new_in(dir)?;
+    pending.write_all(text.as_bytes())?;
+    pending.as_file().sync_all()?;
+    pending.persist(&target).map(|_| ()).map_err(|e| e.error)
+}
+
 /// Brings the settings file up to this build's version, once: the switches of
 /// file that are not the player's own choices ([`players_own`]) are taken out, if the
 /// player says yes ([`ask_reset`]), so the build's defaults apply, the file as it was kept beside it
@@ -832,7 +848,7 @@ fn migrate_settings(file: &Path) -> Vec<String> {
             same.push_str("\r\n");
         }
         same.push_str(&format!("{SETTINGS_VERSION_KEY}={SETTINGS_VERSION}\r\n"));
-        let _ = std::fs::write(file, same);
+        let _ = write_whole(file, &same);
         return vec!["Settings kept as they are (the recommended defaults of this version were declined).".to_owned()];
     }
     if !gone.is_empty() {
@@ -841,7 +857,7 @@ fn migrate_settings(file: &Path) -> Vec<String> {
             return Vec::new();
         }
     }
-    if std::fs::write(file, new).is_err() {
+    if write_whole(file, &new).is_err() {
         return Vec::new();
     }
     if gone.is_empty() {
@@ -1331,7 +1347,7 @@ fn offer_mfg(card: &str, menu_file: &Path) -> bool {
         text.push_str("\r\n");
     }
     text.push_str("DARNER_MFG_UNLOCKER=1\r\n");
-    if let Err(e) = std::fs::write(menu_file, text) {
+    if let Err(e) = write_whole(menu_file, &text) {
         println!("Could not save the choice ({e}); on for this start only.");
     }
     true
