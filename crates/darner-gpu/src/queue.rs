@@ -550,11 +550,12 @@ fn release_where(force: &dyn Fn(usize) -> bool) {
 
 /// What a present does with what queues still hold ([`forces`]), for a
 /// blocking fence wait that nothing else moves (`crate::fence`). With the
-/// line of [`behind`], its thread runs what queues hold; it is woken.
+/// line of [`behind`], its thread runs what the line holds as a present
+/// would have it run.
 #[cfg(windows)]
 pub(crate) fn force_held() {
     if behind::on() {
-        behind::wake();
+        behind::force();
     } else if forces() {
         release_held(true);
     }
