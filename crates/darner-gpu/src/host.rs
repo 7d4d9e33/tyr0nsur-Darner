@@ -1370,6 +1370,8 @@ static COPY_BACK_TAKEN: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 static CARD_CLOCK_TAKEN: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 static PREPARING_TAKEN: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 static LATE_STATS_TAKEN: [AtomicU64; 20] = [const { AtomicU64::new(0) }; 20];
+static SPLIT_TAKEN: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
+static AFTER_SEND_TAKEN: AtomicU64 = AtomicU64::new(0);
 
 /// Zeroes `counter` for a periodic line and returns what it held, as
 /// `swap(0)` did, adding that to `taken`, so `taken + counter` ([`total`])
@@ -1377,7 +1379,7 @@ static LATE_STATS_TAKEN: [AtomicU64; 20] = [const { AtomicU64::new(0) }; 20];
 ///
 /// The reader of [`total`] (the frame meter's row, `frame_log`) and every
 /// caller of `take` (the frame-rate line in `Meter::frame`, [`card_clock_line`],
-/// [`late_line`], `cardmeter::line`, the 5-second texture lines) run in turn
+/// [`late_line`], [`submit_split_line`], `cardmeter::line`, the 5-second texture lines) run in turn
 /// under the presenter's lock, so no read falls between a swap and its add.
 /// Producers on other threads only add, with one exception: submitting
 /// threads take back from `PREPARING[0]` and `[2]` (`fetch_sub`) time they
@@ -14976,12 +14978,12 @@ impl Split {
 fn submit_split_line(frames: f64) {
     crate::askline::line(frames);
     crate::memcalls::line(frames);
-    let ms: [f64; 16] = std::array::from_fn(|i| SPLIT[i].swap(0, Ordering::Relaxed) as f64 / 1e6 / frames);
+    let ms: [f64; 16] = std::array::from_fn(|i| take(&SPLIT[i], &SPLIT_TAKEN[i]) as f64 / 1e6 / frames);
     // (Says nothing unless `DARNER_BACKING_STATS=1`.)
     #[cfg(feature = "diagnostics")]
     crate::backing::line(frames);
     let f: [f64; 4] = std::array::from_fn(|i| FLUSHES[i].swap(0, Ordering::Relaxed) as f64 / frames);
-    let after = AFTER_SEND.swap(0, Ordering::Relaxed) as f64 / 1e6 / frames;
+    let after = take(&AFTER_SEND, &AFTER_SEND_TAKEN) as f64 / 1e6 / frames;
     let all: f64 = [0, 1, 2, 3, 4, 5, 11, 12, 13, 14, 15].iter().map(|&i| ms[i]).sum();
     if all + after <= 0.0 {
         return;
