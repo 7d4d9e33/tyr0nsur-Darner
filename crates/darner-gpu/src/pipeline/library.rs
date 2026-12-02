@@ -1202,9 +1202,31 @@ fn store_waiting(library: &Library) {
 /// faults. The save at exit (`now`) is unchanged, so nothing made is lost
 /// unless the process ends without one.
 pub(crate) fn save(now: bool) {
+    let _ = save_inner(now);
+}
+
+/// A preload's workers have joined. The launcher can only mark it complete
+/// after the final write succeeds and the library has no pending entries.
+pub(super) fn save_preload() -> std::io::Result<()> {
+    let saved = save_inner(true);
+    let pending = library().map_or(0, |library| library.added.load(Ordering::Relaxed));
+    check_preload_save(saved, pending)
+}
+
+fn check_preload_save(saved: std::io::Result<usize>, pending: u64) -> std::io::Result<()> {
+    saved?;
+    if pending > 0 {
+        return Err(std::io::Error::other(format!(
+            "{pending} host pipeline library entries remain unsaved"
+        )));
+    }
+    Ok(())
+}
+
+fn save_inner(now: bool) -> std::io::Result<usize> {
     static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
     const SAVE_EVERY_PRESSURED: std::time::Duration = std::time::Duration::from_secs(600);
-    let Some(dir) = DIR.get() else { return };
+    let Some(dir) = DIR.get() else { return Ok(0) };
     // Keep periodic and shutdown saves in order through publication.
     let mut last = if now {
         LAST.lock().unwrap_or_else(|e| e.into_inner())
@@ -1212,7 +1234,7 @@ pub(crate) fn save(now: bool) {
         match LAST.try_lock() {
             Ok(last) => last,
             Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
-            Err(std::sync::TryLockError::WouldBlock) => return,
+            Err(std::sync::TryLockError::WouldBlock) => return Ok(0),
         }
     };
     let every = if crate::residency::pressured() {
@@ -1229,7 +1251,7 @@ pub(crate) fn save(now: bool) {
             if library().is_some_and(|library| library.added.load(Ordering::Relaxed) > 0) {
                 follow_up(held);
             }
-            return;
+            return Ok(0);
         }
     }
     *last = Some(std::time::Instant::now());
@@ -1245,15 +1267,15 @@ pub(crate) fn save(now: bool) {
             follow_up(every);
         }
     }
-    let bytes = match saved {
-        Ok(bytes) => bytes,
+    let bytes = match &saved {
+        Ok(bytes) => *bytes,
         Err(error) => {
             tracing::warn!(%error, "host pipeline library not saved");
             0
         }
     };
     if !USED_CHANGED.swap(false, Ordering::Relaxed) && bytes == 0 {
-        return;
+        return saved;
     }
     // Both lists describe title pipelines and stay shared across adapters.
     let used: Vec<String> = used().iter().flatten().cloned().collect();
@@ -1277,6 +1299,7 @@ pub(crate) fn save(now: bool) {
             tracing::warn!(%error, "shared pipeline lists not saved");
         }
     }
+    saved
 }
 
 /// How long [`save`] holds a save back: what is left of the interval since the
@@ -2312,6 +2335,38 @@ mod tests {
             std::fs::read_dir(dir.path()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         left.sort();
         assert_eq!(left, ["early-pipelines.txt", LIBRARY_FILE, LOCK_FILE]);
+    }
+
+    #[test]
+    fn preload_requires_the_final_library_entries_to_be_saved() {
+        assert!(check_preload_save(Ok(0), 0).is_ok(), "an already warm library needs no write");
+        assert!(check_preload_save(Ok(0), 2).is_err(), "a skipped write still has pending entries");
+        assert!(check_preload_save(Ok(4096), 1).is_err(), "an entry deferred during the write still needs saving");
+    }
+
+    #[test]
+    fn preload_can_retry_a_failed_library_publication() {
+        let Some(device) = crate::host::host().and_then(|host| host.device.cast::<ID3D12Device1>().ok()) else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let blocked = dir.path().join("blocked");
+        std::fs::write(&blocked, b"not a directory").unwrap();
+        let cache = blocked.join("adapter");
+        let mut library = open(&device, Blob::None).expect("an empty library");
+        library.cache = Some(cache.clone());
+        library.added.store(1, Ordering::Relaxed);
+
+        let failed = save_library(&library, true);
+        let kind = failed.as_ref().unwrap_err().kind();
+        let pending = library.added.load(Ordering::Relaxed);
+        assert_eq!(pending, 1);
+        assert_eq!(check_preload_save(failed, pending).unwrap_err().kind(), kind);
+
+        std::fs::remove_file(&blocked).unwrap();
+        let saved = save_library(&library, true);
+        assert!(check_preload_save(saved, library.added.load(Ordering::Relaxed)).is_ok());
+        assert!(cache.join(LIBRARY_FILE).is_file());
     }
 
     #[test]

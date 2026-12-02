@@ -530,6 +530,11 @@ pub fn keep_library() {
     super::library::save(true);
 }
 
+/// Finishes an offline preload by publishing its host pipeline library.
+pub fn keep_preloaded_library() -> std::io::Result<()> {
+    super::library::save_preload()
+}
+
 /// Makes the host pipelines of those of `which` (numbers in the file) and
 /// lets each go again: the driver's cache on disk keeps them. `each` is told
 /// the number before, and what came of it after: milliseconds and whether
