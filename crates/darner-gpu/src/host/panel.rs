@@ -397,10 +397,10 @@ impl Counters {
             recording,
             crate::draw::drawn(),
         ]);
-        for (to, from) in all[SPLIT_AT..AFTER_AT].iter_mut().zip(&super::SPLIT) {
-            *to = get(from);
+        for (i, to) in all[SPLIT_AT..AFTER_AT].iter_mut().enumerate() {
+            *to = super::total(&super::SPLIT[i], &super::SPLIT_TAKEN[i]);
         }
-        all[AFTER_AT] = get(&super::AFTER_SEND);
+        all[AFTER_AT] = super::total(&super::AFTER_SEND, &super::AFTER_SEND_TAKEN);
         Counters(all)
     }
 
