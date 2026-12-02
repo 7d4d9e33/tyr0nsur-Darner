@@ -99,11 +99,30 @@ fn writer(dir: &std::path::Path, wait: std::time::Duration) -> Option<std::fs::F
     loop {
         #[allow(clippy::incompatible_msrv)]
         match file.try_lock() {
-            Ok(()) => return Some(file),
+            Ok(()) => {
+                remove_leftovers(dir);
+                return Some(file);
+            }
             Err(std::fs::TryLockError::WouldBlock) if began.elapsed() < wait => {
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
             Err(_) => return None,
+        }
+    }
+}
+
+/// Removes the temporary library files (`host-pipelines.tmp-<pid>` of a
+/// save, `host-pipelines.tmp` of a compaction) of runs that ended while
+/// writing one: they are sized to the whole library, a run's process id
+/// differs from the last, and nothing else removed them. Only with
+/// [`writer`] held, so no other run is writing one.
+fn remove_leftovers(dir: &std::path::Path) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if entry.file_name().to_string_lossy().starts_with("host-pipelines.tmp") {
+            match std::fs::remove_file(entry.path()) {
+                Ok(()) => tracing::info!(file = %entry.path().display(), "a library file a run left unfinished is removed"),
+                Err(e) => tracing::debug!(file = %entry.path().display(), %e, "a library file a run left unfinished stays for now"),
+            }
         }
     }
 }
@@ -2278,6 +2297,21 @@ mod tests {
         assert_eq!(Arc::strong_count(&pso_a1), 1);
         assert_eq!(Arc::strong_count(&pso_b), 1);
         assert_eq!(Arc::strong_count(&pso_c), 1);
+    }
+
+    /// What a run that ended while saving left (it was sized to the whole
+    /// library) goes once the writer lock is taken; other files stay.
+    #[test]
+    fn the_writer_lock_removes_unfinished_library_files() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["host-pipelines.tmp-1234", "host-pipelines.tmp", LIBRARY_FILE, "early-pipelines.txt"] {
+            std::fs::write(dir.path().join(name), b"x").unwrap();
+        }
+        let _lock = writer(dir.path(), std::time::Duration::ZERO).expect("acquire writer lock");
+        let mut left: Vec<String> =
+            std::fs::read_dir(dir.path()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left, ["early-pipelines.txt", LIBRARY_FILE, LOCK_FILE]);
     }
 
     #[test]
