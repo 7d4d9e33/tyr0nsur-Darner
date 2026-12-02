@@ -86,15 +86,35 @@ const OTHER_NAME: &str = "SMALL AND UNNAMED";
 const DRIVER_NAME: &str = "DRIVER, DLSS (UNCOUNTED)";
 const DRIVER_COLOUR: Rgb = (125, 118, 145);
 
-/// A part of the VRAM bar: its short and full name, bytes, how many objects (none for
-/// [`DRIVER`]) and colour.
+/// A part of a bar under the graphs: its short and full name, amount (bytes, or
+/// microseconds), how many objects it is (none where that is not known) and colour.
 #[derive(Clone, Debug, PartialEq)]
 struct Piece {
     name: &'static str,
     full: &'static str,
-    bytes: u64,
+    amount: u64,
     count: Option<u64>,
     color: Rgb,
+}
+
+/// What a bar's amounts are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unit {
+    Bytes,
+    Micros,
+}
+
+/// `all` largest first, those under `least` and those named [`OTHER`] joined into one
+/// [`OTHER`] part at the end, called `other`.
+fn largest_first(all: Vec<Piece>, least: u64, other: &'static str) -> Vec<Piece> {
+    let (mut out, small): (Vec<Piece>, Vec<Piece>) = all.into_iter().partition(|p| p.name != OTHER && p.amount >= least);
+    out.sort_by(|a, b| b.amount.cmp(&a.amount).then(a.name.cmp(b.name)));
+    let amount: u64 = small.iter().map(|p| p.amount).sum();
+    if amount > 0 {
+        let count = small.iter().any(|p| p.count.is_some()).then(|| small.iter().filter_map(|p| p.count).sum());
+        out.push(Piece { name: OTHER, full: other, amount, count, color: theme::MUTED });
+    }
+    out
 }
 
 /// The VRAM bar's parts: the ledger's kinds (`kinds`: kind, bytes, count) by short name, and
@@ -106,33 +126,26 @@ fn pieces(kinds: &[(CardKind, u64, u64)], used: u64) -> Vec<Piece> {
         let (name, full, color) = look(kind);
         match all.iter_mut().find(|p| p.name == name) {
             Some(p) => {
-                p.bytes += bytes;
+                p.amount += bytes;
                 p.count = p.count.map(|c| c + count);
             }
-            None => all.push(Piece { name, full, bytes, count: Some(count), color }),
+            None => all.push(Piece { name, full, amount: bytes, count: Some(count), color }),
         }
     }
-    let sum: u64 = all.iter().map(|p| p.bytes).sum();
-    all.push(Piece { name: DRIVER, full: DRIVER_NAME, bytes: used.saturating_sub(sum), count: None, color: DRIVER_COLOUR });
-    let (mut out, small): (Vec<Piece>, Vec<Piece>) = all.into_iter().partition(|p| p.name != OTHER && p.bytes >= PIECE_LEAST);
-    out.sort_by(|a, b| b.bytes.cmp(&a.bytes).then(a.name.cmp(b.name)));
-    let other: u64 = small.iter().map(|p| p.bytes).sum();
-    if other > 0 {
-        let count = small.iter().filter_map(|p| p.count).sum();
-        out.push(Piece { name: OTHER, full: OTHER_NAME, bytes: other, count: Some(count), color: theme::MUTED });
-    }
-    out
+    let sum: u64 = all.iter().map(|p| p.amount).sum();
+    all.push(Piece { name: DRIVER, full: DRIVER_NAME, amount: used.saturating_sub(sum), count: None, color: DRIVER_COLOUR });
+    largest_first(all, PIECE_LEAST, OTHER_NAME)
 }
 
-/// Where each part of the VRAM bar lies across `x0..x1`, as its parts over `whole` bytes:
-/// at least a pixel each, none past `x1`.
+/// Where each part of a bar lies across `x0..x1`, as its parts over `whole`: at least a pixel
+/// each, none past `x1`.
 fn spans(pieces: &[Piece], whole: u64, x0: u32, x1: u32) -> Vec<(u32, u32)> {
     let across = u64::from(x1.saturating_sub(x0));
     let whole = whole.max(1);
     let mut at = x0;
     let mut out = Vec::with_capacity(pieces.len());
     for piece in pieces {
-        let wide = ((piece.bytes * across + whole / 2) / whole).max(1) as u32;
+        let wide = ((piece.amount * across + whole / 2) / whole).max(1) as u32;
         let end = (at + wide).min(x1);
         if at >= end {
             break;
@@ -143,14 +156,73 @@ fn spans(pieces: &[Piece], whole: u64, x0: u32, x1: u32) -> Vec<(u32, u32)> {
     out
 }
 
-/// The line under the VRAM bar for the part the mouse is on: its full name, GB and objects.
-fn detail(piece: &Piece) -> StatRow {
-    let gb = piece.bytes as f64 / (1u64 << 30) as f64;
-    let value = match piece.count {
-        Some(n) => format!("{gb:.2} GB ({n})"),
-        None => format!("{gb:.2} GB"),
+/// The line under a bar for the part the mouse is on: its full name, and its GB and objects
+/// or its milliseconds.
+fn detail(piece: &Piece, unit: Unit) -> StatRow {
+    let value = match (unit, piece.count) {
+        (Unit::Bytes, Some(n)) => format!("{:.2} GB ({n})", piece.amount as f64 / (1u64 << 30) as f64),
+        (Unit::Bytes, None) => format!("{:.2} GB", piece.amount as f64 / (1u64 << 30) as f64),
+        (Unit::Micros, _) => format!("{:.1} MS", piece.amount as f64 / 1e3),
     };
     StatRow::Metric { label: piece.full.to_owned(), value, color: piece.color, bold: true, small: true }
+}
+
+/// The frame time the time bars hold up to, in microseconds: 30 FPS. The bars run on past
+/// it to half as much again, on a red ground.
+const TARGET_US: u64 = 33_333;
+/// The time bars' parts under this many microseconds are joined into [`OTHER`].
+const TIME_LEAST: u64 = 500;
+/// How much of each new sample (twice a second) the time bars take; the rest is what they
+/// showed, so that one slow frame does not throw them about.
+const SMOOTH: f64 = 0.25;
+
+/// The submitting thread's parts of a frame: short and full name, colour, and which of the
+/// counters of `super::SPLIT` they sum.
+const STAGES: [(&str, &str, Rgb, &[usize]); 10] = [
+    ("STP", "LISTS' STEPS", theme::CYAN, &[2]),
+    ("CPY", "COPIES IN CARD MEMORY", theme::PINK, &[4]),
+    ("WW", "ASKING THE WRITE WATCH", theme::AMBER, &[0]),
+    ("PLN", "PLANNING CARD STEPS", theme::MINT, &[12]),
+    ("TB", "TITLE BYTES UNDER WRITES", (255, 140, 70), &[1]),
+    ("SND", "SENDING THE LISTS", (170, 155, 255), &[5]),
+    ("LCK", "SUBMISSION LOCK WAIT", theme::CORAL, &[11]),
+    ("FLW", "WAITING FOR FLIGHTS", (200, 120, 255), &[13]),
+    ("HEP", "HEAP RECORDS, SWEEP", (255, 230, 100), &[14, 15]),
+    ("SNP", "SNAPSHOTS", (140, 210, 235), &[3]),
+];
+const AFTER: (&str, &str, Rgb) = ("AFT", "AFTER SENDING", (160, 240, 205));
+const OUTSIDE: (&str, &str, Rgb) = ("OUT", "OUTSIDE SUBMISSIONS", DRIVER_COLOUR);
+const TIME_OTHER: &str = "SMALL PARTS";
+/// The time bars' samples: [`STAGES`], after sending, outside submissions, the GPU busy.
+const TIMES: usize = STAGES.len() + 3;
+
+/// The time bars' samples of one text, in microseconds a frame, from [`Counters`] per frame
+/// `c` and the frame's time `ms`.
+fn time_samples(c: &[f64; COUNTERS], ms: f64) -> [f64; TIMES] {
+    let mut out = [0.0; TIMES];
+    for (out, (.., parts)) in out.iter_mut().zip(STAGES) {
+        *out = parts.iter().map(|&i| c[SPLIT_AT + i]).sum::<f64>() / 1e3;
+    }
+    out[STAGES.len()] = c[AFTER_AT] / 1e3;
+    let inside: f64 = out[..=STAGES.len()].iter().sum();
+    out[STAGES.len() + 1] = (ms * 1e3 - inside).max(0.0);
+    out[STAGES.len() + 2] = (ms - (c[1] / 1e3).min(ms)) * 1e3;
+    out
+}
+
+/// `smooth` moved toward `new` by [`SMOOTH`]; `new` itself the first time.
+fn smoothed(smooth: Option<[f64; TIMES]>, new: [f64; TIMES]) -> [f64; TIMES] {
+    match smooth {
+        Some(old) => std::array::from_fn(|i| old[i] * (1.0 - SMOOTH) + new[i] * SMOOTH),
+        None => new,
+    }
+}
+
+/// The CPU bar's parts from smoothed samples `t`: largest first, the small ones at the end.
+fn time_pieces(t: &[f64; TIMES]) -> Vec<Piece> {
+    let named = STAGES.iter().map(|&(name, full, color, _)| (name, full, color)).chain([AFTER, OUTSIDE]);
+    let all = named.zip(t).map(|((name, full, color), &us)| Piece { name, full, amount: us.round() as u64, count: None, color }).collect();
+    largest_first(all, TIME_LEAST, TIME_OTHER)
 }
 
 /// The texts are put into one of these in turn: the card reads the others,
@@ -234,6 +306,8 @@ enum Kind {
 /// name and a number, rows of smaller text, and lines between parts.
 const STATS_WIDTH: u32 = 264;
 const STATS_MOST: (u32, u32, u32) = (21, 7, 7);
+/// The most bars under the graphs ([`below`]).
+const BARS: u32 = 3;
 
 /// The biggest picture of a box of `kind` at `pct` percent, in pixels: its buffers are that
 /// big, and what is drawn of it may be less high.
@@ -244,8 +318,8 @@ fn box_size(kind: Kind, pct: u32) -> (u32, u32) {
             let m = stats_measures(pct);
             let (rows, small, dividers) = STATS_MOST;
             let graphs = m.divider + GRAPHS as u32 * (m.graph + m.graph_gap) - m.graph_gap;
-            let vram_bar = m.graph + 2 * m.graph_gap;
-            (m.width, m.top + rows * m.step + small * m.small_step + dividers * m.divider + vram_bar + graphs + m.bottom)
+            let bars = m.graph_gap + BARS * (m.graph + m.graph_gap);
+            (m.width, m.top + rows * m.step + small * m.small_step + dividers * m.divider + bars + graphs + m.bottom)
         }
         Kind::Notice(columns, lines) => {
             let (_, top, _, step) = notice_measures(pct);
@@ -297,7 +371,10 @@ fn parts() -> Parts {
 #[derive(Clone, Copy, Default)]
 struct Counters([u64; COUNTERS]);
 
-const COUNTERS: usize = 11;
+const COUNTERS: usize = 28;
+/// Where `super::SPLIT`'s counters and `super::AFTER_SEND` lie among the [`Counters`].
+const SPLIT_AT: usize = 11;
+const AFTER_AT: usize = SPLIT_AT + 16;
 
 impl Counters {
     fn now() -> Counters {
@@ -307,7 +384,8 @@ impl Counters {
         #[cfg(not(feature = "diagnostics"))]
         let recording = 0;
         let get = |a: &std::sync::atomic::AtomicU64| a.load(Ordering::Relaxed);
-        Counters([
+        let mut all = [0; COUNTERS];
+        all[..SPLIT_AT].copy_from_slice(&[
             super::worked(),
             get(&CARD_CLOCK_US[0]),
             get(&CARD_CLOCK_US[1]),
@@ -319,7 +397,12 @@ impl Counters {
             crate::draw::dropped_now(),
             recording,
             crate::draw::drawn(),
-        ])
+        ]);
+        for (to, from) in all[SPLIT_AT..AFTER_AT].iter_mut().zip(&super::SPLIT) {
+            *to = get(from);
+        }
+        all[AFTER_AT] = get(&super::AFTER_SEND);
+        Counters(all)
     }
 
     /// What came since `before`, per frame.
@@ -405,9 +488,10 @@ enum StatRow {
     Line(String),
     /// A line between two parts.
     Divider,
-    /// The VRAM bar: its parts left to right across `whole` bytes, where the budget lies,
-    /// and the part the mouse is on.
-    Bar { pieces: Vec<Piece>, whole: u64, budget: u64, hover: Option<usize> },
+    /// A bar under the graphs, named in its corner: its parts left to right across `whole`,
+    /// where a line marks `mark` (the budget, the time a frame may take), whether what lies
+    /// past the mark is too much (on a red ground), and the part the mouse is on.
+    Bar { name: &'static str, unit: Unit, pieces: Vec<Piece>, whole: u64, mark: u64, over: bool, hover: Option<usize> },
 }
 
 fn metric(label: &str, value: String, color: Rgb) -> StatRow {
@@ -452,6 +536,10 @@ struct Numbers {
     shared: u64,
     /// The card ledger's live bytes by kind (`crate::cardledger::on_card`).
     card: Option<Vec<(CardKind, u64, u64)>>,
+    /// The CPU bar's parts and the GPU's busy time a frame in microseconds, smoothed
+    /// ([`time_pieces`]); none before the first text.
+    cpu: Vec<Piece>,
+    gpu: u64,
     console: &'static str,
     build: String,
     /// The size the scene is drawn at under DLSS, and the size shown.
@@ -551,13 +639,22 @@ fn rows(n: &Numbers, parts: Parts) -> Vec<StatRow> {
     out
 }
 
-/// The rows under the graphs, with them: the VRAM bar.
+/// The rows under the graphs, with them: the submitting thread's and the GPU's time a frame
+/// against [`TARGET_US`], and the VRAM bar.
 fn below(n: &Numbers, parts: Parts) -> Vec<StatRow> {
     let mut out = Vec::new();
-    if let (true, Some(kinds)) = (parts.graphs, &n.card) {
+    if !parts.graphs {
+        return out;
+    }
+    if !n.cpu.is_empty() {
+        let time = |name, pieces| StatRow::Bar { name, unit: Unit::Micros, pieces, whole: TARGET_US * 3 / 2, mark: TARGET_US, over: true, hover: None };
+        out.push(time("CPU", n.cpu.clone()));
+        out.push(time("GPU", vec![Piece { name: "GPU", full: "GPU BUSY", amount: n.gpu, count: None, color: theme::CYAN }]));
+    }
+    if let Some(kinds) = &n.card {
         let pieces = pieces(kinds, n.used);
-        let whole = pieces.iter().map(|p| p.bytes).sum::<u64>().max(n.budget).max(n.used);
-        out.push(StatRow::Bar { pieces, whole, budget: n.budget, hover: None });
+        let whole = pieces.iter().map(|p| p.amount).sum::<u64>().max(n.budget).max(n.used);
+        out.push(StatRow::Bar { name: "VRAM", unit: Unit::Bytes, pieces, whole, mark: n.budget, over: false, hover: None });
     }
     out
 }
@@ -592,6 +689,8 @@ fn numbers(c: [f64; COUNTERS], ms: f64, worst: f64, cost: f64, pc: Pc, output: (
         used,
         shared,
         card: crate::cardledger::on_card(),
+        cpu: Vec::new(),
+        gpu: 0,
         console,
         build: env!("DARNER_BUILD").to_owned(),
         scene: dlss.map(|(_, scene, ..)| scene),
@@ -651,6 +750,9 @@ struct StatsPlaces {
     below: Vec<u32>,
     height: u32,
 }
+
+/// The ground of a time bar past the time a frame may take.
+const OVER_BG: Rgb = (64, 22, 40);
 
 /// How far down the next row lies after `row`.
 fn row_step(m: &StatsMeasures, row: &StatRow) -> u32 {
@@ -715,11 +817,16 @@ fn draw_row(c: &mut Canvas, row: &StatRow, y: u32, w: u32, pct: u32) {
             c.text(left, y as i32, text, face, theme::MUTED, shade);
         }
         StatRow::Divider => c.fill_rect(m.pad, y + m.divider_at, w - m.pad, y + m.divider_at + line, theme::DIVIDER),
-        StatRow::Bar { pieces, whole, budget, hover } => {
+        StatRow::Bar { name, pieces, whole, mark, over, hover, .. } => {
             let (x0, x1) = (m.pad, w - m.pad);
+            let whole = (*whole).max(1);
+            let at_mark = x0 + (mark.min(&whole) * u64::from(x1 - x0) / whole) as u32;
             c.fill_rect(x0, y, x1, y + m.graph, theme::GRAPH_BG);
+            if *over {
+                c.fill_rect(at_mark, y, x1, y + m.graph, OVER_BG);
+            }
             let face = Face::mono(text_px(9, pct), true);
-            for (i, (piece, &(at, end))) in pieces.iter().zip(&spans(pieces, *whole, x0, x1)).enumerate() {
+            for (i, (piece, &(at, end))) in pieces.iter().zip(&spans(pieces, whole, x0, x1)).enumerate() {
                 // A line of the background between two parts.
                 let right = if end - at > 2 { end - line.max(1) } else { end };
                 c.fill_rect(at, y, right, y + m.graph, piece.color);
@@ -730,15 +837,15 @@ fn draw_row(c: &mut Canvas, row: &StatRow, y: u32, w: u32, pct: u32) {
                     c.fill_rect(at, y + m.graph - 2 * line, right, y + m.graph, theme::TEXT);
                 }
             }
-            if *budget > 0 && *budget < *whole {
-                let mark = x0 + (*budget * u64::from(x1 - x0) / *whole) as u32;
-                c.fill_rect(mark, y, (mark + line).min(x1), y + m.graph, theme::TEXT);
+            if *mark > 0 && (*over || *mark < whole) {
+                c.fill_rect(at_mark, y, (at_mark + line).min(x1), y + m.graph, theme::TEXT);
             }
-            // Its name in the right corner, on a patch of the bar's background.
-            let name = "VRAM";
+            // Its name in the right corner, on a patch of the bar's background; in the warning
+            // colour when the bar is too short for its parts.
+            let cut = pieces.iter().map(|p| p.amount).sum::<u64>() > whole;
             let patch = c.text_width(name, face).max(0) as u32 + 2 * line + 2;
             c.fill_rect(x1.saturating_sub(patch).max(x0), y, x1, y + (face.px + 2 * line).min(m.graph), theme::GRAPH_BG);
-            c.text_right(x1 as i32 - 2, y as i32, name, face, theme::TEXT, 0);
+            c.text_right(x1 as i32 - 2, y as i32, name, face, if cut { theme::CORAL } else { theme::TEXT }, 0);
         }
     }
 }
@@ -791,34 +898,36 @@ fn render_stats(rows: &[StatRow], graphs: Option<&[Vec<f32>]>, below: &[StatRow]
     Some((c, height))
 }
 
-/// The part of the VRAM bar under `mouse`, given in the box's own pixels: `rows`, `graphs`
-/// and `below` as the box is laid out at `pct` percent.
-fn bar_hover(rows: &[StatRow], graphs: bool, below: &[StatRow], pct: u32, mouse: (u32, u32)) -> Option<usize> {
+/// The bar under the graphs and its part under `mouse`, given in the box's own pixels: which
+/// of `below`, and which part. `rows`, `graphs` and `below` as the box is laid out at `pct`
+/// percent.
+fn bar_hover(rows: &[StatRow], graphs: bool, below: &[StatRow], pct: u32, mouse: (u32, u32)) -> Option<(usize, usize)> {
     let m = stats_measures(pct);
     let places = stats_places(rows, graphs, below, pct);
-    let (i, (pieces, whole)) = below.iter().enumerate().find_map(|(i, r)| match r {
-        StatRow::Bar { pieces, whole, .. } => Some((i, (pieces, *whole))),
+    below.iter().zip(&places.below).enumerate().find_map(|(i, (row, &top))| match row {
+        StatRow::Bar { pieces, whole, .. } if (top..top + m.graph).contains(&mouse.1) => {
+            let part = spans(pieces, *whole, m.pad, m.width - m.pad).iter().position(|&(at, end)| (at..end).contains(&mouse.0))?;
+            Some((i, part))
+        }
         _ => None,
-    })?;
-    let top = places.below[i];
-    if !(top..top + m.graph).contains(&mouse.1) {
-        return None;
-    }
-    spans(pieces, whole, m.pad, m.width - m.pad).iter().position(|&(at, end)| (at..end).contains(&mouse.0))
+    })
 }
 
-/// `rows` with the part `hover` of the VRAM bar marked and its line under the bar.
-fn hovered(rows: &[StatRow], hover: Option<usize>) -> Vec<StatRow> {
-    let mut out = Vec::with_capacity(rows.len() + 1);
-    for row in rows {
-        match row {
-            StatRow::Bar { pieces, whole, budget, .. } => {
-                let piece = hover.and_then(|i| pieces.get(i));
-                out.push(StatRow::Bar { pieces: pieces.clone(), whole: *whole, budget: *budget, hover: piece.and(hover) });
-                out.extend(piece.map(detail));
-            }
-            other => out.push(other.clone()),
+/// `below` with the part `hover` (which bar, which part) marked and its line under its bar.
+fn hovered(below: &[StatRow], hover: Option<(usize, usize)>) -> Vec<StatRow> {
+    let mut out = Vec::with_capacity(below.len() + 1);
+    for (i, row) in below.iter().enumerate() {
+        let mut row = row.clone();
+        let mut told = None;
+        if let (StatRow::Bar { pieces, unit, hover: mark, .. }, Some((bar, part))) = (&mut row, hover)
+            && bar == i
+            && let Some(piece) = pieces.get(part)
+        {
+            *mark = Some(part);
+            told = Some(detail(piece, *unit));
         }
+        out.push(row);
+        out.extend(told);
     }
     out
 }
@@ -1046,8 +1155,10 @@ pub(super) struct Panel {
     output: (u32, u32),
     /// The graphs' samples, 0 to 1 of their scales ([`GRAPHS`]).
     history: Vec<Vec<f32>>,
-    /// The part of the VRAM bar the mouse is on.
-    hover: Option<usize>,
+    /// The bar under the graphs the mouse is on, and its part.
+    hover: Option<(usize, usize)>,
+    /// The time bars' samples, smoothed ([`smoothed`]).
+    times: Option<[f64; TIMES]>,
     /// [`cpu_times`] at the last text, and when.
     cpu: Option<((u64, u64, u64), Instant)>,
 }
@@ -1074,6 +1185,7 @@ impl Panel {
             output: (0, 0),
             history: vec![Vec::new(); GRAPHS],
             hover: None,
+            times: None,
             cpu: None,
         }
     }
@@ -1134,7 +1246,10 @@ impl Panel {
         let ms = elapsed.as_secs_f64() * 1e3 / frames;
         let pc = self.sample(1e3 / ms.max(0.001), host);
         let parts = parts();
-        let numbers = numbers(c, ms, self.worst, cost, pc, self.output, host, parts);
+        let mut numbers = numbers(c, ms, self.worst, cost, pc, self.output, host, parts);
+        let times = smoothed(self.times, time_samples(&c, ms));
+        self.times = Some(times);
+        (numbers.cpu, numbers.gpu) = (time_pieces(&times), times[TIMES - 1].round() as u64);
         self.rows = rows(&numbers, parts);
         self.below = below(&numbers, parts);
         self.graphs = parts.graphs;
@@ -1735,6 +1850,8 @@ mod tests {
                 (CardKind::TextureBlockSpare, 1 << 30, 99_999),
                 (CardKind::Indirect, 50 << 20, 99_999),
             ]),
+            cpu: time_pieces(&std::array::from_fn(|i| 9_000.0 * (i + 1) as f64)),
+            gpu: 99_999,
             console: "SERIES X",
             build: "v2026.11.30.01-123-and-more-than-fits".to_owned(),
             scene: Some([3840, 2160]),
@@ -1772,9 +1889,14 @@ mod tests {
         assert_eq!(labels(Parts { gpu: true, ..NONE }), ["GPU BUSY", "WAITS FOR GPU", "DRAWS", "DROPPED"]);
         assert_eq!(labels(Parts { memory: true, ..NONE }), ["GAME RAM", "VRAM", "SHARED"]);
         // The VRAM bar is under the graphs, with them, and not without the card ledger.
-        assert!(matches!(below(&n, Parts { graphs: true, ..NONE })[..], [StatRow::Bar { .. }]));
+        let names = |rows: &[StatRow]| rows.iter().map(|r| match r {
+            StatRow::Bar { name, .. } => *name,
+            _ => "?",
+        }).collect::<Vec<_>>();
+        assert_eq!(names(&below(&n, Parts { graphs: true, ..NONE })), ["CPU", "GPU", "VRAM"]);
+        assert_eq!(names(&below(&Numbers { cpu: Vec::new(), ..fullest() }, ALL)), ["VRAM"]);
         assert!(below(&n, Parts { graphs: false, ..ALL }).is_empty());
-        assert!(below(&Numbers { card: None, ..fullest() }, ALL).is_empty());
+        assert_eq!(names(&below(&Numbers { card: None, ..fullest() }, ALL)), ["CPU", "GPU"]);
         assert_eq!(labels(Parts { cpu: true, ..NONE }), ["CPU GAME", "CPU PC", "FREE RAM", "RAM + PAGE FILE LEFT", "SHADERS"]);
         assert_eq!(labels(Parts { specs: true, ..NONE }), ["LINE 40"; 4]);
         assert_eq!(labels(Parts { cost: true, ..NONE }), ["THIS PANEL"]);
@@ -1803,7 +1925,7 @@ mod tests {
     /// DRV, largest first, the small ones joined at the end.
     #[test]
     fn the_vram_bar_goes_largest_first() {
-        let names = |p: &[Piece]| p.iter().map(|p| (p.name, p.bytes >> 20, p.count)).collect::<Vec<_>>();
+        let names = |p: &[Piece]| p.iter().map(|p| (p.name, p.amount >> 20, p.count)).collect::<Vec<_>>();
         let kinds = [
             (CardKind::RenderTarget, 1 << 30, 30),
             (CardKind::TextureBlockUsed, 3 << 30, 900),
@@ -1819,19 +1941,75 @@ mod tests {
             names(&p),
             [("TEX", 3072, Some(900)), ("RT", 1024, Some(30)), ("BUF", 500, Some(42)), (DRIVER, 324, None), (OTHER, 210, Some(12))]
         );
-        assert_eq!(p.iter().map(|p| p.bytes).sum::<u64>(), used);
+        assert_eq!(p.iter().map(|p| p.amount).sum::<u64>(), used);
         // A ledger past DXGI's figure gives no DRV.
         assert!(pieces(&kinds, 1 << 30).iter().all(|p| p.name != DRIVER));
-        assert_eq!(label_and_value(&detail(&p[1])), ("RENDER TARGETS", "1.00 GB (30)"));
-        assert_eq!(label_and_value(&detail(&p[3])), (DRIVER_NAME, "0.32 GB"));
+        assert_eq!(label_and_value(&detail(&p[1], Unit::Bytes)), ("RENDER TARGETS", "1.00 GB (30)"));
+        assert_eq!(label_and_value(&detail(&p[3], Unit::Bytes)), (DRIVER_NAME, "0.32 GB"));
+    }
+
+    /// The submitting thread's parts of a frame: from the split's counters (nanoseconds) to
+    /// microseconds, what is outside submissions as the rest of the frame, the GPU's busy
+    /// time as the frame less the card's idle; largest first, the small ones at the end.
+    #[test]
+    fn the_time_bars_go_largest_first() {
+        let mut c = [0.0; COUNTERS];
+        c[1] = 10_000.0;
+        c[SPLIT_AT + 2] = 20e6;
+        c[SPLIT_AT + 4] = 6e6;
+        c[SPLIT_AT + 14] = 1e6;
+        c[SPLIT_AT + 15] = 2e6;
+        c[SPLIT_AT + 3] = 0.2e6;
+        c[AFTER_AT] = 0.1e6;
+        let t = time_samples(&c, 40.0);
+        assert_eq!(t[TIMES - 1], 30_000.0);
+        let told = |p: &[Piece]| p.iter().map(|p| (p.name, p.amount)).collect::<Vec<_>>();
+        assert_eq!(told(&time_pieces(&t)), [("STP", 20_000), ("OUT", 10_700), ("CPY", 6_000), ("HEP", 3_000), (OTHER, 300)]);
+        // A frame shorter than the split's sum leaves nothing outside.
+        assert_eq!(time_samples(&c, 20.0)[STAGES.len() + 1], 0.0);
+        // A peak moves the bars a quarter of the way.
+        let calm = [1_000.0; TIMES];
+        assert_eq!(smoothed(None, calm), calm);
+        assert_eq!(smoothed(Some(calm), [5_000.0; TIMES])[0], 2_000.0);
+        assert_eq!(label_and_value(&detail(&time_pieces(&t)[0], Unit::Micros)), ("LISTS' STEPS", "20.0 MS"));
+    }
+
+    /// A time bar runs to half again the target, a red ground past the target; a frame
+    /// longer than that is cut at the bar's end and its name is in the warning colour.
+    #[test]
+    fn a_long_frame_runs_past_the_mark() {
+        let bar = |pieces| StatRow::Bar { name: "CPU", unit: Unit::Micros, pieces, whole: TARGET_US * 3 / 2, mark: TARGET_US, over: true, hover: None };
+        let part = |us| vec![Piece { name: "STP", full: "LISTS' STEPS", amount: us, count: None, color: theme::CYAN }];
+        for pct in SCALES {
+            let m = stats_measures(pct);
+            let (x0, x1) = (m.pad, m.width - m.pad);
+            let mark = x0 + (TARGET_US * u64::from(x1 - x0) / (TARGET_US * 3 / 2)) as u32;
+            let draw = |row: &StatRow| {
+                let (canvas, _) = render_stats(&[], None, std::slice::from_ref(row), pct).expect("a picture");
+                let top = stats_places(&[], false, std::slice::from_ref(row), pct).below[0];
+                (canvas, top + m.graph - 1)
+            };
+            let (short, y) = draw(&bar(part(20_000)));
+            assert_eq!(short.pixel(x0 + 1, y), theme::CYAN);
+            assert_eq!(short.pixel(mark + 3, y), OVER_BG);
+            assert_eq!(short.pixel(mark, y), theme::TEXT);
+            let (long, y) = draw(&bar(part(45_000)));
+            assert_eq!(long.pixel(mark + 3, y), theme::CYAN, "past the mark at {pct}%");
+            let (cut, _) = draw(&bar(part(99_000)));
+            let top = y + 1 - m.graph;
+            assert!((x1 - m.pad.min(30)..x1).any(|x| (top..top + m.graph / 2).any(|y| cut.pixel(x, y) == theme::CORAL)), "no warning at {pct}%");
+        }
     }
 
     /// Every part's line under the bar fits the box, the longest name with the most bytes.
     #[test]
     fn every_part_told_fits() {
         let kinds: Vec<(CardKind, u64, u64)> = NAMES_FOR_TEST.iter().map(|&k| (k, 99 << 30, 99_999)).collect();
-        let mut told: Vec<StatRow> = pieces(&kinds, 0).iter().map(detail).collect();
-        told.push(detail(&Piece { name: DRIVER, full: DRIVER_NAME, bytes: 99 << 30, count: None, color: DRIVER_COLOUR }));
+        let mut told: Vec<StatRow> = pieces(&kinds, 0).iter().map(|p| detail(p, Unit::Bytes)).collect();
+        told.push(detail(&Piece { name: DRIVER, full: DRIVER_NAME, amount: 99 << 30, count: None, color: DRIVER_COLOUR }, Unit::Bytes));
+        let times = time_pieces(&[99_999_999.0; TIMES]);
+        told.extend(times.iter().map(|p| detail(p, Unit::Micros)));
+        told.push(detail(&Piece { name: OTHER, full: TIME_OTHER, amount: 99_999_999, count: None, color: theme::MUTED }, Unit::Micros));
         rows_fit(&told);
     }
 
@@ -1852,25 +2030,30 @@ mod tests {
     fn the_mouse_on_the_bar_tells_its_part() {
         let rows = rows(&fullest(), ALL);
         let below = below(&fullest(), ALL);
-        let StatRow::Bar { pieces, whole, .. } = &below[0] else { panic!("no bar") };
         for pct in SCALES {
             let m = stats_measures(pct);
-            let top = stats_places(&rows, true, &below, pct).below[0];
-            let spans = spans(pieces, *whole, m.pad, m.width - m.pad);
+            let places = stats_places(&rows, true, &below, pct);
             let at = |mouse| bar_hover(&rows, true, &below, pct, mouse);
-            for (i, &(x0, x1)) in spans.iter().enumerate() {
-                assert_eq!(at(((x0 + x1) / 2, top + m.graph / 2)), Some(i), "part {i} at {pct}%");
+            for (bar, (row, &top)) in below.iter().zip(&places.below).enumerate() {
+                let StatRow::Bar { pieces, whole, .. } = row else { panic!("no bar") };
+                let spans = spans(pieces, *whole, m.pad, m.width - m.pad);
+                for (i, &(x0, x1)) in spans.iter().enumerate() {
+                    assert_eq!(at(((x0 + x1) / 2, top + m.graph / 2)), Some((bar, i)), "bar {bar} part {i} at {pct}%");
+                }
+                assert_eq!(at((spans[0].0, top + m.graph)), None);
+                assert_eq!(at((spans[0].0, top - 1)), None);
+                assert_eq!(at((m.width - m.pad, top)), None);
             }
-            assert_eq!(at((spans[0].0, top + m.graph)), None);
-            assert_eq!(at((spans[0].0, top - 1)), None);
-            assert_eq!(at((m.width - m.pad, top)), None);
         }
-        let shown = hovered(&below, Some(1));
-        assert_eq!(shown.len(), 2);
-        assert!(matches!(shown[0], StatRow::Bar { hover: Some(1), .. }));
-        assert_eq!(shown[1], detail(&pieces[1]));
+        // The VRAM bar's second part: marked, its line under it, the bars above it as they were.
+        let shown = hovered(&below, Some((2, 1)));
+        assert_eq!(shown.len(), 4);
+        assert_eq!(shown[..2], below[..2]);
+        let StatRow::Bar { pieces, hover: Some(1), .. } = &shown[2] else { panic!("not marked") };
+        assert_eq!(shown[3], detail(&pieces[1], Unit::Bytes));
         assert_eq!(hovered(&below, None), below);
-        assert_eq!(hovered(&below, Some(99)), below);
+        assert_eq!(hovered(&below, Some((2, 99))), below);
+        assert_eq!(hovered(&below, Some((9, 0))), below);
     }
 
     /// The fullest panel fits its box at every scale: each row across it, and all of them
@@ -1880,13 +2063,13 @@ mod tests {
         let full = rows(&fullest(), ALL);
         rows_fit(&full);
         // The VRAM bar with the mouse on it: the most there is under the graphs.
-        let below = hovered(&below(&fullest(), ALL), Some(0));
+        let below = hovered(&below(&fullest(), ALL), Some((0, 0)));
         for pct in SCALES {
             let (w, most) = box_size(Kind::Stats, pct);
             let places = stats_places(&full, true, &below, pct);
             assert_eq!(places.rows.len(), full.len());
             assert_eq!(places.graphs.len(), GRAPHS);
-            assert_eq!(places.below.len(), 2);
+            assert_eq!(places.below.len(), BARS as usize + 1);
             assert!(places.rows.windows(2).all(|p| p[0] < p[1]), "rows out of order at {pct}%");
             assert!(places.rows.last() < places.graphs.first());
             assert!(places.graphs.last() < places.below.first());

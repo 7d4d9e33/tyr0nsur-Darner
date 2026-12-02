@@ -438,8 +438,8 @@ fn about_item(var: &str) -> [&'static str; 3] {
         ],
         "DARNER_PANEL_GRAPHS" => [
             "THE LAST TWO MINUTES AS GRAPHS: FPS, THE GAME CPU USE,",
-            "ITS RAM AND ITS VIDEO MEMORY.",
-            "UNDER THEM WHAT FILLS THE VIDEO MEMORY: POINT AT A PART.",
+            "ITS RAM AND ITS VIDEO MEMORY. BARS: FRAME TIME BY PART",
+            "(LINE AT 30 FPS) AND WHAT FILLS VRAM. POINT AT A PART.",
         ],
         "DARNER_PANEL_COST" => [
             "HOW MANY MICROSECONDS THE PANEL ITSELF TAKES A FRAME.",
