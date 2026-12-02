@@ -1022,6 +1022,7 @@ static CARD_BUDGET: AtomicU64 = AtomicU64::new(0);
 /// It was 9600 MB whatever the card: a 16 GB card with a 14.6 GB budget
 /// stopped taking textures at 9.6 GB and parked the rest in the PC's memory
 /// until that ran out (discussion #4986, 2026-12-01).
+#[cfg(test)]
 pub(crate) fn park_target_of(budget: u64, limit_mb: Option<u64>, given_mb: Option<u64>) -> u64 {
     park_target_with(budget, limit_mb, given_mb, 90)
 }

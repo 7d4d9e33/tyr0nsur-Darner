@@ -56,10 +56,6 @@ use crate::shadow::Shadow;
 /// every view. The guards work in the same blocks.
 pub(crate) const BLOCK: usize = 64 << 10;
 
-/// Frames a copy no submission wrote through is left alone before
-/// [`sweep_idle`] brings its blocks back.
-const IDLE_FRAMES: u64 = 300;
-
 /// The most views of a page a block may have to be owned lazily: more than
 /// this and the protection changes and the readback would be paid for more
 /// copies of the same bytes than the eager path pays once.
@@ -301,14 +297,6 @@ fn entry_of(block: usize) -> Option<Arc<Entry>> {
 /// Whether any block of `[first, last)` is owned by the card.
 pub(crate) fn any_in(first: usize, last: usize) -> bool {
     has_any() && OWNED_BITS.any(first, last)
-}
-
-/// The copy whose card side holds `block`, if any.
-pub(crate) fn owner_of(block: usize) -> Option<u64> {
-    if !OWNED_BITS.contains(block) {
-        return None;
-    }
-    entry_of(block).map(|e| e.shadow_id)
 }
 
 /// Whether the card owns a block of the byte range `[from, to)`.
