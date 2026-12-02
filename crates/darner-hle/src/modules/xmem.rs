@@ -464,6 +464,9 @@ pub extern "system" fn XMemVirtualAlloc(
     if !base.is_null() {
         materialize_for(base as usize, size, Touch::TitleCall);
     }
+    // A reservation that picks its place waits while the window is held for NVIDIA's
+    // libraries (`DARNER_DLSS_WINDOW_HOLD=1`, #238).
+    let _window = base.is_null().then(darner_gpu::title_window::allocating);
     // The title's graphics heap as private memory ([`private_heap`]; only
     // with `DARNER_HEAP_TWIN=1` and the build's heap known).
     if base.is_null()
