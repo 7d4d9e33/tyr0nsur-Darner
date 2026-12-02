@@ -212,12 +212,28 @@ const SETTINGS: &[(&str, &str)] = &[
     // twin, 256-byte constant buffers at level 1, the watched write sites and shared texture copies.
     // Native 1440p DLAA city flights, RTX 5070, 2026-12-02: 16.3 fps against 14.1 (+15 %), the
     // same flicker counts, no deaths in 8 runs. Level 2 of CBV_ALIGN stays off (two deaths: the
-    // title's material heap ran out). Not his SUBMIT_SPLIT=1 / PRESENT_QUEUE=1 / TITLE_AFFINITY:
-    // +0.4 fps more, and split sending is still a suspect of the rainbow textures.
+    // title's material heap ran out).
     ("DARNER_HEAP_TWIN", "1"),
     ("DARNER_CBV_ALIGN", "1"),
     ("DARNER_WRITE_SITES", "auto"),
     ("DARNER_ALIAS_SHARE", "1"),
+    // The rest of the Scarlett tree's defaults, the build the player played (2026-12-02): split
+    // sending (mode 1), the present queue, the title's threads left to Windows' scheduler (its
+    // `fast` mapping measured 4.7 ms a frame slower on an i9-13900K), and GPU writes into
+    // non-coherent graphics memory not copied back. Flights 2026-12-02 (city route, two each):
+    // 15.39/15.32 fps against 13.40/14.66 without them, flicker 11/29 against 23/27, no deaths.
+    // A player's report (Codeberg, 2026-12-02): SUBMIT_SPLIT=1 alone took submit-thread prep from
+    // 43.4 to 27.3 ms over 32 minutes in the world, frames over 50 ms from 8.5/s to 2.2/s.
+    ("DARNER_SUBMIT_SPLIT", "1"),
+    ("DARNER_PRESENT_QUEUE", "1"),
+    ("DARNER_TITLE_AFFINITY", "free"),
+    ("DARNER_NONCOHERENT_NO_BACK", "1"),
+    // The wave-wide programs the skip list leaves out (the temporal resolves and the SSR
+    // pre-pass: 71883e40620a567a, 7168dd781ca7efb9, 34992f2b65a789a5) folded exactly with an LDS
+    // barrier, so they translate instead of being dropped: their absence left reflections
+    // smeared and ghosting (#74, #41). City flights 2026-12-02: 15.22/14.31 fps against 15.29, no
+    // deaths, recordings clean (no garbage on glass or cars). Part of the shader cache key.
+    ("DARNER_EXACT64", "1"),
 ];
 
 /// Settings a start keeps from its surroundings; every other

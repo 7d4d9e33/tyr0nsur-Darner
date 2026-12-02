@@ -404,11 +404,28 @@ fn advance(after: &mut [u64], pieces: &[(usize, usize)], done: &[u64]) -> bool {
     all
 }
 
+/// `DARNER_TWIN_AHEAD_PIECE=<chunks of 2 MiB>`: one after another, the twin's runs are also
+/// asked in pieces of at most that many chunks (not cut without it). A bench run with the
+/// memory-call meter (2026-12-02, RTX 5070, city flight) had 56 of the submitting thread's 135
+/// write-watch askings over 4 ms overlap this thread's one call over the whole 178 MB heap:
+/// shorter calls hold the address space's lock for less at a time. The same cutting the
+/// parallel path already does; what is found and reset is the same.
+fn serial_piece() -> Option<usize> {
+    static PIECE_CHUNKS: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    *PIECE_CHUNKS.get_or_init(|| {
+        let n = std::env::var("DARNER_TWIN_AHEAD_PIECE").ok().and_then(|v| v.trim().parse::<usize>().ok()).filter(|&n| n > 0);
+        if let Some(n) = n {
+            tracing::info!(chunks = n, "the heap twin's write-watch askings cut at {n} chunks of 2 MiB (DARNER_TWIN_AHEAD_PIECE)");
+        }
+        n
+    })
+}
+
 /// [`sync`] of the twin, run by run of used chunks; false if the kernel
 /// could not answer for some of it.
 fn sync_one(t: &Twin, parallel: bool) -> bool {
     let mut after = t.after.lock().unwrap_or_else(|e| e.into_inner());
-    let pieces = pieces(t.used.len(), |c| t.used[c].load(SeqCst), parallel.then_some(PIECE));
+    let pieces = pieces(t.used.len(), |c| t.used[c].load(SeqCst), if parallel { Some(PIECE) } else { serial_piece() });
     let done: Vec<AtomicU64> = pieces.iter().map(|_| AtomicU64::new(0)).collect();
     let seen: &[u64] = &after;
     let one = |k: usize| {
