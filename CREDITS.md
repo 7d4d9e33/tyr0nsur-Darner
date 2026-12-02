@@ -136,6 +136,7 @@ The name Darner was suggested by [u/Virtual_Spare_3037](https://www.reddit.com/u
 - Enzo Souza Duarte
 - erax4193
 - Erwan Leboucher
+- Escarribur
 - EspressU
 - Ethan Anderson
 - Exorion
