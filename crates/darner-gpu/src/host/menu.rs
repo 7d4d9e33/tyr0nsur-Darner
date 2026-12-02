@@ -1227,6 +1227,35 @@ fn client_to_backbuffer(cx: i32, cy: i32, client_w: i32, client_h: i32, width: u
     Some((bx.min(width - 1), by.min(height - 1)))
 }
 
+/// The mouse in one of our windows in front, in coordinates of a swap chain of
+/// `(width, height)`; none outside it or with another window in front.
+pub(super) fn cursor_on((width, height): (u32, u32)) -> Option<(u32, u32)> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    // SAFETY: plain window and cursor queries against the foreground window.
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.0.is_null() {
+            return None;
+        }
+        let mut process = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut process));
+        if process != std::process::id() {
+            return None;
+        }
+        let mut pt = POINT::default();
+        if GetCursorPos(&mut pt).is_err() || !ScreenToClient(hwnd, &mut pt).as_bool() {
+            return None;
+        }
+        let mut rect = RECT::default();
+        if GetClientRect(hwnd, &mut rect).is_err() {
+            return None;
+        }
+        client_to_backbuffer(pt.x, pt.y, rect.right - rect.left, rect.bottom - rect.top, width, height)
+    }
+}
+
 /// A row under the mouse: which one, and how far from the box's left edge the mouse is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct BoxHit {
@@ -2238,31 +2267,7 @@ impl Menu {
 
     /// Queries the foreground window cursor and maps it to swap-chain coordinates `(bx, by)`.
     fn cursor(&self) -> Option<(u32, u32)> {
-        let (width, height) = self.backbuffer;
-        if width == 0 || height == 0 {
-            return None;
-        }
-        // SAFETY: plain window and cursor queries against the foreground window.
-        unsafe {
-            let hwnd = GetForegroundWindow();
-            if hwnd.0.is_null() {
-                return None;
-            }
-            let mut process = 0;
-            GetWindowThreadProcessId(hwnd, Some(&mut process));
-            if process != std::process::id() {
-                return None;
-            }
-            let mut pt = POINT::default();
-            if GetCursorPos(&mut pt).is_err() || !ScreenToClient(hwnd, &mut pt).as_bool() {
-                return None;
-            }
-            let mut rect = RECT::default();
-            if GetClientRect(hwnd, &mut rect).is_err() {
-                return None;
-            }
-            client_to_backbuffer(pt.x, pt.y, rect.right - rect.left, rect.bottom - rect.top, width, height)
-        }
+        cursor_on(self.backbuffer)
     }
 
     /// The box's measures in the picture the last draw had.
