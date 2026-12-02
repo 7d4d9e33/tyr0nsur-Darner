@@ -170,7 +170,10 @@ fn tick() {
     st.next_ms = now_ms + EVERY_MS;
     let Some([_, used, ..]) = host.video_memory() else { return };
     let pending = st.pending.iter().map(|&(_, b)| b).sum();
-    let (park_need, promote_room) = plan(used, crate::pool::park_card_target(), pending);
+    let (mut park_need, promote_room) = plan(used, crate::pool::park_card_target(), pending);
+    if !crate::pool::park_shared_room() {
+        park_need = 0;
+    }
     if park_need == 0 && promote_room == 0 {
         return;
     }

@@ -4813,8 +4813,14 @@ impl State {
                     // number of first uploads just over the line, up to the
                     // hard 80% ceiling that keeps the target/buffer reserves.
                     let reserve = placed_len;
+                    // With `DARNER_TEX_PARK=1`, a slot admitted when `!room`
+                    // lands in PC shared GPU memory if no card hole fits. Hold
+                    // it back once both card and parked pools are at their
+                    // memory ceilings so we never push shared GPU memory / RAM
+                    // into driver or title OOM.
+                    let park_room = !crate::pool::park_on() || rest(6, || crate::pool::park_has_room(reserve));
                     let visible = crate::sampled::sampled_lately(index, 120).unwrap_or(true);
-                    if visible && rest(6, || crate::resource::room_for_first_upload(memory, reserve)) {
+                    if visible && park_room && rest(6, || crate::resource::room_for_first_upload(memory, reserve)) {
                         let has_commit = rest(6, || crate::residency::admit_texture_pass(required));
                         match first_upload_reserve(reserve, memory, has_commit) {
                             WindowAdmission::Admitted => first_upload = true,
@@ -4851,7 +4857,7 @@ impl State {
                     // (The texture admitted: its bytes are weighed as the
                     // copy will have them, less what `DARNER_TEXTURE_QUALITY`
                     // cuts.)
-                    let admitted = if first_upload || tiny || !crate::pool::park_on() {
+                    let admitted = if first_upload || tiny || !crate::pool::park_on() || !park_room {
                         None
                     } else if park_bytes >= PARK_PER_PASS {
                         PARK_PASS_FULL.fetch_add(1, Ordering::Relaxed);
@@ -4869,10 +4875,10 @@ impl State {
                             _ => None,
                         }
                     };
-                    let pass_full = !first_upload && !tiny && crate::pool::park_on() && park_bytes >= PARK_PER_PASS;
+                    let pass_full = !first_upload && !tiny && crate::pool::park_on() && park_room && park_bytes >= PARK_PER_PASS;
                     // Nothing it could weigh, or not parkable: made all the
                     // same, never held (`PARK_THROUGH`).
-                    let through = !first_upload && !tiny && crate::pool::park_on() && !pass_full && admitted.is_none();
+                    let through = !first_upload && !tiny && crate::pool::park_on() && park_room && !pass_full && admitted.is_none();
                     if through {
                         PARK_THROUGH.fetch_add(1, Ordering::Relaxed);
                         park_bytes += placed_len;
