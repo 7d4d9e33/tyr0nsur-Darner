@@ -5272,7 +5272,10 @@ pub(crate) fn late() -> bool {
 fn late_stage() -> u8 {
     static STAGE: OnceLock<u8> = OnceLock::new();
     *STAGE.get_or_init(|| {
-        if std::env::var_os("DARNER_GPU_TIMING").is_some() {
+        // Timed lists run one by one (diagnostics builds; `0` is off, as for
+        // every switch read through `crate::switch::on`).
+        #[cfg(feature = "diagnostics")]
+        if timing() {
             return 0;
         }
         match std::env::var("DARNER_LATE_WAIT").as_deref() {
