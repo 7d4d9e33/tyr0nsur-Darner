@@ -869,7 +869,7 @@ For logs and tests:
 | `DARNER_DEFRAG` | 0 = off | on (not set) | 0 leaves the game's memory-defragmenting compute shader out (its work is dropped), to compare a run with one where it runs. Changing it makes the shaders build again, so expect stutters until they are rebuilt. |
 | `DARNER_DRIVER_CACHE` | 0 = off | on (not set) | 0: this run does not use the driver's own shader cache, so shaders are built really cold. For tests; needs Windows developer mode. The cache is not cleared. |
 | `DARNER_LIBRARY_DIR` | a folder path | off: the pipelines folder of the cache | Keeps the built-pipeline library file in a folder shared by several cache folders, so each driver compile is paid once (benches and A/B runs). |
-| `DARNER_LOOSE_COMPUTE` | 0, 1 (1 = on) | off (not set) | Builds compute shaders the game loads from its own cached parts. Off, the game falls back to its full shaders, which translate far better (3% of draws dropped instead of 29% in one session). |
+| `DARNER_LOOSE_COMPUTE` | 0, 1 (1 = on) | off (not set) | Not reached by this build: the game's call that loads a compute shader from its own cached parts is served by DARNER_DESERIALIZE_COMPUTE (and, with that off, DARNER_LOOSE_PIPELINES) instead, and nothing reads this setting. |
 | `DARNER_LOOSE_PIPELINES` | 0, 1 (1 = on) | off (not set) | When the game asks to load a compute shader from its own cached parts, 1 tries to build it from them. Off, the call fails and the game uses its fallback, as always. |
 | `DARNER_WAVE_FOLDED_ONLY` | a comma list of shader names | off (not set) | For finding which shader does what: only shaders whose names contain one of the texts get the 64-lane folding on 32-lane cards. |
 
@@ -1588,7 +1588,7 @@ For logs and tests:
 | `DARNER_PORT_DESCRIPTORS` | 1 | not set | Named only in a code comment about another project's renderer port; nothing in this build reads it. |
 | `DARNER_PORT_JOURNAL` | none (not read) | not set | Not read by this build. It is the name another fork used for what DARNER_HEAP_SYNC_AT_SUBMIT does here. |
 | `DARNER_PROBE` | a folder path | not set | A developer tool that tries the shaders in a folder on the card. |
-| `DARNER_READ_WATCH` | none (not read) | not set | Not read by this build: it is named only in a note about an earlier diagnostic run that found where the game reads water textures. |
+| `DARNER_READ_WATCH` | 1 = on | off (not set) | A diagnostic that changes nothing the game sees: it notes which of the game's own code reads textures the card wrote (render targets, depth targets, unordered access), with the frame-rate line, naming the texture kind to try in DARNER_TEXTURE_BACK. DARNER_READ_WATCH_MAX_KB (16384) is the largest texture watched, DARNER_READ_WATCH_EVERY (30) how many frames apart its pages are watched again. |
 | `DARNER_RECORD` | a folder path | off (not set) | Records everything needed to replay one or more frames on the card into this folder (for darner replay and bug hunting). When to capture is set by DARNER_RECORD_AT. |
 | `DARNER_RECORD_ALWAYS` | 0, 1 (1 = on) | off (not set) | With DARNER_RECORD, records drawing lists from the start instead of only shortly before the capture, for lists recorded long before they run. |
 | `DARNER_RECORD_AT` | seconds, or f followed by a frame number | not set (when a file named go appears in the folder) | With DARNER_RECORD, when the capture is taken: seconds after start, or at a frame number (f1200). Creating a file named go in the folder also works. |
