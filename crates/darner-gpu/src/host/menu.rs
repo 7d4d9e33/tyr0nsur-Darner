@@ -1960,14 +1960,8 @@ impl Menu {
     }
 
     fn write_settings(&self, path: &Path) -> io::Result<()> {
-        // Preserve an existing symlink to the settings file when replacing its contents.
-        let target;
-        let path = if std::fs::symlink_metadata(path).is_ok_and(|entry| entry.is_symlink()) {
-            target = std::fs::canonicalize(path)?;
-            target.as_path()
-        } else {
-            path
-        };
+        let target = followed(path)?;
+        let path = target.as_path();
         let previous = match std::fs::read_to_string(path) {
             Ok(text) => text,
             Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
@@ -2001,16 +1995,10 @@ impl Menu {
         for (k, v) in &kept {
             text.push_str(&format!("{k}={v}\r\n"));
         }
-        let dir = path
-            .parent()
-            .filter(|dir| !dir.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        std::fs::create_dir_all(dir)?;
-        // Publish only after the complete settings file has been written.
-        let mut pending = tempfile::NamedTempFile::new_in(dir)?;
-        pending.write_all(text.as_bytes())?;
-        pending.as_file().sync_all()?;
-        pending.persist(path).map(|_| ()).map_err(|error| error.error)
+        if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir)?;
+        }
+        write_whole(path, text.as_bytes())
     }
 
     fn save_to(&mut self, path: &Path) -> bool {
@@ -2716,6 +2704,27 @@ impl Menu {
 
 /// The mouse and keyboard bindings (`bindings.ini`, F1's MOUSE AND KEYBOARD) as KEY BINDINGS
 /// edits them: a line's keys replaced by the one pressed, written at once.
+/// The file a symlink at `path` names, so that replacing it keeps the link; `path` itself
+/// otherwise.
+fn followed(path: &Path) -> io::Result<std::path::PathBuf> {
+    if std::fs::symlink_metadata(path).is_ok_and(|entry| entry.is_symlink()) {
+        std::fs::canonicalize(path)
+    } else {
+        Ok(path.to_owned())
+    }
+}
+
+/// `bytes` as the whole of `path`: written and synced beside it, then put in its place, so the
+/// file is the old one or the new one. (`std::fs::write` empties it first: a full disk left it
+/// empty.)
+fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let dir = path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let mut pending = tempfile::NamedTempFile::new_in(dir)?;
+    pending.write_all(bytes)?;
+    pending.as_file().sync_all()?;
+    pending.persist(path).map(|_| ()).map_err(|error| error.error)
+}
+
 mod binds {
     use std::path::PathBuf;
     use std::sync::atomic::Ordering::Relaxed;
@@ -2784,7 +2793,7 @@ mod binds {
         /// save wrote that key with it.
         pub(super) fn set(&mut self, name: &str, value: &str) -> bool {
             let text = with(&self.text, name, value);
-            let written = std::fs::write(&self.file, &text).is_ok();
+            let written = super::followed(&self.file).and_then(|file| super::write_whole(&file, text.as_bytes())).is_ok();
             if written {
                 self.text = text;
                 crate::MNK_BINDINGS_CHANGED.fetch_add(1, Relaxed);

@@ -20,8 +20,7 @@ blake3.workspace = true
 memchr.workspace = true
 clap.workspace = true
 walkdir.workspace = true
-
-[dev-dependencies]
+# The settings file written beside itself, then put in its place (`play::write_whole`).
 tempfile.workspace = true
 
 [target.'cfg(windows)'.dependencies]
