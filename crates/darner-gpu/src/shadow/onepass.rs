@@ -707,7 +707,7 @@ mod tests {
                     // A refresh of changed word runs, some over page ends.
                     0 | 1 => {
                         let mut em = begin(&slot, cpu.as_ptr()).expect("open");
-                        let mut at = rng(&mut seed) % (LEN / 2) & !3;
+                        let mut at = (rng(&mut seed) % (LEN / 2)) & !3;
                         for _ in 0..1 + rng(&mut seed) % 40 {
                             at += (rng(&mut seed) % 600) & !3;
                             let n = match rng(&mut seed) % 4 {

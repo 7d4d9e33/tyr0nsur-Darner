@@ -30,7 +30,7 @@
 //! The blocks one submission leaves owned are not protected again by the next
 //! (`arm` sees them owned by the same copy and only replaces the fence slot),
 //! so the repeated work is one `VirtualProtect` per newly written block, not
-//! per frame. A copy no submission has touched for [`IDLE_FRAMES`] frames is
+//! per frame. A copy no submission has touched for `idle_frames` frames is
 //! brought back whole (`sweep_idle`), so an idle window's `Arc<Shadow>` can go.
 //!
 //! Everything here is behind the switch: off, `on()` is one cached `String`
@@ -55,10 +55,6 @@ use crate::shadow::Shadow;
 /// Title memory is handed to the card in blocks of this size, one page of
 /// every view. The guards work in the same blocks.
 pub(crate) const BLOCK: usize = 64 << 10;
-
-/// Frames a copy no submission wrote through is left alone before
-/// [`sweep_idle`] brings its blocks back.
-const IDLE_FRAMES: u64 = 300;
 
 /// The most views of a page a block may have to be owned lazily: more than
 /// this and the protection changes and the readback would be paid for more
@@ -301,14 +297,6 @@ fn entry_of(block: usize) -> Option<Arc<Entry>> {
 /// Whether any block of `[first, last)` is owned by the card.
 pub(crate) fn any_in(first: usize, last: usize) -> bool {
     has_any() && OWNED_BITS.any(first, last)
-}
-
-/// The copy whose card side holds `block`, if any.
-pub(crate) fn owner_of(block: usize) -> Option<u64> {
-    if !OWNED_BITS.contains(block) {
-        return None;
-    }
-    entry_of(block).map(|e| e.shadow_id)
 }
 
 /// Whether the card owns a block of the byte range `[from, to)`.
@@ -727,7 +715,7 @@ pub(crate) fn drop_range(at: usize, len: usize) {
 }
 
 /// Called before a submission starts (`Shadow::let_go_idle`): brings back the
-/// blocks no submission wrote for `IDLE_FRAMES` frames, so an idle window's
+/// blocks no submission wrote for `idle_frames` frames, so an idle window's
 /// `Arc<Shadow>` can go. With the switch turned off (`DARNER_AB`), every
 /// block is brought back.
 pub(crate) fn sweep_idle(idle_frames: u64) {

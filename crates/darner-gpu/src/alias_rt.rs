@@ -779,13 +779,7 @@ impl OwnerTable {
         false
     }
 
-    /// Marks every page of `fp` as currently owned by `serial`.
-    #[cfg(test)]
-    pub(crate) fn set_owner(&mut self, fp: &AliasFootprint, serial: u64) {
-        self.set_owner_via(fp, serial, Via::Other);
-    }
-
-    /// As [`OwnerTable::set_owner`], the write made by `via`.
+    /// Marks every page of `fp` as currently owned by `serial`, the write made by `via`.
     pub(crate) fn set_owner_via(&mut self, fp: &AliasFootprint, serial: u64, via: Via) {
         let max_end = fp
             .ranges
@@ -882,7 +876,7 @@ impl OwnerTable {
     }
 }
 
-//// One half-open physical page interval `[start, end)` touched inside a single
+/// One half-open physical page interval `[start, end)` touched inside a single
 /// command list, tracking the last aliased resource that touched those pages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Span {
@@ -1523,7 +1517,7 @@ pub(crate) fn aliasing_barrier(texture: &ID3D12Resource) -> D3D12_RESOURCE_BARRI
     }
 }
 
-//// Resolves prelude aliasing barriers for a submitted command list and updates
+/// Resolves prelude aliasing barriers for a submitted command list and updates
 /// global physical-page write ownership; before that, checks the list's reads
 /// against what the lists submitted before it wrote ([`read_conflict`]).
 /// Takes no lock when the list recorded no writes to aliased textures and
@@ -3578,7 +3572,7 @@ mod strict_tests {
             assert_eq!(Site::from_index(i) as usize, i);
             assert_eq!(Site::from_index(i).name(), SITE_NAMES[i]);
         }
-        assert!(SITES <= 16, "a bit each in PendingRead::sites");
+        const { assert!(SITES <= 16, "a bit each in PendingRead::sites") };
     }
 
     /// The twin copies a list's prelude makes run ahead of the list: judged

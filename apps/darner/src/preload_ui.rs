@@ -403,7 +403,7 @@ mod window {
                 hInstance: instance,
                 hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
                 // The program's own icon (the first in its resources, `build.rs`).
-                hIcon: LoadIconW(instance, 1 as *const u16),
+                hIcon: LoadIconW(instance, std::ptr::without_provenance(1)),
                 lpszClassName: class.as_ptr(),
                 ..std::mem::zeroed()
             };

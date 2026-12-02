@@ -1022,6 +1022,7 @@ static CARD_BUDGET: AtomicU64 = AtomicU64::new(0);
 /// It was 9600 MB whatever the card: a 16 GB card with a 14.6 GB budget
 /// stopped taking textures at 9.6 GB and parked the rest in the PC's memory
 /// until that ran out (discussion #4986, 2026-12-01).
+#[cfg(test)]
 pub(crate) fn park_target_of(budget: u64, limit_mb: Option<u64>, given_mb: Option<u64>) -> u64 {
     park_target_with(budget, limit_mb, given_mb, 90)
 }
@@ -3098,7 +3099,7 @@ mod tests {
         // 4 MiB: nowhere but the empty block or the source: none.
         assert_eq!(moved_place(blocks(), 0, 8 * mib, 4 * mib, 64 << 10), None);
         // From block 1 (40 MiB held): only fuller blocks take it.
-        assert_eq!(moved_place(blocks(), 1, 40 * mib, 1 * mib, 64 << 10), Some((2, 62 * mib)));
+        assert_eq!(moved_place(blocks(), 1, 40 * mib, mib, 64 << 10), Some((2, 62 * mib)));
         // An unripe block is passed over.
         let unripe = [(2usize, 60 * mib, false, &b2)].into_iter();
         assert_eq!(moved_place(unripe, 0, 8 * mib, 2 * mib, 64 << 10), None);

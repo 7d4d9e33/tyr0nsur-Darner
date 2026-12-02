@@ -1593,7 +1593,7 @@ fn test_close_fail() -> bool {
     static EVERY: OnceLock<u32> = OnceLock::new();
     static CLOSES: AtomicU32 = AtomicU32::new(0);
     let every = *EVERY.get_or_init(|| std::env::var("DARNER_TEST_CLOSE_FAIL").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
-    every != 0 && (CLOSES.fetch_add(1, Ordering::Relaxed) + 1) % every == 0
+    every != 0 && (CLOSES.fetch_add(1, Ordering::Relaxed) + 1).is_multiple_of(every)
 }
 
 /// Ends the run on a host GPU failure: what failed, the removal reason and
@@ -3306,7 +3306,7 @@ fn record_twin_copy(
     }
     let Some(through) = &twin.through else {
         // SAFETY: an open list and two live textures.
-        { let _m = crate::marks::copy(&*list, "ours: texture twin, whole"); unsafe { list.CopyResource(to, from) }; }
+        { let _m = crate::marks::copy(list, "ours: texture twin, whole"); unsafe { list.CopyResource(to, from) }; }
         return;
     };
     // A stencil plane and its twin: each mip and slice of the plane goes
@@ -3360,12 +3360,12 @@ fn record_twin_copy(
         crate::barstat::rb(list, &[transition(through, common, dest)]);
         for (i, row) in rows.iter().enumerate() {
             let index = first_from + i as u32;
-            { let _m = crate::marks::copy(&*list, "ours: texture twin, out to rows"); list.CopyTextureRegion(&placed(row), 0, 0, 0, &subresource(from, index), None); }
+            { let _m = crate::marks::copy(list, "ours: texture twin, out to rows"); list.CopyTextureRegion(&placed(row), 0, 0, 0, &subresource(from, index), None); }
         }
         crate::barstat::rb(list, &[transition(through, dest, source)]);
         for (i, row) in rows.iter().enumerate() {
             let index = first_to + i as u32;
-            { let _m = crate::marks::copy(&*list, "ours: texture twin, in from rows"); list.CopyTextureRegion(&subresource(to, index), 0, 0, 0, &placed(row), None); }
+            { let _m = crate::marks::copy(list, "ours: texture twin, in from rows"); list.CopyTextureRegion(&subresource(to, index), 0, 0, 0, &placed(row), None); }
         }
         crate::barstat::rb(list, &[transition(through, source, common)]);
     }
@@ -9563,7 +9563,7 @@ impl Host {
                 // SAFETY: the ranges are inside the copy and the new mapping fits their sum.
                 unsafe {
                     source(a, mapped.add(offset), b - a);
-                    { let _m = crate::marks::copy(&*list, "ours: private ranges snapshot"); list.CopyBufferRegion(destination, a as u64, &upload, offset as u64, (b - a) as u64); }
+                    { let _m = crate::marks::copy(list, "ours: private ranges snapshot"); list.CopyBufferRegion(destination, a as u64, &upload, offset as u64, (b - a) as u64); }
                 }
                 offset += b - a;
             }
@@ -9598,7 +9598,7 @@ impl Host {
                 // SAFETY: the pieces are inside the copy and the new mapping fits their sum.
                 unsafe {
                     source(a, mapped.add(offset), b - a);
-                    { let _m = crate::marks::copy(&*list, "ours: private ranges snapshot"); list.CopyBufferRegion(destination, a as u64, &upload, offset as u64, (b - a) as u64); }
+                    { let _m = crate::marks::copy(list, "ours: private ranges snapshot"); list.CopyBufferRegion(destination, a as u64, &upload, offset as u64, (b - a) as u64); }
                 }
                 offset += b - a;
             }
@@ -19208,7 +19208,7 @@ impl Host {
                     D3D12_RESOURCE_STATE_COPY_DEST,
                 ));
                 crate::barstat::rb(list, &pre);
-                { let _m = crate::marks::copy(&*list, "ours: present placed"); list.CopyResource(&back, texture); }
+                { let _m = crate::marks::copy(list, "ours: present placed"); list.CopyResource(&back, texture); }
             }
             // (`read_now`: asked once per frame; a `now` file landing between two asks
             // must not send a read-back of a list that was sent ahead.)
@@ -20656,7 +20656,7 @@ pub(crate) fn bind_defrag_counter(list: &ID3D12GraphicsCommandList) -> Option<u6
     if !counter.armed {
         // SAFETY: the list is open and records this before the dispatch that adds.
         unsafe {
-            { let _m = crate::marks::copy(&*list, "ours: defrag counter"); list.CopyBufferRegion(&counter.gpu, 0, &counter.upload, 0, 16); }
+            { let _m = crate::marks::copy(list, "ours: defrag counter"); list.CopyBufferRegion(&counter.gpu, 0, &counter.upload, 0, 16); }
             crate::barstat::rb(list, &[transition(
                 &counter.gpu,
                 D3D12_RESOURCE_STATE_COPY_DEST,

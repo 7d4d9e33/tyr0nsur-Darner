@@ -523,7 +523,7 @@ impl<const N: usize> Lanes<N> {
                 }
             }
         }
-        out.sort_by(|a, b| b.ticks.cmp(&a.ticks));
+        out.sort_by_key(|a| std::cmp::Reverse(a.ticks));
         out
     }
 }

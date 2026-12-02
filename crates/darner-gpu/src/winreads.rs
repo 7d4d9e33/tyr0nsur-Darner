@@ -403,7 +403,7 @@ fn report(frame: u64) {
         p[1] as f64 / frames / BUS_BYTES_A_MS,
         p[0] as f64 / frames / BUS_BYTES_A_MS,
     );
-    rows.sort_unstable_by(|a, b| b.all.cmp(&a.all));
+    rows.sort_unstable_by_key(|a| std::cmp::Reverse(a.all));
     let mut running = 0u64;
     for row in rows.iter().take(20) {
         running += row.all;

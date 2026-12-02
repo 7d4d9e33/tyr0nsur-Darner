@@ -496,7 +496,7 @@ mod tests {
     #[test]
     fn kept_counters_do_not_overlap_the_others() {
         assert!(stat::KEPT + Keep::GpuOwned as usize == 4);
-        assert!(4 < stat::BEFORES_LATE);
+        const { assert!(4 < stat::BEFORES_LATE) };
     }
 
     #[test]
