@@ -1133,7 +1133,14 @@ struct Sample {
     rays: bool,
     dlss: Option<&'static str>,
     framegen: u32,
+    /// What Windows can still promise (RAM plus page file), in GB; `None`: not known.
+    commit_left: Option<f64>,
 }
+
+/// Under this much RAM + page file left (GB), the advisor says so first: allocations start to
+/// fail there and the run ends (codeberg logs of 2026-12-02: 0.2 to 0.3 GB left with 5.7 GB of
+/// RAM free, a fixed page file, then 0x8007000E and a lost copy of title memory).
+const COMMIT_LEFT_LOW_GB: f64 = 2.0;
 
 /// The explainer's lines for `s`: a headline, then each cause with what helps.
 fn advice(s: &Sample) -> Vec<String> {
@@ -1155,6 +1162,12 @@ fn advice(s: &Sample) -> Vec<String> {
     } else {
         "PICK A LOWER DLSS MODE OR A SMALLER RESOLUTION"
     };
+    if let Some(left) = s.commit_left.filter(|&left| left < COMMIT_LEFT_LOW_GB) {
+        add(
+            format!("WARNING: WINDOWS IS OUT OF MEMORY TO GIVE ({left:.1} GB RAM + PAGE FILE)"),
+            "SET THE PAGE FILE TO SYSTEM MANAGED, OR CLOSE OTHER APPS",
+        );
+    }
     let gpu_line = |lead: &str| format!("{lead}: YOUR GPU IS FULLY BUSY ({:.0} OF EVERY {:.0} MS)", s.gpu_ms, s.ms);
     if s.making > 0 {
         // The processor is making them: what it says of the CPU then is the compiling.
@@ -1282,6 +1295,7 @@ impl Advisor {
             rays: std::env::var_os("DARNER_BVH_BUILDER").is_some_and(|v| v == "1"),
             dlss,
             framegen: crate::streamline::shown_per_frame(),
+            commit_left: Some(gb(pc_memory().2)),
         };
         self.lines = advice(&sample);
         self.changed = true;
@@ -1684,13 +1698,16 @@ mod tests {
         assert!(capped[1].contains("CAP"), "{capped:?}");
         let compiling = advice(&Sample { making: 247, gpu_ms: 39.0, ..base });
         assert!(compiling[1].starts_with("LIMIT: 247 SHADERS") && !compiling.iter().any(|l| l.contains("CPU")), "{compiling:?}");
+        let commit = advice(&Sample { commit_left: Some(0.3), ..base });
+        assert!(commit[1].starts_with("WARNING: WINDOWS IS OUT OF MEMORY") && commit[2].contains("PAGE FILE"), "{commit:?}");
+        assert!(!advice(&Sample { commit_left: Some(12.0), ..base }).iter().any(|l| l.contains("PAGE FILE")));
         let first = FIRST_START.map(str::to_owned);
         // Every line fits the box across at every scale, in the weight it is drawn in.
         let mut measure = Canvas::new(8, 8).expect("a canvas");
         for pct in SCALES {
             let (w, _) = box_size(Kind::Advisor, pct);
             let (left, _, px, _) = advisor_measures(pct);
-            for (i, line) in lines.iter().chain(&cpu).chain(&busy).chain(&skipped).chain(&capped).chain(&compiling).chain(&first).enumerate() {
+            for (i, line) in lines.iter().chain(&cpu).chain(&busy).chain(&skipped).chain(&capped).chain(&compiling).chain(&commit).chain(&first).enumerate() {
                 assert!(line.len() <= ADVICE_COLUMNS, "{line}");
                 let (_, bold) = advice_look(i, line);
                 let wide = measure.text_width(line, Face::mono(px, bold)) as u32;
