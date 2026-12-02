@@ -5169,7 +5169,7 @@ fn compact_sparse(all: &std::collections::BTreeSet<usize>, sparse: &std::collect
     let looks = COMPACTED[0].fetch_add(1, Relaxed) + 1;
     COMPACTED[1].fetch_add(went, Relaxed);
     COMPACTED[2].fetch_add(bytes, Relaxed);
-    if looks.is_power_of_two() || looks % 30 == 0 {
+    if looks.is_power_of_two() || looks.is_multiple_of(30) {
         tracing::info!(
             "texture compaction (DARNER_COMPACT_SPARSE; the PC short of commit or the card over its budget): {went} idle \
              textures ({} MB) let go from {} sparse blocks; since the start {} looks, {} textures, {} MB",
@@ -6933,7 +6933,7 @@ pub(crate) fn buffer_bytes(this: This) -> Option<(*mut u8, u64)> {
 /// (canonical, below the 47-bit line) on an 8-byte boundary. Free to check,
 /// unlike [`is_resource`], which reads the object.
 fn plausible_object(at: usize) -> bool {
-    at >> 47 == 0 && at % align_of::<usize>() == 0
+    at >> 47 == 0 && at.is_multiple_of(align_of::<usize>())
 }
 
 // Keep the nonblocking remap guard through detachment, but not through staging cleanup.

@@ -2084,7 +2084,7 @@ impl PreludeUpload {
                 },
             };
             // SAFETY: an open list; both locations name live resources.
-            { let _m = crate::marks::copy(&*list, "ours: texture staging upload"); unsafe { list.CopyTextureRegion(&to, 0, 0, 0, &from, None) }; }
+            { let _m = crate::marks::copy(list, "ours: texture staging upload"); unsafe { list.CopyTextureRegion(&to, 0, 0, 0, &from, None) }; }
         }
     }
 }

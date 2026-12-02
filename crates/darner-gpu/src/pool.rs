@@ -3099,7 +3099,7 @@ mod tests {
         // 4 MiB: nowhere but the empty block or the source: none.
         assert_eq!(moved_place(blocks(), 0, 8 * mib, 4 * mib, 64 << 10), None);
         // From block 1 (40 MiB held): only fuller blocks take it.
-        assert_eq!(moved_place(blocks(), 1, 40 * mib, 1 * mib, 64 << 10), Some((2, 62 * mib)));
+        assert_eq!(moved_place(blocks(), 1, 40 * mib, mib, 64 << 10), Some((2, 62 * mib)));
         // An unripe block is passed over.
         let unripe = [(2usize, 60 * mib, false, &b2)].into_iter();
         assert_eq!(moved_place(unripe, 0, 8 * mib, 2 * mib, 64 << 10), None);

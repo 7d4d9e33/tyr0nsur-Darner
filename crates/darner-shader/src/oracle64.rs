@@ -410,6 +410,8 @@ fn class(x: f32, m: u32) -> bool {
 }
 
 /// A float compare by the opcode's condition token.
+// NaN: clippy's rewrites (`a != b` for `lg`) differ from these unordered compares exactly there.
+#[allow(clippy::double_comparisons, clippy::neg_cmp_op_on_partial_ord)]
 fn fcmp(cond: &str, a: f32, b: f32) -> bool {
     match cond {
         "f" => false,

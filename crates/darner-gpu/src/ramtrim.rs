@@ -72,9 +72,9 @@
 //!      pages it declared and saw nothing of for 3,600 frames
 //!      (`crate::pagemap::idle_runs`). The map does not see the title's own
 //!      CPU reads, so this is checked by what comes back (below).
-//!   What is "cold" is checked afterwards: when a range comes round again,
-//!   what of it is in memory again was touched since. A range of which more
-//!   than a quarter came back is left alone for 1, 2, 4 ... 16 rounds.
+//!      What is "cold" is checked afterwards: when a range comes round again,
+//!      what of it is in memory again was touched since. A range of which more
+//!      than a quarter came back is left alone for 1, 2, 4 ... 16 rounds.
 //!
 //! In every mode, a page is taken out only when `QueryWorkingSetEx` says it
 //! is resident, not locked (`VirtualLock`: `VirtualUnlock` would unlock it)

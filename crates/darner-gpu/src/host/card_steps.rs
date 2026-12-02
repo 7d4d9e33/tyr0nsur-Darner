@@ -1372,11 +1372,11 @@ fn record(
             crate::barstat::rb(list, &[transition(between, constants, dest)]);
         }
         for &(buffer, offset, at, len) in reads {
-            { let _m = crate::marks::copy(&*list, "ours: card steps, reads"); list.CopyBufferRegion(between, at, buffer, offset, len); }
+            { let _m = crate::marks::copy(list, "ours: card steps, reads"); list.CopyBufferRegion(between, at, buffer, offset, len); }
         }
         crate::barstat::rb(list, &barriers);
         for &(buffer, offset, at, len) in writes {
-            { let _m = crate::marks::copy(&*list, "ours: card steps, writes"); list.CopyBufferRegion(buffer, offset, between, at, len); }
+            { let _m = crate::marks::copy(list, "ours: card steps, writes"); list.CopyBufferRegion(buffer, offset, between, at, len); }
         }
         if !done.is_empty() {
             crate::barstat::rb(list, &done);
