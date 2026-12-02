@@ -1048,7 +1048,10 @@ mod tests {
             OWNED_BITS.set(view / BLOCK);
             DEMOTED_BITS.set(view / BLOCK);
         }
-        assert!(any_in(first / BLOCK, first / BLOCK + 3));
+        // `any_in` says nothing while no block is owned, whatever the bits say
+        // (`has_any`), and this test sets the bits without making an entry: ask
+        // the bits themselves.
+        assert!(OWNED_BITS.any(first / BLOCK, first / BLOCK + 3));
         for &view in &aliases {
             OWNED_BITS.clear(view / BLOCK);
             DEMOTED_BITS.clear(view / BLOCK);
@@ -1057,6 +1060,6 @@ mod tests {
             assert!(!OWNED_BITS.contains(view / BLOCK));
             assert!(!DEMOTED_BITS.contains(view / BLOCK));
         }
-        assert!(!any_in(first / BLOCK, first / BLOCK + 3));
+        assert!(!OWNED_BITS.any(first / BLOCK, first / BLOCK + 3));
     }
 }
