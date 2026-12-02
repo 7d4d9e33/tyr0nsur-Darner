@@ -2045,7 +2045,7 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
     for l in no_dlss_note.lines() {
         println!("{l}");
     }
-    std::fs::write(&log, format!("# console={console} build=release switches: {}\n{mods_line}{note_lines}", line.join(" ")))
+    std::fs::write(&log, format!("# console={console} build=release version={} switches: {}\n{mods_line}{note_lines}", darner_hle::start_notice::BUILD, line.join(" ")))
         .with_context(|| format!("writing {}", log.display()))?;
     println!("Log: {}", log.display());
     s.insert("DARNER_LOG_FILE".to_owned(), log.to_string_lossy().into_owned());

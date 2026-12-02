@@ -6117,7 +6117,15 @@ fn writable_subranges(start: u64, len: u64) -> Option<Vec<(u64, u64)>> {
 ///   see what shaders wrote through title memory.
 fn wc_no_back() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| !crate::hwrt::requested() && std::env::var_os("DARNER_WC_NO_BACK").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| {
+        let asked = std::env::var_os("DARNER_WC_NO_BACK").is_some_and(|v| v == "1");
+        // With hardware ray tracing it stood down (the DXR lighting blinks of the wider
+        // DARNER_UNIFIED_BACK classes), but copying write-combined memory back is what made
+        // skinned clothes and skin stretch and explode, with or without RT (#214: the same
+        // fault with RT off and DARNER_WC_NO_BACK=0, clean with it on). Under test:
+        // `DARNER_WC_NO_BACK_RT=1` keeps it with hardware ray tracing.
+        asked && (!crate::hwrt::requested() || std::env::var_os("DARNER_WC_NO_BACK_RT").is_some_and(|v| v == "1"))
+    })
 }
 
 /// With `DARNER_UNIFIED_BACK`: whether the write-combined size rule takes
