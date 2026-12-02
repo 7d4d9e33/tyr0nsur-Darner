@@ -689,7 +689,18 @@ fn noncoherent_no_back(protect: u64, flags: u64, at: usize, size: usize) {
     // the 32-bit heap's 0x1) is left alone; its parts are noted with their own protections.
     const GPU_ACCESS: u64 = 0x1000 | 0x2000 | 0x4000 | 0x8000 | 0x1_0000;
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let on = *ON.get_or_init(|| std::env::var_os("DARNER_NONCOHERENT_NO_BACK").is_some_and(|v| v == "1"));
+    // Not with hardware ray tracing, as the other copy-back rules (`DARNER_UNIFIED_BACK`,
+    // `DARNER_WC_NO_BACK`): structure builds read title memory, so skinned vertices left on
+    // the card were built from last frame's positions and clothes and skin stretched or
+    // flickered for a frame, only with RT on (#214, RTX 5070 Ti, v2026.12.02.01).
+    let on = *ON.get_or_init(|| {
+        let asked = std::env::var_os("DARNER_NONCOHERENT_NO_BACK").is_some_and(|v| v == "1");
+        if asked && darner_gpu::hwrt::requested() {
+            tracing::info!("DARNER_NONCOHERENT_NO_BACK: not used with hardware ray tracing (DARNER_HW_RT=1)");
+            return false;
+        }
+        asked
+    });
     if !on || at == 0 || size == 0 || flags & GRAPHICS != GRAPHICS || protect & COHERENT != 0 || protect & GPU_ACCESS == 0 {
         return;
     }
