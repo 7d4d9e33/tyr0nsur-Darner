@@ -1102,9 +1102,11 @@ fn first_start_of_build() -> bool {
     if std::env::var_os("DARNER_ADVISOR_FIRST").is_some_and(|v| v == "0") {
         return false;
     }
-    let Some(home) = std::env::var_os("LOCALAPPDATA") else { return false };
+    // Under DARNER_HOME when it is set, as the settings file is (codeberg #171).
+    let set = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
+    let Some(home) = set("DARNER_HOME").or_else(|| set("LOCALAPPDATA").map(|base| base.join("darner"))) else { return false };
     let build: String = env!("DARNER_BUILD").chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect();
-    let mark = std::path::Path::new(&home).join("darner").join("advisor-shown").join(build);
+    let mark = home.join("advisor-shown").join(build);
     if mark.exists() {
         return false;
     }

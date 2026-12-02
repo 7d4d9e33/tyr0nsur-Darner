@@ -37,6 +37,13 @@ pub fn new_names(text: &str) -> String {
 ///
 /// Call before any other thread is started and before anything reads a setting.
 pub fn carry_over() {
+    carry_over_with(true);
+}
+
+/// [`carry_over`], with the folder move only when `move_folder` (codeberg #171: `--help` and
+/// `--version` moved `%LOCALAPPDATA%\victory` before the arguments were read). The old
+/// `VICTORY_` names are copied either way.
+pub fn carry_over_with(move_folder: bool) {
     let old: Vec<(String, std::ffi::OsString)> = std::env::vars_os()
         .filter_map(|(k, v)| {
             let rest = k.to_str()?.strip_prefix(OLD_PREFIX)?.to_owned();
@@ -53,6 +60,9 @@ pub fn carry_over() {
         Some(home) => home,
         None => {
             let Some(base) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) else { return };
+            if !move_folder {
+                return;
+            }
             move_home(&base.join(OLD_NAME), &base.join(NEW_NAME));
             base.join(NEW_NAME)
         }

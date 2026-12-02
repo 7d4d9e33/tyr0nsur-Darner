@@ -600,7 +600,9 @@ enum Console {
 
 fn main() -> Result<()> {
     // Settings, saves and caches kept under the project's earlier name are found under this one.
-    darner_core::renamed::carry_over();
+    // Not for a look at the help or the version (codeberg #171): those moved the old folder.
+    let only_looking = std::env::args().skip(1).any(|a| matches!(a.as_str(), "-h" | "--help" | "-V" | "--version" | "help"));
+    darner_core::renamed::carry_over_with(!only_looking);
     #[cfg(windows)]
     match_d3d12_core();
     #[cfg(windows)]
