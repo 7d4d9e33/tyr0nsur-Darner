@@ -78,9 +78,15 @@ pub(crate) fn room(memory: Option<[u64; 4]>) {
     for textures in [&TEXTURES, &SMALL] {
         reclaim_outside_lock(textures, tick, texture_limit);
     }
-    // The parked pools are the PC's memory: one empty block each at most.
+    // The parked pools are the PC's memory: one empty block each at most,
+    // and none under host or shared-GPU-memory pressure.
+    if park_on() {
+        refresh_park_shared_room(memory);
+    }
+    let park_spare = park_spares(pressure, host_low, critical, PARK_SHARED_ROOM.load(Ordering::Relaxed));
+    PARK_SPARES.store(park_spare, Ordering::Relaxed);
     for parked in [&PARKED, &PARKED_SMALL] {
-        reclaim_outside_lock(parked, tick, PARK_SPARE);
+        reclaim_outside_lock(parked, tick, park_spare);
     }
     reclaim_outside_lock(&STAGING, tick, trimmed(staging_limit, &STAGING, tick));
     for buffers in [&UPLOADS, &SHARED] {
@@ -1135,7 +1141,8 @@ pub(crate) fn park_target_less_kept(target: u64, kept: u64) -> u64 {
     target.saturating_sub(kept).max(1024 << 20)
 }
 
-/// The texture pass's word on card blocks ([`card_may_grow`]).
+/// The texture pass's word on card blocks ([`card_may_grow`]) and parked
+/// blocks ([`refresh_park_shared_room`]).
 pub(crate) fn park_card_room(room: bool, memory: Option<[u64; 4]>) {
     if let Some([budget, _, shared_budget, shared_used]) = memory {
         CARD_BUDGET.store(budget, Ordering::Relaxed);
@@ -1152,6 +1159,157 @@ pub(crate) fn park_card_room(room: bool, memory: Option<[u64; 4]>) {
     CARD_ROOM.store(card_may_grow(room, memory, target), Ordering::Relaxed);
     CARD_HEADROOM.store(card_headroom(room, memory, target), Ordering::Relaxed);
     CARD_OVER.store(card_over(memory, target), Ordering::Relaxed);
+    refresh_park_shared_room(memory);
+}
+
+/// Minimum and maximum default reserve kept free under Windows' DXGI shared
+/// GPU memory budget (`non_local`) before [`parked_heap`] stops growing:
+/// 25% of the shared budget clamped to `[1.5 GiB, 3 GiB]` (at most half of
+/// very small budgets). Stops `DARNER_TEX_PARK=1` from pushing shared GPU
+/// memory past 100% and exhausting physical RAM into driver/title OOM while
+/// local VRAM sits under `DARNER_TEXTURE_ROOM_PERCENT`.
+const PARK_SHARED_KEEP_MIN: u64 = 1536 << 20;
+const PARK_SHARED_KEEP_MAX: u64 = 3072 << 20;
+/// Default physical RAM floor (`ullAvailPhys`) below which no new parked
+/// blocks are allocated (matches `memguard`'s 1024 MiB physical floor).
+const PARK_PHYS_FLOOR_DEFAULT_MB: u64 = 1024;
+/// Default instant OS commit floor (`ullAvailPageFile`, without speculative
+/// pagefile growth) below which no new parked blocks are allocated.
+const PARK_COMMIT_FLOOR_DEFAULT_MB: u64 = 2048;
+
+/// Whether a new parked block may be allocated in PC shared GPU memory now.
+static PARK_SHARED_ROOM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// Bytes new parked blocks may still take before the next pass/sweep weighs
+/// shared GPU memory and host RAM again ([`refresh_park_shared_room`]).
+static PARK_SHARED_HEADROOM: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// Default shared-GPU-memory reserve kept free for the driver, command
+/// allocators, staging buffers, and Streamline.
+pub(crate) fn default_park_shared_keep_free(shared_budget: u64) -> u64 {
+    (shared_budget / 4)
+        .clamp(PARK_SHARED_KEEP_MIN, PARK_SHARED_KEEP_MAX)
+        .min(shared_budget / 2)
+}
+
+/// Empty parked blocks kept per parked pool (`0` under host or shared-GPU
+/// pressure, else [`PARK_SPARE`]).
+fn park_spares(pressure: bool, host_low: bool, critical: bool, shared_room: bool) -> usize {
+    if critical || pressure || host_low || !shared_room { 0 } else { PARK_SPARE }
+}
+
+/// Bytes new parked blocks may take given DXGI `memory`, current parked-block
+/// bytes, optional caps, and host RAM / instant-commit status.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn park_shared_headroom(
+    memory: Option<[u64; 4]>,
+    parked_blocks_bytes: u64,
+    max_park_bytes: Option<u64>,
+    keep_free_override: Option<u64>,
+    phys_free: Option<u64>,
+    phys_floor: u64,
+    instant_commit: Option<u64>,
+    commit_floor: u64,
+    critical_commit: bool,
+) -> u64 {
+    if critical_commit {
+        return 0;
+    }
+    if phys_floor > 0 && phys_free.is_some_and(|free| free < phys_floor) {
+        return 0;
+    }
+    if commit_floor > 0 && instant_commit.is_some_and(|free| free < commit_floor) {
+        return 0;
+    }
+    let mut headroom = u64::MAX;
+    if let Some([_, _, shared_budget, shared_used]) = memory
+        && shared_budget > 0
+    {
+        let keep_free = keep_free_override.unwrap_or_else(|| default_park_shared_keep_free(shared_budget));
+        let cap = shared_budget.saturating_sub(keep_free);
+        headroom = headroom.min(cap.saturating_sub(shared_used));
+    }
+    if let Some(cap) = max_park_bytes {
+        headroom = headroom.min(cap.saturating_sub(parked_blocks_bytes));
+    }
+    headroom
+}
+
+fn park_limits() -> (Option<u64>, Option<u64>, u64, u64) {
+    static SET: std::sync::OnceLock<(Option<u64>, Option<u64>, u64, u64)> = std::sync::OnceLock::new();
+    *SET.get_or_init(|| {
+        let mb = |name: &str| std::env::var(name).ok().and_then(|v| v.trim().parse::<u64>().ok()).map(|v| v << 20);
+        let max_park = mb("DARNER_TEX_PARK_MAX_MB");
+        let keep_free = mb("DARNER_TEX_PARK_SHARED_KEEP_FREE_MB");
+        let phys_floor = mb("DARNER_TEX_PARK_PHYS_FLOOR_MB").unwrap_or(PARK_PHYS_FLOOR_DEFAULT_MB << 20);
+        let commit_floor = mb("DARNER_TEX_PARK_COMMIT_FLOOR_MB").unwrap_or(PARK_COMMIT_FLOOR_DEFAULT_MB << 20);
+        (max_park, keep_free, phys_floor, commit_floor)
+    })
+}
+
+fn refresh_park_shared_room(memory: Option<[u64; 4]>) {
+    let (max_park, keep_free, phys_floor, commit_floor) = park_limits();
+    let parked_bytes = if max_park.is_some() {
+        (lock(&PARKED).blocks.iter().flatten().count() + lock(&PARKED_SMALL).blocks.iter().flatten().count()) as u64 * BLOCK
+    } else {
+        0
+    };
+    let status = crate::residency::memory_status();
+    let phys_free = status.map(|s| s.ullAvailPhys);
+    let instant_commit = status.map(|s| s.ullAvailPageFile);
+    let critical = crate::residency::critical_commit();
+    let headroom = park_shared_headroom(
+        memory,
+        parked_bytes,
+        max_park,
+        keep_free,
+        phys_free,
+        phys_floor,
+        instant_commit,
+        commit_floor,
+        critical,
+    );
+    PARK_SHARED_HEADROOM.store(headroom, Ordering::Relaxed);
+    PARK_SHARED_ROOM.store(headroom >= BLOCK, Ordering::Relaxed);
+}
+
+/// Whether the parked pools still have shared-GPU-memory and host-RAM room
+/// for new blocks.
+pub(crate) fn park_shared_room() -> bool {
+    PARK_SHARED_ROOM.load(Ordering::Relaxed) && PARK_SHARED_HEADROOM.load(Ordering::Relaxed) >= BLOCK
+}
+
+fn park_block_allowed() -> bool {
+    PARK_SHARED_ROOM.load(Ordering::Relaxed) && take_headroom(&PARK_SHARED_HEADROOM)
+}
+
+/// Free bytes inside existing parked texture blocks.
+pub(crate) fn parked_room() -> u64 {
+    lock(&PARKED).free_bytes + lock(&PARKED_SMALL).free_bytes
+}
+
+/// Widest free range a parked texture of `bytes` can take without a new block.
+fn parked_widest_free(bytes: u64) -> u64 {
+    let widest = |p: &Pool<_>| p.blocks.iter().flatten().flat_map(|b| b.free.0.values()).copied().max().unwrap_or(0);
+    let small = (small_apart() && small_placement()).then(|| widest(&lock(&PARKED_SMALL)));
+    widest_for(bytes, widest(&lock(&PARKED)), small)
+}
+
+/// Whether a texture of `bytes` can be placed with `DARNER_TEX_PARK=1`
+/// without breaching the shared-GPU-memory or host-RAM ceiling: either card
+/// or parked blocks may still grow, or an existing block already has a hole
+/// wide enough to hold it.
+pub(crate) fn park_has_room(bytes: u64) -> bool {
+    if CARD_ROOM.load(Ordering::Relaxed) && CARD_HEADROOM.load(Ordering::Relaxed) >= BLOCK {
+        return true;
+    }
+    if park_shared_room() {
+        return true;
+    }
+    let need = if small_placement() { bytes.max(4096) } else { bytes.max(64 << 10) };
+    if parked_room() >= need && parked_widest_free(need) >= need {
+        return true;
+    }
+    card_hole_allowed() && texture_room() >= need && texture_widest_free(need) >= need
 }
 
 /// Empty parked blocks kept per parked pool (the PC's memory).
@@ -1175,7 +1333,7 @@ fn is_parked_pool(pool: &'static Mutex<Pool<ID3D12Heap>>) -> bool {
 }
 
 /// Counters of [`park_on`], since the start, by the indices below.
-pub(crate) static PARK: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
+pub(crate) static PARK: [AtomicU64; 9] = [const { AtomicU64::new(0) }; 9];
 /// Textures parked (made in the PC's memory), and their pieces' bytes.
 pub(crate) const PARK_MADE: usize = 0;
 pub(crate) const PARK_MADE_BYTES: usize = 1;
@@ -1191,6 +1349,8 @@ pub(crate) const PARK_HOLE_USED: usize = 6;
 /// Textures parked though a card hole had room, the card being over the
 /// target ([`CARD_OVER`]).
 pub(crate) const PARK_HOLE_SHUT: usize = 7;
+/// Parked blocks not made because shared GPU memory or host RAM was at its ceiling.
+pub(crate) const PARK_SHARED_REFUSED: usize = 8;
 
 /// Parked textures now: how many and their pieces' bytes.
 pub(crate) fn parked_now() -> [u64; 2] {
@@ -1257,7 +1417,7 @@ fn parked_properties() -> D3D12_HEAP_PROPERTIES {
 /// The PC's memory shared with the card as the system counts it: its budget and what is in
 /// use, from the texture pass's last look ([`park_card_room`]).
 static PC_SHARED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
-/// Parked blocks not made because the PC's memory was nearly used up ([`park_has_room`]).
+/// Parked blocks not made because the PC's memory was nearly used up ([`pc_shared_has_room`]).
 static PARK_REFUSED: AtomicU64 = AtomicU64::new(0);
 
 /// Whether the PC's memory has room for another block of parked textures: under 85 % of the
@@ -1266,14 +1426,14 @@ static PARK_REFUSED: AtomicU64 = AtomicU64::new(0);
 /// to its end (15.4 of 15.4 GB on PCs with 32 GB, 7.7 GB on one with 16 GB), and then a
 /// command list failed to close with 0x8007000E or the driver stopped (codeberg #19, #32,
 /// #35). A texture refused here waits for room like one the card has none for.
-pub(crate) fn park_has_room(shared_budget: u64, shared_used: u64, critical: bool) -> bool {
+pub(crate) fn pc_shared_has_room(shared_budget: u64, shared_used: u64, critical: bool) -> bool {
     !critical && (shared_budget == 0 || shared_used.saturating_add(BLOCK) <= shared_budget / 100 * 85)
 }
 
 /// A block of the PC's memory for parked textures ([`park_on`]).
 fn parked_heap(device: &ID3D12Device) -> Option<ID3D12Heap> {
     let (budget, used) = (PC_SHARED[0].load(Ordering::Relaxed), PC_SHARED[1].load(Ordering::Relaxed));
-    if !park_has_room(budget, used, crate::residency::critical_commit()) {
+    if !pc_shared_has_room(budget, used, crate::residency::critical_commit()) {
         let n = PARK_REFUSED.fetch_add(1, Ordering::Relaxed) + 1;
         if n <= 5 || n.is_power_of_two() {
             tracing::warn!(
@@ -1400,6 +1560,7 @@ enum BlockGrowth<B> {
 ///
 /// Two threads that both find no room may each make a block; the second
 /// is a block made ahead, or a spare that [`Pool::reclaim`] lets go.
+#[cfg(test)]
 fn take_from<B: Clone + 'static>(
     pool: &'static Mutex<Pool<B>>,
     len: u64,
@@ -2052,8 +2213,19 @@ pub(crate) fn block_of(texture: &ID3D12Resource) -> Option<(usize, usize)> {
 /// letting their idle textures go may empty and give back
 /// (`crate::resource`'s compaction under the PC's commit).
 pub(crate) fn sparse_texture_blocks(per_mille: u64) -> std::collections::HashSet<(usize, usize)> {
+    sparse_blocks_in([&TEXTURES, &SMALL], per_mille)
+}
+
+/// The parked blocks (both pools) that hold something but are less than
+/// `per_mille` thousandths full, as [`block_of`] names them, so compaction can
+/// empty and return sparse shared-GPU-memory blocks under host pressure.
+pub(crate) fn sparse_parked_blocks(per_mille: u64) -> std::collections::HashSet<(usize, usize)> {
+    sparse_blocks_in([&PARKED, &PARKED_SMALL], per_mille)
+}
+
+fn sparse_blocks_in(pools: [&'static Mutex<Pool<ID3D12Heap>>; 2], per_mille: u64) -> std::collections::HashSet<(usize, usize)> {
     let mut sparse = std::collections::HashSet::new();
-    for pool in [&TEXTURES, &SMALL] {
+    for pool in pools {
         let at = std::ptr::from_ref(pool) as usize;
         let pool = lock(pool);
         for (i, block) in pool.blocks.iter().enumerate() {
@@ -2206,8 +2378,30 @@ fn give_back_to(texture: &ID3D12Resource, piece: Piece, small: u64, to: &'static
     }
 }
 
-/// A texture of `desc` (no target, depth or unordered access) in a block;
-/// `None`: not pooled, or the host refused.
+/// Outcome of placing a texture in the texture or parked pool ([`texture`]).
+pub(crate) enum Pooled {
+    /// Placed inside a pool block (card or parked).
+    Made(ID3D12Resource),
+    /// Intentionally deferred under `DARNER_TEX_PARK` because both card and
+    /// parked pools are at their memory ceilings (do not fall back to a
+    /// committed card allocation).
+    Deferred,
+    /// Not poolable (pool disabled, unsupported size, or non-parked refusal);
+    /// caller may fall back to a committed allocation.
+    Unpooled,
+}
+
+#[cfg(test)]
+impl Pooled {
+    fn into_option(self) -> Option<ID3D12Resource> {
+        match self {
+            Pooled::Made(t) => Some(t),
+            Pooled::Deferred | Pooled::Unpooled => None,
+        }
+    }
+}
+
+/// A texture of `desc` (no target, depth or unordered access) in a block.
 ///
 /// # Safety
 /// `desc` is a valid description.
@@ -2215,9 +2409,9 @@ pub(crate) unsafe fn texture(
     device: &ID3D12Device,
     desc: *const D3D12_RESOURCE_DESC,
     state: D3D12_RESOURCE_STATES,
-) -> Option<ID3D12Resource> {
+) -> Pooled {
     if !on() {
-        return None;
+        return Pooled::Unpooled;
     }
     // Small textures lie at multiples of 4 KiB where the host allows it
     // (the top mip is 64 KiB at most) and [`small_placement`] says so: 64 KiB
@@ -2232,7 +2426,7 @@ pub(crate) unsafe fn texture(
         info = unsafe { device.GetResourceAllocationInfo(0, &[d]) };
     }
     if info.SizeInBytes == u64::MAX {
-        return None;
+        return Pooled::Unpooled;
     }
     // For the census ([`stats_on`]): what its piece would be at multiples of
     // 4 KiB, if it does not lie at those and the host would have it there.
@@ -2275,9 +2469,21 @@ pub(crate) unsafe fn texture(
         }
         None if parked => {
             let pool = parked_pool_for(align, small_apart());
-            (pool, take_from(pool, len, align, park_ripe, || parked_heap(device))?)
+            let ripe = park_ripe();
+            let poolable = len > 0 && len <= if ripe.ahead > 0 { BLOCK } else { BLOCK / 2 };
+            let taken = take_from_with_growth(pool, len, align, park_ripe, || {
+                if !park_block_allowed() {
+                    PARK[PARK_SHARED_REFUSED].fetch_add(1, Ordering::Relaxed);
+                    return BlockGrowth::Deferred;
+                }
+                BlockGrowth::Attempted(parked_heap(device).map(|heap| (heap, BLOCK)))
+            });
+            match taken {
+                Some(taken) => (pool, taken),
+                None => return if poolable { Pooled::Deferred } else { Pooled::Unpooled },
+            }
         }
-        None => return None,
+        None => return Pooled::Unpooled,
     };
     let mut made: Option<ID3D12Resource> = None;
     // SAFETY: the piece is no one else's; the heap lives while a piece of
@@ -2314,11 +2520,11 @@ pub(crate) unsafe fn texture(
                     )
                 });
             }
-            Some(made)
+            Pooled::Made(made)
         }
         _ => {
             lock(pool).give(piece, now());
-            None
+            if parked { Pooled::Deferred } else { Pooled::Unpooled }
         }
     }
 }
@@ -2508,7 +2714,7 @@ impl<const N: usize> Period<N> {
 /// The line of `DARNER_TEX_PARK=1` every [`PARK_EVERY`] frames (texture
 /// passes call it).
 pub(crate) fn park_report(frame: u64, memory: Option<[u64; 4]>) {
-    static PERIOD: Mutex<Period<21>> = Mutex::new(Period::new());
+    static PERIOD: Mutex<Period<22>> = Mutex::new(Period::new());
     let load = |c: &AtomicU64| c.load(Ordering::Relaxed);
     let now = [
         load(&PARK[PARK_MADE]),
@@ -2532,9 +2738,10 @@ pub(crate) fn park_report(frame: u64, memory: Option<[u64; 4]>) {
         load(&crate::draw::SLOTS_HELD),
         load(&PARK[PARK_HOLE_SHUT]),
         load(&crate::draw::PARK_THROUGH),
+        load(&PARK[PARK_SHARED_REFUSED]),
     ];
     let Some((from, grew)) = lock(&PERIOD).close(frame, now) else { return };
-    let [made, made_bytes, refused, hole, admitted, not_parkable, pass_full, small, blocks_made, out_n, out_bytes, back_n, back_bytes, early_moved, early_other, deferred, flipped, card_refused, held, hole_shut, through] =
+    let [made, made_bytes, refused, hole, admitted, not_parkable, pass_full, small, blocks_made, out_n, out_bytes, back_n, back_bytes, early_moved, early_other, deferred, flipped, card_refused, held, hole_shut, through, shared_refused] =
         grew;
     let [parked, parked_bytes] = parked_now();
     let [park_blocks, park_free, card_blocks, card_free] = park_blocks();
@@ -2545,7 +2752,7 @@ pub(crate) fn park_report(frame: u64, memory: Option<[u64; 4]>) {
          texture blocks on the card {} ({} MB, {} MB free in them); parked now {} textures, {} MB in {} blocks of the PC's \
          memory ({} MB, {} MB free in them); this period: whole copies let be made with no card room {} (not parkable, went \
          the old way {}; made with no texture the park weighs, never held {}), parked {} ({} MB), placed in a card hole with card blocks shut {}, parked with the card over the target (card holes shut) {}, card blocks refused {}, parked \
-         blocks made {}, slots left for the next pass by its byte cap {}; moves (DARNER_TEX_PARK=2): card copies parked {} ({} MB), parked copies brought \
+         blocks made {} (refused for PC memory {}), slots left for the next pass by its byte cap {}; moves (DARNER_TEX_PARK=2): card copies parked {} ({} MB), parked copies brought \
          back to the card {} ({} MB); slot makes refused for card room {} (the aim: 0), slots held {} (the aim: 0); check: slots made at once from a copy not filled yet, of moved copies {} (the aim: 0), \
          of others {}, slots of moved copies left on the old copy until the upload ran {}, made again then {}; made small {} (the aim: 0), waiting to grow now {} \
          (the aim: 0)",
@@ -2569,6 +2776,7 @@ pub(crate) fn park_report(frame: u64, memory: Option<[u64; 4]>) {
         hole_shut,
         refused,
         blocks_made,
+        shared_refused,
         pass_full,
         card_refused,
         held,
@@ -2592,11 +2800,11 @@ mod tests {
     #[test]
     fn the_park_stops_before_the_pcs_memory_is_used_up() {
         const GIB: u64 = 1 << 30;
-        assert!(park_has_room(0, 0, false), "no figures yet: as before");
-        assert!(park_has_room(16 * GIB, 10 * GIB, false));
-        assert!(!park_has_room(16 * GIB, 16 * GIB * 85 / 100, false));
-        assert!(!park_has_room(16 * GIB, 15 * GIB, false));
-        assert!(!park_has_room(16 * GIB, GIB, true), "the PC is about to run out of memory");
+        assert!(pc_shared_has_room(0, 0, false), "no figures yet: as before");
+        assert!(pc_shared_has_room(16 * GIB, 10 * GIB, false));
+        assert!(!pc_shared_has_room(16 * GIB, 16 * GIB * 85 / 100, false));
+        assert!(!pc_shared_has_room(16 * GIB, 15 * GIB, false));
+        assert!(!pc_shared_has_room(16 * GIB, GIB, true), "the PC is about to run out of memory");
     }
 
     #[test]
@@ -3540,13 +3748,13 @@ mod tests {
         let (small, big) = (square(256), square(2560));
         let stop = std::sync::atomic::AtomicBool::new(false);
         // SAFETY: valid descriptions, here and below.
-        let mut keep: Vec<ID3D12Resource> = (0..4).filter_map(|_| unsafe { texture(&host.device, &small, D3D12_RESOURCE_STATE_COMMON) }).collect();
+        let mut keep: Vec<ID3D12Resource> = (0..4).filter_map(|_| unsafe { texture(&host.device, &small, D3D12_RESOURCE_STATE_COMMON).into_option() }).collect();
         let mut ms = Vec::new();
         std::thread::scope(|s| {
             s.spawn(|| {
                 let mut held = std::collections::VecDeque::new();
                 while !stop.load(Ordering::Relaxed) {
-                    held.extend(unsafe { texture(&host.device, &big, D3D12_RESOURCE_STATE_COMMON) });
+                    held.extend(unsafe { texture(&host.device, &big, D3D12_RESOURCE_STATE_COMMON).into_option() });
                     if held.len() > 16 {
                         held.pop_front();
                     }
@@ -3555,7 +3763,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(100));
             for _ in 0..1000 {
                 let began = std::time::Instant::now();
-                keep.extend(unsafe { texture(&host.device, &small, D3D12_RESOURCE_STATE_COMMON) });
+                keep.extend(unsafe { texture(&host.device, &small, D3D12_RESOURCE_STATE_COMMON).into_option() });
                 ms.push(began.elapsed().as_secs_f64() * 1e3);
             }
             stop.store(true, Ordering::Relaxed);
@@ -3627,7 +3835,7 @@ mod tests {
                     s.spawn(|| {
                         (0..24)
                             // SAFETY: a valid description.
-                            .filter_map(|_| unsafe { texture(&host.device, &desc, D3D12_RESOURCE_STATE_COMMON) })
+                            .filter_map(|_| unsafe { texture(&host.device, &desc, D3D12_RESOURCE_STATE_COMMON).into_option() })
                             .collect::<Vec<_>>()
                     })
                 })
@@ -3706,7 +3914,7 @@ mod tests {
             ..Default::default()
         };
         // SAFETY: a valid description.
-        let Some(t) = (unsafe { texture(&host.device, &desc, D3D12_RESOURCE_STATE_COMMON) }) else { return };
+        let Some(t) = (unsafe { texture(&host.device, &desc, D3D12_RESOURCE_STATE_COMMON).into_option() }) else { return };
         assert_eq!(crate::host::references(&t), 1, "what the texture holds is no reference to it");
         let resting = || lock(&TEXTURES).resting.len();
         let before = resting();
@@ -3727,6 +3935,56 @@ mod tests {
             // SAFETY: plain query.
             assert!(host.device.GetDeviceRemovedReason().is_ok());
         }
+    }
+
+    #[test]
+    fn parked_blocks_respect_shared_gpu_budget_and_host_ram_floors() {
+        const MB: u64 = 1 << 20;
+        // Default shared keep-free reserve scales across 16 / 32 / 64 GB PCs.
+        assert_eq!(default_park_shared_keep_free(7_200 * MB), 1_800 * MB);
+        assert_eq!(default_park_shared_keep_free(15_167 * MB), 3_072 * MB);
+        assert_eq!(default_park_shared_keep_free(31_000 * MB), 3_072 * MB);
+        assert_eq!(default_park_shared_keep_free(2_000 * MB), 1_000 * MB);
+
+        // Replay of the 32 GB / RTX 4090 crash (shared budget 15,167 MB):
+        // leaves 3,072 MB free (cap = 12,095 MB).
+        let healthy = Some([22_162 * MB, 18_766 * MB, 15_167 * MB, 8_600 * MB]);
+        assert_eq!(
+            park_shared_headroom(healthy, 3_008 * MB, None, None, Some(2_000 * MB), 1_024 * MB, Some(8_000 * MB), 2_048 * MB, false),
+            (15_167 - 3_072 - 8_600) * MB,
+        );
+        // Once shared usage hits the reserve line (12,095 MB), no more parked blocks.
+        let at_cap = Some([22_162 * MB, 18_798 * MB, 15_167 * MB, 12_100 * MB]);
+        assert_eq!(
+            park_shared_headroom(at_cap, 5_312 * MB, None, None, Some(2_000 * MB), 1_024 * MB, Some(8_000 * MB), 2_048 * MB, false),
+            0,
+        );
+        // Physical RAM below floor stops parking even if shared budget still has room.
+        assert_eq!(
+            park_shared_headroom(healthy, 3_008 * MB, None, None, Some(827 * MB), 1_024 * MB, Some(8_000 * MB), 2_048 * MB, false),
+            0,
+        );
+        // Instant commit below floor stops parking even when commit_growth would hide it.
+        assert_eq!(
+            park_shared_headroom(healthy, 3_008 * MB, None, None, Some(2_000 * MB), 1_024 * MB, Some(1_090 * MB), 2_048 * MB, false),
+            0,
+        );
+        // Critical commit stops parking unconditionally.
+        assert_eq!(
+            park_shared_headroom(healthy, 3_008 * MB, None, None, Some(8_000 * MB), 1_024 * MB, Some(8_000 * MB), 2_048 * MB, true),
+            0,
+        );
+        // Explicit DARNER_TEX_PARK_MAX_MB further caps total parked blocks.
+        assert_eq!(
+            park_shared_headroom(healthy, 3_008 * MB, Some(3_072 * MB), None, Some(8_000 * MB), 1_024 * MB, Some(8_000 * MB), 2_048 * MB, false),
+            64 * MB,
+        );
+        // Empty parked spares drop to 0 under any host or shared-GPU pressure.
+        assert_eq!(park_spares(false, false, false, true), PARK_SPARE);
+        assert_eq!(park_spares(true, false, false, true), 0);
+        assert_eq!(park_spares(false, true, false, true), 0);
+        assert_eq!(park_spares(false, false, true, true), 0);
+        assert_eq!(park_spares(false, false, false, false), 0);
     }
 
     #[test]
