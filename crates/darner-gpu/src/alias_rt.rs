@@ -1994,7 +1994,10 @@ pub(crate) fn section_gone(section: usize) {
     if let Some(chunks) = removed {
         let bytes = chunks.len() as u64 * CHUNK_BYTES;
         STATS[ST_PHYSICAL].fetch_sub(bytes, Ordering::Relaxed);
-        drop(chunks);
+        // Retired, not dropped: outside strict mode the textures aliased onto these chunks
+        // hold no reference to them, so a list still in flight could map through tiles into
+        // freed memory (a page fault, the device removed).
+        crate::host::retire(chunks);
     }
 }
 
