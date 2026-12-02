@@ -269,6 +269,13 @@ fn may_demote(at: usize, r: &Resource, targets: &HashSet<u64>) -> Option<(u64, u
     if std::sync::Arc::strong_count(host) != 1 || host.tiled.is_some() || host.aliased_rt.is_some() || host.bytes < LEAST {
         return None;
     }
+    // A copy two title textures share (`DARNER_ALIAS_SHARE`) holds what
+    // shaders wrote, which title memory does not: never made small. (Placed
+    // where a target is, such a view is refused above already; this says so
+    // whatever the table of targets holds.)
+    if super::shares_copy(host) {
+        return None;
+    }
     let base = demoted_base(r, host.base)?;
     Some((host.bytes, windows::core::Interface::as_raw(&host.texture) as usize, base))
 }

@@ -960,6 +960,273 @@ pub(crate) fn casting_support() -> (bool, bool) {
     })
 }
 
+/// Whether a texture the title places over a texture shaders write, in
+/// another format of 32 bits a texel ([`alias_of`]), takes that texture's
+/// host copy instead of a host copy of its own that [`crate::texture::alias`]
+/// copies into (`DARNER_ALIAS_SHARE=1`; off by default, and only where the
+/// card has relaxed format casting).
+///
+/// The title packs HDR light as R9G9B9E5_SHAREDEXP into R32_UINT textures
+/// with compute shaders, which cannot store R9G9B9E5, and samples the same
+/// memory through R9G9B9E5 views. Two host textures and a copy between them
+/// through a buffer were 260 copies and 2.0 ms of card time a frame
+/// (Series X profile at 1440p, measured by the change's author on an RTX
+/// 5080). With this on, the texture shaders write is made castable to those
+/// formats ([`CASTABLE_32`], [`committed_castable`]) and the view's title
+/// texture holds the same host copy ([`shared_source`]): no copy at all.
+/// A list keeps its states by host copy (`HostList::transition` keys them by
+/// the copy's `Arc`), so a barrier for either title texture moves the one
+/// texture both name, and the next use of the other sees the state it left.
+/// The change's author ran `examples/cast_probe.rs` under the D3D12 debug
+/// layer and found the texture, both views and legacy barriers on it valid
+/// (RTX 5080, driver 621.40).
+#[cfg(windows)]
+pub(crate) fn alias_share() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("DARNER_ALIAS_SHARE").is_some_and(|v| v == "1")) && casting_support().1
+}
+
+/// The formats of 32 bits a texel that a host texture shaders write in one
+/// of them is made viewable in too ([`alias_share`]): R32_UINT, R32_SINT,
+/// R32_FLOAT and R9G9B9E5_SHAREDEXP.
+const CASTABLE_32: [u32; 4] = [42, 43, 41, 67];
+
+/// R32_TYPELESS: a host texture of this format is made castable too.
+const R32_TYPELESS: u32 = 39;
+
+/// R9G9B9E5_SHAREDEXP, which no card writes through unordered access.
+const R9G9B9E5: u32 = 67;
+
+/// Whether a host texture of host format `format`, resource flags `flags`
+/// and `samples` samples is one [`alias_share`] makes castable: one shaders
+/// write ([`CASTABLE_32`] or R32_TYPELESS, one sample).
+fn castable_kind(format: u32, flags: u32, samples: u32) -> bool {
+    const UNORDERED: u32 = 4;
+    flags & UNORDERED != 0 && samples <= 1 && (CASTABLE_32.contains(&format) || format == R32_TYPELESS)
+}
+
+/// The other formats a host texture of `format` ([`castable_kind`]) is made
+/// castable to.
+fn castable_others(format: u32) -> Vec<u32> {
+    CASTABLE_32.iter().copied().filter(|&f| f != format).collect()
+}
+
+/// Whether a host texture of format `own` made castable ([`castable_kind`])
+/// may be viewed in format `view`: a shader view in any of [`CASTABLE_32`],
+/// an unordered access view in any of them but R9G9B9E5 (which no card
+/// writes so).
+pub(crate) fn castable_to(own: u32, view: u32, unordered: bool) -> bool {
+    (CASTABLE_32.contains(&own) || own == R32_TYPELESS)
+        && CASTABLE_32.contains(&view)
+        && !(unordered && view == R9G9B9E5)
+}
+
+/// Whether title texture `view` (as the title describes it) may take the
+/// host copy of `source`, the texture shaders write that it lies over
+/// ([`alias_of`]): `view` is not written by shaders and is in one of
+/// [`CASTABLE_32`]; `source` is written by shaders; both are alike in
+/// dimension, size, layers and levels, of one sample. The host copy itself
+/// must be castable too ([`shared_source`]).
+fn may_share(view: &ResourceDesc, source: &ResourceDesc) -> bool {
+    const UNORDERED: u32 = 4;
+    let shape = |d: &ResourceDesc| (d.dimension, d.width, d.height, d.depth_or_array_size, d.mip_levels);
+    view.flags & UNORDERED == 0
+        && CASTABLE_32.contains(&pc_format(view.format))
+        && source.flags & UNORDERED != 0
+        && view.sample_count <= 1
+        && source.sample_count <= 1
+        && view.dimension != BUFFER
+        && shape(view) == shape(source)
+}
+
+/// The castable formats a host texture of description `d` (host formats)
+/// is made with: [`castable_kind`] with [`alias_share`] on; `None` otherwise
+/// (made as before).
+#[cfg(windows)]
+fn castable_formats(d: &ResourceDesc) -> Option<Vec<windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT>> {
+    (castable_kind(d.format, d.flags, d.sample_count) && alias_share()).then(|| {
+        castable_others(d.format)
+            .into_iter()
+            .map(|f| windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT(f as i32))
+            .collect()
+    })
+}
+
+/// Marks a host texture made castable ([`committed_castable`]), so that the
+/// view checks (`descriptor::host`'s `fits`) can tell from the texture alone.
+#[cfg(windows)]
+const CASTABLE_MARK: windows::core::GUID = windows::core::GUID::from_u128(0x5f3c_2a71_9d4e_4b08_a6c1_0e7b_93d2_4f15);
+
+/// A committed texture of description `d` (host layout) with `castable` as
+/// further view formats, made in the common layout: with legacy barriers
+/// that is the common state, which its host copy starts in
+/// ([`hosted_with`]).
+///
+/// # Safety
+/// `d` has the host layout of `D3D12_RESOURCE_DESC`; `clear`, if given, that
+/// of `D3D12_CLEAR_VALUE`.
+#[cfg(windows)]
+unsafe fn committed_castable(
+    device: &windows::Win32::Graphics::Direct3D12::ID3D12Device,
+    heap: &windows::Win32::Graphics::Direct3D12::D3D12_HEAP_PROPERTIES,
+    flags: windows::Win32::Graphics::Direct3D12::D3D12_HEAP_FLAGS,
+    d: &ResourceDesc,
+    clear: Option<&[u32; 5]>,
+    castable: &[windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT],
+    out: &mut Option<windows::Win32::Graphics::Direct3D12::ID3D12Resource>,
+) -> windows::core::Result<()> {
+    use windows::Win32::Graphics::Direct3D12::*;
+    let device10: ID3D12Device10 = windows::core::Interface::cast(device)?;
+    // SAFETY: the caller's layout, checked by size above
+    // (`size_of::<ResourceDesc>() == 56`, that of `D3D12_RESOURCE_DESC`).
+    let plain = unsafe { &*std::ptr::from_ref(d).cast::<D3D12_RESOURCE_DESC>() };
+    let d1 = D3D12_RESOURCE_DESC1 {
+        Dimension: plain.Dimension,
+        Alignment: plain.Alignment,
+        Width: plain.Width,
+        Height: plain.Height,
+        DepthOrArraySize: plain.DepthOrArraySize,
+        MipLevels: plain.MipLevels,
+        Format: plain.Format,
+        SampleDesc: plain.SampleDesc,
+        Layout: plain.Layout,
+        Flags: plain.Flags,
+        SamplerFeedbackMipRegion: D3D12_MIP_REGION::default(),
+    };
+    // SAFETY: the caller's layouts; the out pointer is ours.
+    unsafe {
+        device10.CreateCommittedResource3::<Option<&ID3D12ProtectedResourceSession>, ID3D12Resource>(
+            heap,
+            flags,
+            &d1,
+            D3D12_BARRIER_LAYOUT_COMMON,
+            clear.map(|v| std::ptr::from_ref(v).cast()),
+            None,
+            Some(castable),
+            out,
+        )?;
+        if let Some(t) = out.as_ref() {
+            let one = 1u8;
+            t.SetPrivateData(&CASTABLE_MARK, 1, Some((&raw const one).cast()))?;
+        }
+    }
+    ALIAS_SHARE_COUNTS[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Ok(())
+}
+
+/// Whether host texture `t` was made castable ([`committed_castable`]).
+/// Always false with [`alias_share`] off.
+#[cfg(windows)]
+pub(crate) fn is_castable(t: &windows::Win32::Graphics::Direct3D12::ID3D12Resource) -> bool {
+    if !alias_share() {
+        return false;
+    }
+    let mut one = 0u8;
+    let mut size = 1u32;
+    // SAFETY: a live resource; one byte to fill.
+    unsafe { t.GetPrivateData(&CASTABLE_MARK, &mut size, Some((&raw mut one).cast())) }.is_ok() && one == 1
+}
+
+/// Whether host copy `host` is one two title textures may share
+/// ([`alias_share`]): such a copy is never parked in the PC's memory, moved
+/// or demoted (`park::may_move`, `demote::may_demote`), and never cut for
+/// `DARNER_TEXTURE_QUALITY` (the texture shaders write is not one the title
+/// fills, which the setting alone cuts, and a view that takes it skips the
+/// making of a copy of its own, where the cut is decided: [`hosted_with`]).
+/// Always false with the switch off.
+#[cfg(windows)]
+pub(crate) fn shares_copy(host: &HostTexture) -> bool {
+    is_castable(&host.texture)
+}
+
+/// For a shader view the title wrote without a description, of texture
+/// `this` whose host copy `texture` is another texture's castable one
+/// ([`alias_share`]): a view of all of it in this texture's format. `None`
+/// otherwise (the host copy's own format is the view's, as before).
+#[cfg(windows)]
+pub(crate) fn shared_whole_view(
+    this: This,
+    texture: &windows::Win32::Graphics::Direct3D12::ID3D12Resource,
+) -> Option<windows::Win32::Graphics::Direct3D12::D3D12_SHADER_RESOURCE_VIEW_DESC> {
+    use windows::Win32::Graphics::Direct3D12::*;
+    if !alias_share() || this.is_null() {
+        return None;
+    }
+    let format = pc_format(resource(this).desc.format);
+    // SAFETY: a live resource.
+    let d = unsafe { texture.GetDesc() };
+    if format == d.Format.0 as u32 || !castable_to(d.Format.0 as u32, format, false) || !is_castable(texture) {
+        return None;
+    }
+    let levels = u32::from(d.MipLevels);
+    let layers = u32::from(d.DepthOrArraySize);
+    let (dimension, view) = match d.Dimension {
+        D3D12_RESOURCE_DIMENSION_TEXTURE3D => (
+            D3D12_SRV_DIMENSION_TEXTURE3D,
+            D3D12_SHADER_RESOURCE_VIEW_DESC_0 { Texture3D: D3D12_TEX3D_SRV { MipLevels: levels, ..Default::default() } },
+        ),
+        D3D12_RESOURCE_DIMENSION_TEXTURE2D if layers > 1 => (
+            D3D12_SRV_DIMENSION_TEXTURE2DARRAY,
+            D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                Texture2DArray: D3D12_TEX2D_ARRAY_SRV { MipLevels: levels, ArraySize: layers, ..Default::default() },
+            },
+        ),
+        D3D12_RESOURCE_DIMENSION_TEXTURE2D => (
+            D3D12_SRV_DIMENSION_TEXTURE2D,
+            D3D12_SHADER_RESOURCE_VIEW_DESC_0 { Texture2D: D3D12_TEX2D_SRV { MipLevels: levels, ..Default::default() } },
+        ),
+        _ => return None,
+    };
+    Some(D3D12_SHADER_RESOURCE_VIEW_DESC {
+        Format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT(format as i32),
+        ViewDimension: dimension,
+        Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+        Anonymous: view,
+    })
+}
+
+/// Since the start ([`alias_share`]): host textures made castable; title
+/// textures given the host copy of the texture they lie over.
+#[cfg(windows)]
+pub(crate) static ALIAS_SHARE_COUNTS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// For title texture `this` (not written by shaders) placed over a texture
+/// shaders write: that texture's host copy, if [`may_share`] says the pair
+/// may share and the copy was made castable, whole (from level 0), and
+/// neither tiled nor aliased ([`alias_share`]). Never asked for a texture
+/// shaders write, so a source never looks for its views: the two locks of
+/// the host copies are only ever taken view first.
+#[cfg(windows)]
+fn shared_source(this: This) -> Option<Made> {
+    if !alias_share() {
+        return None;
+    }
+    let r = resource(this);
+    if r.desc.flags & 4 != 0 || !CASTABLE_32.contains(&pc_format(r.desc.format)) {
+        return None;
+    }
+    let source = alias_of(this)?;
+    if !may_share(&r.desc, &resource(source.get()).desc) {
+        return None;
+    }
+    let made = hosted(source.get(), true)?;
+    (made.0.base == 0
+        && made.1.is_none()
+        && made.0.tiled.is_none()
+        && made.0.aliased_rt.is_none()
+        && is_castable(&made.0.texture))
+    .then_some(made)
+}
+
+/// Title texture `this`'s description, as text (logs).
+#[cfg(windows)]
+pub(crate) fn desc_text(this: This) -> String {
+    if this.is_null() {
+        return String::new();
+    }
+    format!("{:?}", resource(this).desc)
+}
+
 /// The format a view of a title texture must name when its host copy is
 /// typeless (see [`DEPTH_FORMATS`], [`SRGB`]): the title's own; `None` if
 /// the host copy is typed.
@@ -1993,7 +2260,10 @@ pub(crate) static PARK_ADMITS: [std::sync::atomic::AtomicU64; 2] = [const { std:
 #[cfg(windows)]
 pub(crate) fn park_admit(this: This) -> bool {
     use std::sync::atomic::Ordering::Relaxed;
-    let ok = !this.is_null() && {
+    // (With `DARNER_ALIAS_SHARE=1` a texture placed over one shaders write
+    // takes that texture's host copy, which is never parked: nothing of its
+    // own to admit.)
+    let ok = !this.is_null() && !(alias_share() && is_aliased(this)) && {
         let r = resource(this);
         r.host.small.load(Relaxed) == 0 && parkable(&r.desc, r.host.clear.is_some(), crate::tiles::wanted())
     };
@@ -2639,6 +2909,32 @@ fn hosted_with(
         if state == CREATION_PRESSURED && crate::residency::upload_refused() {
             return Err(TextureDeferred);
         }
+        // A texture placed over a texture shaders write takes that texture's
+        // host copy ([`alias_share`]). Before everything below on purpose:
+        // the view never gets a copy of its own, so it is never made in the
+        // PC's memory (the park branch), never made level by level, and
+        // never cut for `DARNER_TEXTURE_QUALITY` (`quality::cut` is only
+        // asked further down).
+        if let Some(shared) = shared_source(this) {
+            let n = ALIAS_SHARE_COUNTS[1].fetch_add(1, Relaxed) + 1;
+            if n <= 8 || n.is_power_of_two() {
+                tracing::info!(
+                    times = n,
+                    view = ?this,
+                    format = pc_format(r.desc.format),
+                    width = r.desc.width,
+                    height = r.desc.height,
+                    levels = r.desc.mip_levels,
+                    layers = r.desc.depth_or_array_size,
+                    castable_made = ALIAS_SHARE_COUNTS[0].load(Relaxed),
+                    "a placed texture shares the host copy of the texture it lies over (DARNER_ALIAS_SHARE)"
+                );
+            }
+            *made = Some(shared);
+            crate::descriptor::texture_made(this as usize);
+            r.host.used.store(crate::host::moment(), Relaxed);
+            return Ok(made.clone());
+        }
         let clear = r
             .host
             .clear
@@ -2749,7 +3045,13 @@ fn hosted_with(
             r.host.creation.store(0, Relaxed);
         }
         r.host.twin_tried.store(false, Relaxed);
-        let state = crate::host::legal_state(&texture, crate::host::texture_state(r.host.state));
+        // A castable texture is made in the common layout, which with legacy
+        // barriers is the common state ([`committed_castable`]).
+        let state = if is_castable(&texture) {
+            0
+        } else {
+            crate::host::legal_state(&texture, crate::host::texture_state(r.host.state))
+        };
         let mut host = match (tiled, aliased_rt) {
             (Some(tiled), _) => HostTexture::new_tiled(texture, state, tiled),
             (None, Some((fp, overflow))) => HostTexture::new_aliased_rt(texture, state, fp, overflow),
@@ -6396,20 +6698,48 @@ fn try_host_texture(
         } else {
             0
         };
-        // SAFETY: the description has the host layout (checked size, same
-        // fields); the out pointer is ours.
-        unsafe {
-            host.device.CreateCommittedResource(
-                &heap,
-                crate::host::fresh(level),
-                (&raw const d).cast(),
-                D3D12_RESOURCE_STATES(
-                    crate::host::legal_for(d.flags, crate::host::texture_state(state)) as i32,
-                ),
-                // The same layout: format, then color or depth and stencil.
-                clear_value.as_ref().map(|v| std::ptr::from_ref(v).cast()),
-                &mut texture,
-            )
+        // A texture shaders write that a placed texture in another format
+        // may share ([`alias_share`]). Refused for any reason but memory,
+        // it is made as before (the view is then copied into, as before).
+        let castable = castable_formats(&d).map(|castable| {
+            // SAFETY: as below; `clear_value` has the layout of
+            // `D3D12_CLEAR_VALUE`.
+            unsafe {
+                committed_castable(
+                    &host.device,
+                    &heap,
+                    crate::host::fresh(level),
+                    &d,
+                    clear_value.as_ref(),
+                    &castable,
+                    &mut texture,
+                )
+            }
+        });
+        match castable {
+            Some(Ok(())) => Ok(()),
+            Some(Err(e)) if e.code() == windows::Win32::Foundation::E_OUTOFMEMORY => Err(e),
+            refused => {
+                if let Some(Err(e)) = refused {
+                    tracing::warn!(error = %e, desc = ?d, "no castable host texture: made as before (DARNER_ALIAS_SHARE)");
+                    texture = None;
+                }
+                // SAFETY: the description has the host layout (checked size, same
+                // fields); the out pointer is ours.
+                unsafe {
+                    host.device.CreateCommittedResource(
+                        &heap,
+                        crate::host::fresh(level),
+                        (&raw const d).cast(),
+                        D3D12_RESOURCE_STATES(
+                            crate::host::legal_for(d.flags, crate::host::texture_state(state)) as i32,
+                        ),
+                        // The same layout: format, then color or depth and stencil.
+                        clear_value.as_ref().map(|v| std::ptr::from_ref(v).cast()),
+                        &mut texture,
+                    )
+                }
+            }
         }
     };
     if let Err(e) = made {
@@ -10777,5 +11107,97 @@ float4 lit() : SV_Target { return 1.0; }
             assert_eq!((footprint.Footprint.Width, footprint.Footprint.Height), (16, 16));
         }
         assert!(host_target(texture.0, 4).is_none(), "beyond both planes");
+    }
+}
+
+#[cfg(all(test, windows))]
+mod alias_share_tests {
+    use super::*;
+
+    /// A 2D texture of `format`, 64x64, four levels, with resource flags `flags`.
+    fn desc(format: u32, flags: u32) -> ResourceDesc {
+        ResourceDesc {
+            dimension: 3,
+            alignment: 0,
+            width: 64,
+            height: 64,
+            depth_or_array_size: 1,
+            mip_levels: 4,
+            format,
+            sample_count: 1,
+            sample_quality: 0,
+            layout: 0,
+            flags,
+        }
+    }
+
+    const UNORDERED: u32 = 4;
+    const TARGET: u32 = 1;
+
+    #[test]
+    fn only_32_bit_textures_shaders_write_are_made_castable() {
+        for format in [42, 43, 41, R32_TYPELESS] {
+            assert!(castable_kind(format, UNORDERED, 1), "format {format}");
+            assert!(castable_kind(format, UNORDERED | TARGET, 1), "format {format} as a target too");
+        }
+        assert!(!castable_kind(42, 0, 1), "not written by shaders");
+        assert!(!castable_kind(42, TARGET, 1), "a target alone");
+        assert!(!castable_kind(42, UNORDERED, 4), "multisampled");
+        assert!(!castable_kind(10, UNORDERED, 1), "16-bit float RGBA");
+        assert!(!castable_kind(28, UNORDERED, 1), "8-bit RGBA");
+    }
+
+    #[test]
+    fn castable_formats_are_the_other_32_bit_ones() {
+        assert_eq!(castable_others(42), vec![43, 41, 67]);
+        assert_eq!(castable_others(41), vec![42, 43, 67]);
+        assert_eq!(castable_others(R32_TYPELESS), CASTABLE_32.to_vec());
+        assert!(!castable_others(42).contains(&42));
+    }
+
+    #[test]
+    fn views_of_a_castable_texture() {
+        assert!(castable_to(42, R9G9B9E5, false), "R9G9B9E5 read from R32_UINT");
+        assert!(castable_to(R32_TYPELESS, R9G9B9E5, false));
+        assert!(castable_to(42, 43, true), "R32_SINT written through R32_UINT's memory");
+        assert!(!castable_to(42, R9G9B9E5, true), "no card writes R9G9B9E5");
+        assert!(!castable_to(42, 28, false), "8-bit RGBA is not castable");
+        assert!(!castable_to(10, R9G9B9E5, false), "16-bit float RGBA is never made castable");
+    }
+
+    #[test]
+    fn a_read_view_over_a_written_texture_of_its_shape_may_share() {
+        let source = desc(42, UNORDERED);
+        assert!(may_share(&desc(R9G9B9E5, 0), &source));
+        assert!(may_share(&desc(41, 0), &source));
+    }
+
+    #[test]
+    fn pairs_that_may_not_share() {
+        let source = desc(42, UNORDERED);
+        assert!(!may_share(&desc(R9G9B9E5, UNORDERED), &source), "the view is written by shaders too");
+        assert!(!may_share(&desc(R9G9B9E5, 0), &desc(42, 0)), "the source is not written by shaders");
+        assert!(!may_share(&desc(28, 0), &source), "a view not of 32 bits a texel");
+        assert!(!may_share(&ResourceDesc { width: 32, ..desc(R9G9B9E5, 0) }, &source), "another width");
+        assert!(!may_share(&ResourceDesc { height: 32, ..desc(R9G9B9E5, 0) }, &source), "another height");
+        assert!(!may_share(&ResourceDesc { mip_levels: 1, ..desc(R9G9B9E5, 0) }, &source), "other levels");
+        assert!(
+            !may_share(&ResourceDesc { depth_or_array_size: 6, ..desc(R9G9B9E5, 0) }, &source),
+            "other layers"
+        );
+        assert!(!may_share(&ResourceDesc { dimension: TEXTURE_3D, ..desc(R9G9B9E5, 0) }, &source), "3D over 2D");
+        assert!(
+            !may_share(&desc(R9G9B9E5, 0), &ResourceDesc { sample_count: 4, ..source }),
+            "a multisampled source"
+        );
+        assert!(!may_share(&ResourceDesc { dimension: BUFFER, ..desc(R9G9B9E5, 0) }, &source), "a buffer");
+    }
+
+    #[test]
+    fn the_switch_is_off_unless_set_to_one() {
+        // (Read once for the process: only the default can be checked here.)
+        if std::env::var_os("DARNER_ALIAS_SHARE").is_none() {
+            assert!(!alias_share());
+        }
     }
 }

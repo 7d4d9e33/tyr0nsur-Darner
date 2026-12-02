@@ -279,6 +279,14 @@ fn may_move(at: usize, r: &Resource, targets: &HashSet<u64>) -> Option<(usize, u
     if std::sync::Arc::strong_count(host) != 1 || host.tiled.is_some() || host.aliased_rt.is_some() || host.bytes < LEAST {
         return None;
     }
+    // A copy two title textures share (`DARNER_ALIAS_SHARE`) never moves:
+    // made again from title memory it would lose what shaders wrote, and
+    // the other texture would keep the old copy. (It is not one the title
+    // fills and is held twice, so the tests above refuse it already; this
+    // one says why whatever they become.)
+    if super::shares_copy(host) {
+        return None;
+    }
     let parked = crate::pool::is_parked(&host.texture)?;
     Some((windows::core::Interface::as_raw(&host.texture) as usize, host.bytes, parked))
 }
