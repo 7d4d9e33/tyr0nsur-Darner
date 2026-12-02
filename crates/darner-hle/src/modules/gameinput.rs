@@ -67,6 +67,20 @@ mod stadia;
 #[cfg(any(windows, test))]
 mod menu_pad;
 
+/// Whether a PlayStation pad is connected now (DualSense, DualSense Edge or
+/// DualShock 4, on USB or Bluetooth), for the runner's prompt choice
+/// (`DARNER_PROMPTS=auto`). False with `DARNER_DUALSENSE=0`.
+pub fn playstation_pad_present() -> bool {
+    #[cfg(windows)]
+    {
+        playstation::present()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 /// Stops the motors of the PlayStation pads read over HID, before the
 /// process ends (XInput pads stop by themselves when it does).
 pub(crate) fn stop_rumble() {
