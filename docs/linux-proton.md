@@ -285,6 +285,36 @@ vkd3d-proton master uses `VK_EXT_descriptor_heap` by default since
 same addresses, `0x6_01492000`) on an RTX 4090 with it. The frame rate did
 not drop measurably here.
 
+Not on every card: on an RTX 5070 Ti (driver 620.73.04 open module,
+GE-Proton11-16, #143) `no_descriptor_heap` brought `Xid 109` or `Xid 13`
+(sometimes then `Xid 31`) within 1 to 3 minutes in the world, 8 of 8 runs;
+`VKD3D_CONFIG=fault` named reads of never-allocated addresses with bit 55
+set (`0x008000000f007000`, `0x0080000010c38000`). Without it (the default
+descriptor-heap path, `VK_NV_raw_access_chains` still off) 10 sessions, about
+two hours, had none. Use `no_descriptor_heap` only if `int_chase` hangs, not
+for play in general; RTX 50 cards should leave it off. That machine has not
+yet been through `int_chase` without it.
+
+After an `Xid 109` no reboot was needed there: end every process of the game
+and run `wineserver -k`. While the hung process lives, a new start shows a
+white screen (`NV_ERR_STATE_IN_USE`).
+
+### Mirror files on btrfs: kernel locks
+
+`DARNER_CARD_CPU_FILE` (on in `darner play`) keeps the CPU copies of two-sided
+GPU buffers in a few thousand mapped temporary files. On btrfs with zstd
+compression (#144) writing to them put 28-31% of the game's CPU in the kernel
+(`btrfs_page_mkwrite` spin locks and TLB-flush interrupts) and the game
+stuttered while moving. With the files on `/dev/shm` the kernel share went to
+12-15%, the frame-preparing median/p90 from 32/105 to 20/31 ms, and the 10th
+percentile frame rate from 9.8 to 21.7 fps.
+
+Under Wine and Proton `darner play` now puts them in
+`/dev/shm/darner-cpu-mirrors` by itself when the PC has more than 20 GB of
+RAM and `/dev/shm` has 8 GB free (Series S used about 3.3 GB of them); it
+says so in its start lines (`cpu mirrors    on tmpfs`). Otherwise they stay
+in the cache folder. `--set DARNER_MIRRORS_TMPFS=0` keeps them there always.
+
 ### Wine server: memory views in a tree
 
 The stock Wine server finds a memory view by walking a list of all of the

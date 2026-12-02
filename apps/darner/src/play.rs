@@ -243,6 +243,56 @@ fn pc_ram_gb() -> Option<u64> {
     None
 }
 
+/// Linux (Proton/Wine): the CPU mirrors (`DARNER_CARD_CPU_FILE`) go to tmpfs, `/dev/shm`, when
+/// the PC has more than [`LOW_RAM_GB`] of RAM and tmpfs has [`TMPFS_ROOM_GB`] free. Codeberg #144
+/// (RTX 5070 Ti, 32 GB, btrfs with zstd): ~3,800 mapped-shared mirror files on btrfs put 28-31% of
+/// the game's CPU in the kernel (btrfs_page_mkwrite spin locks, TLB-flush interrupts); on
+/// /dev/shm 12-15%, prep median/p90 32/105 -> 20/31 ms, fps p10 9.8 -> 21.7. Pages of a shared
+/// file mapping take RAM on either; tmpfs only never writes them to a disk, so small-RAM PCs keep
+/// the cache folder. `DARNER_MIRRORS_TMPFS=0` keeps it too.
+#[cfg(windows)]
+pub(crate) fn linux_tmpfs_mirrors() -> Option<std::path::PathBuf> {
+    if std::env::var("DARNER_MIRRORS_TMPFS").as_deref() == Ok("0") || !crate::on_wine() {
+        return None;
+    }
+    // Wine maps the Linux root to Z:.
+    let shm = std::path::Path::new(r"Z:\dev\shm");
+    let room_gb = free_gb(shm)?;
+    if !pc_ram_gb().is_some_and(|gb| gb > LOW_RAM_GB) || room_gb < TMPFS_ROOM_GB {
+        return None;
+    }
+    let folder = shm.join("darner-cpu-mirrors");
+    std::fs::create_dir_all(&folder).ok()?;
+    // Files of a run that crashed stay in RAM until removed; the previous process is gone
+    // (`lifecycle::wait_for_previous` ran before this).
+    for entry in std::fs::read_dir(&folder).ok()?.flatten() {
+        let _ = std::fs::remove_file(entry.path());
+    }
+    println!("cpu mirrors    on tmpfs (/dev/shm, {room_gb} GB free): no disk file system locks (DARNER_MIRRORS_TMPFS=0 for the cache folder)");
+    Some(folder)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn linux_tmpfs_mirrors() -> Option<std::path::PathBuf> {
+    None
+}
+
+/// Free space tmpfs needs for the mirrors: Series S flights used ~3.3 GB of them (#144).
+const TMPFS_ROOM_GB: u64 = 8;
+
+#[cfg(windows)]
+fn free_gb(path: &std::path::Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    if !path.is_dir() {
+        return None;
+    }
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut free = 0u64;
+    // SAFETY: a NUL-terminated path and one out value of ours; the others may be null.
+    (unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) } != 0).then_some(free >> 30)
+}
+
 const KEPT: &[&str] = &[
     "DARNER_HOME",
     "DARNER_ADAPTER",
