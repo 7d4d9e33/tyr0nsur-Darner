@@ -1244,6 +1244,7 @@ impl Panel {
             // frame time (the panel re-shown within a second printed
             // about a second a frame) and spreads the counters over it.
             (self.since, self.last, self.worst, self.before) = (now, now, 0.0, Counters::now());
+            self.times = None;
         }
         self.frames += 1;
         self.worst = self.worst.max((now - self.last).as_secs_f64() * 1e3);
