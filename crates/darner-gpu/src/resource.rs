@@ -4387,7 +4387,12 @@ pub(crate) fn let_go_idle() {
     {
         let mut replaced = REPLACED.lock().unwrap_or_else(|e| e.into_inner());
         let (gone, keep): (Vec<_>, Vec<_>) =
-            replaced.drain(..).partition(|(at, _)| crate::host::long_ago(*at, 1000, IDLE_FRAMES));
+            // Also held only here: a slot that still shows the copy keeps it (`HostHeap::kept`),
+            // and a copy with tiles of ours (levels on demand, aliased targets) gives them back
+            // when it is dropped, not at the texture's last release.
+            replaced.drain(..).partition(|(at, (host, _))| {
+                crate::host::long_ago(*at, 1000, IDLE_FRAMES) && crate::host::references(&host.texture) == 1
+            });
         *replaced = keep;
         drop(replaced);
         for (_, made) in gone {
