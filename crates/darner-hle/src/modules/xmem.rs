@@ -1021,6 +1021,23 @@ fn page_file(dir: &Path) -> io::Result<File> {
     ))
 }
 
+/// Whether pagefile sections for physical pages are made with `SEC_COMMIT` on
+/// Windows too (`DARNER_XMEM_SEC_COMMIT=1`; off by default: `SEC_RESERVE`,
+/// each view committed as it is mapped).
+///
+/// The host opens only a `SEC_COMMIT` section whole as a heap
+/// (`OpenExistingHeapFromFileMapping`, `darner_gpu::title_memory_section_committed`):
+/// 0.2 ms for 256 MiB and no pages locked, where the view of ours opened from
+/// its address (`DARNER_INPLACE_VIEW`, `DARNER_PORT_CONSTANTS`) locks every page
+/// of the run into the PC's memory. The price: the whole section is charged to
+/// the commit limit when it is made, pages the title never maps as well. A
+/// section the system refuses so is made with `SEC_RESERVE`, as before.
+fn sec_commit() -> bool {
+    static ON: LazyLock<bool> =
+        LazyLock::new(|| std::env::var_os("DARNER_XMEM_SEC_COMMIT").is_some_and(|v| v == "1"));
+    *ON
+}
+
 /// Trace backing-section lifetimes without logging individual page mappings.
 fn trace_sections() -> bool {
     static ON: LazyLock<bool> =
@@ -1073,27 +1090,40 @@ impl Section {
         // Wine already implements a committed pagefile section as a sparse
         // file. On Windows, reserve pagefile-backed sections until mapped.
         // A real file mapping takes neither SEC_COMMIT nor SEC_RESERVE.
-        let flags = if backing.is_some() {
+        let mut flags = if backing.is_some() {
             0
-        } else if on_wine() {
+        } else if on_wine() || sec_commit() {
             SEC_COMMIT
         } else {
             SEC_RESERVE
         };
-        // SAFETY: an unnamed section of our file, or the system pagefile as
-        // before. The File remains owned by this Section on success.
-        let handle = unsafe {
-            CreateFileMappingW(
-                backing
-                    .as_ref()
-                    .map_or(INVALID_HANDLE_VALUE, AsRawHandle::as_raw_handle),
-                std::ptr::null(),
-                PAGE_READWRITE | flags,
-                (size as u64 >> 32) as u32,
-                size as u32,
-                std::ptr::null(),
-            )
+        let make = |flags: u32| {
+            // SAFETY: an unnamed section of our file, or the system pagefile as
+            // before. The File remains owned by this Section on success.
+            unsafe {
+                CreateFileMappingW(
+                    backing
+                        .as_ref()
+                        .map_or(INVALID_HANDLE_VALUE, AsRawHandle::as_raw_handle),
+                    std::ptr::null(),
+                    PAGE_READWRITE | flags,
+                    (size as u64 >> 32) as u32,
+                    size as u32,
+                    std::ptr::null(),
+                )
+            }
         };
+        let mut handle = make(flags);
+        // `DARNER_XMEM_SEC_COMMIT`: over the commit limit, reserved as before.
+        if handle.is_null() && flags == SEC_COMMIT && backing.is_none() && !on_wine() {
+            let error = io::Error::last_os_error();
+            static WARNED: AtomicUsize = AtomicUsize::new(0);
+            if WARNED.fetch_add(1, Ordering::Relaxed) < 8 {
+                tracing::warn!(bytes = size, %error, "a committed section of physical pages refused: reserved instead (DARNER_XMEM_SEC_COMMIT)");
+            }
+            flags = SEC_RESERVE;
+            handle = make(flags);
+        }
         if handle.is_null() {
             return Err(io::Error::last_os_error());
         }
@@ -1136,6 +1166,13 @@ impl Section {
     /// backing preserves GPU-visible bytes under Wine.
     fn native_gpu_importable(&self) -> bool {
         self.backing.is_none()
+    }
+
+    /// Made with `SEC_COMMIT` on Windows ([`sec_commit`]): the host may open
+    /// it whole as a heap. (Wine's committed sections are left out: whether
+    /// its layer opens one is not known.)
+    fn whole_committed(&self) -> bool {
+        !self.reserved && self.backing.is_none() && !on_wine()
     }
 
     fn commit_view(&self, base: usize, len: usize) -> bool {
@@ -1762,6 +1799,9 @@ pub extern "system" fn XMemAllocatePhysicalPages(
         size as u64,
         section.native_gpu_importable(),
     );
+    if section.whole_committed() {
+        darner_gpu::title_memory_section_committed(section.handle as usize);
+    }
     darner_gpu::procmem::section_made(size as u64);
     let mut table = page_table_mut();
     let Some(first) = table.take(n) else {
