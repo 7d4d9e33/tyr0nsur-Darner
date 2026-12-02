@@ -46,6 +46,9 @@ Ask questions in [Issues](https://codefloe.com/TrustNo1/Darner/issues).
    after numbers from the same scene, settings and hardware.
 6. Before opening another, update or close any of yours that conflict with `main`,
    and close any that are no longer needed.
+7. Want the Contributor role on our Fluxer server? Put your Fluxer ID in the pull
+   request (the template has a line for it; type `!myid` in the server to get it).
+   The role is given automatically once the pull request is merged.
 
 **A green tick may come only from the label bot.** The build and tests passed only
 if the `check` job of the `CI` workflow did.

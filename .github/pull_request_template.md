@@ -4,6 +4,10 @@ in the title, like [pr-fix]. -->
 
 Fixes #
 
+## Contributor role (optional)
+
+- Fluxer ID: <!-- Type !myid in the Darner Fluxer server and paste the number here. When this is merged, you get the Contributor role there. -->
+
 ## What it changes
 
 <!-- What was wrong, and what this does about it. -->
