@@ -5145,8 +5145,12 @@ fn compact_plan(memory: Option<[u64; 4]>) -> Option<std::collections::HashSet<(u
     let card_over = memory.is_some_and(|[budget, used, ..]| used > budget);
     let park_tight = crate::pool::park_on()
         && (!crate::pool::park_shared_room() || crate::residency::pressured() || crate::residency::host_room_low());
+    let park_waste = park_holes && crate::switch::on("DARNER_PARK_COMPACT_WASTE") && {
+        let [blocks, free, ..] = crate::pool::park_blocks();
+        park_wasteful(blocks * crate::pool::PARK_BLOCK, free)
+    };
     let do_card = card_holes && (short_of_commit || card_over);
-    let do_park = park_holes && (short_of_commit || park_tight);
+    let do_park = park_holes && (short_of_commit || park_tight || park_waste);
     if !do_card && !do_park {
         return None;
     }
@@ -5171,6 +5175,24 @@ fn compact_plan(memory: Option<[u64; 4]>) -> Option<std::collections::HashSet<(u
     }
     (!sparse.is_empty()).then_some(sparse)
 }
+
+/// Parked blocks of `held` bytes with `free` of them free hold more holes than
+/// is worth keeping: [`PARK_WASTE`] or more free, and more free than taken.
+///
+/// #201 (RTX 3090, 64 GB of RAM, 83 minutes on v2026.12.02.01): 137 parked blocks held 8,768 MB
+/// for 1.5 to 2.3 GB of textures, 99 of them under a quarter full; the PC's memory shared with
+/// the card grew from 3.1 to 15.8 GB. With 20 GB of RAM free and the shared memory under its
+/// line, neither the commit nor the park's room made compaction run, and a block with one
+/// texture left in it is never given back.
+#[cfg(windows)]
+fn park_wasteful(held: u64, free: u64) -> bool {
+    free >= PARK_WASTE && free.saturating_mul(2) > held
+}
+
+/// Free bytes in parked blocks from which they are compacted whatever the PC's room
+/// (`DARNER_PARK_COMPACT_WASTE=1`, off by default until tested in long runs).
+#[cfg(windows)]
+const PARK_WASTE: u64 = 2 << 30;
 
 /// Lets the idle textures of `sparse` blocks go ([`compact_plan`]), as the
 /// sweep lets an idle texture go: held by its title texture alone, no list
@@ -6176,6 +6198,21 @@ fn tally_line(frame: u64, tallies: &[(&str, TargetTally)], placed_title: u64, pl
         mb(shared_addresses[1])
     );
     vec![first, second]
+}
+
+#[cfg(all(test, windows))]
+mod park_waste_tests {
+    use super::park_wasteful;
+    const MB: u64 = 1 << 20;
+
+    #[test]
+    fn parked_blocks_mostly_holes_are_compacted() {
+        // #201 at the end: 137 blocks, 8,768 MB, 6,672 MB free.
+        assert!(park_wasteful(8768 * MB, 6672 * MB));
+        // Under 2 GB free, or no more free than taken: kept as before.
+        assert!(!park_wasteful(3000 * MB, 1900 * MB));
+        assert!(!park_wasteful(9000 * MB, 4000 * MB));
+    }
 }
 
 #[cfg(test)]

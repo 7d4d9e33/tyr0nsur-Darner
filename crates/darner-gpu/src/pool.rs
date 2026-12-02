@@ -1359,6 +1359,9 @@ pub(crate) fn parked_now() -> [u64; 2] {
     [n(PARK_MADE).saturating_sub(n(PARK_GONE)), n(PARK_MADE_BYTES).saturating_sub(n(PARK_GONE_BYTES))]
 }
 
+/// The size of a parked block ([`parked_heap`]).
+pub(crate) const PARK_BLOCK: u64 = BLOCK;
+
 /// The parked pools' blocks and the bytes free in them; the card's texture
 /// blocks and the bytes free in them. For the park's line.
 pub(crate) fn park_blocks() -> [u64; 4] {
