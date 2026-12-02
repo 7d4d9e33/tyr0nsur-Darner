@@ -12235,6 +12235,11 @@ impl HostList {
         if let Err(e) = closed
             && !self.close_empty_after_failure(&e)
         {
+            if e.code() == windows::Win32::Foundation::E_OUTOFMEMORY {
+                fail(format_args!(
+                    "a host command list did not close ({e}): the PC ran out of memory (lower TEXTURE QUALITY in F1, close other programs, or make the page file larger)"
+                ));
+            }
             fail(format_args!(
                 "a host command list did not close ({e}): a command recorded into it was invalid"
             ));

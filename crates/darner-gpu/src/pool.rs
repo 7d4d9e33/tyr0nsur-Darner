@@ -1057,10 +1057,18 @@ pub(crate) fn park_card_target() -> u64 {
         // card is not past its budget once they have (frame generation then answered "out
         // of VRAM" and showed no frame).
         let percent = mb("DARNER_TEX_PARK_PERCENT").or_else(|| mb("DARNER_TEXTURE_ROOM_PERCENT")).unwrap_or(90);
+        PARK_LESS.store(mb("DARNER_TEX_PARK_LESS_MB").unwrap_or(0) << 20, Ordering::Relaxed);
         (mb("DARNER_VRAM_BUDGET_MB"), mb("DARNER_TEX_PARK_CARD_MB"), percent)
     });
-    park_target_with(CARD_BUDGET.load(Ordering::Relaxed), limit, given, percent)
+    // `DARNER_TEX_PARK_LESS_MB`: what comes onto the card after the textures placed while
+    // the world loads, taken off as megabytes. It is the same on every card (render targets,
+    // copies of title buffers and frame generation came to 2.3 GB at 1440p), so a share of
+    // the budget left a 12 GB card too little and a 16 GB card more than it needed.
+    park_target_less_kept(park_target_with(CARD_BUDGET.load(Ordering::Relaxed), limit, given, percent), PARK_LESS.load(Ordering::Relaxed))
 }
+
+/// `DARNER_TEX_PARK_LESS_MB`, in bytes ([`park_card_target`]).
+static PARK_LESS: AtomicU64 = AtomicU64::new(0);
 
 /// Whether a card block may be made for a texture now ([`park_on`]): set by
 /// each texture pass ([`park_card_room`]).
@@ -1129,8 +1137,10 @@ pub(crate) fn park_target_less_kept(target: u64, kept: u64) -> u64 {
 
 /// The texture pass's word on card blocks ([`card_may_grow`]).
 pub(crate) fn park_card_room(room: bool, memory: Option<[u64; 4]>) {
-    if let Some([budget, ..]) = memory {
+    if let Some([budget, _, shared_budget, shared_used]) = memory {
         CARD_BUDGET.store(budget, Ordering::Relaxed);
+        PC_SHARED[0].store(shared_budget, Ordering::Relaxed);
+        PC_SHARED[1].store(shared_used, Ordering::Relaxed);
     }
     // Less the room kept for card copies of title buffers not made yet, as the queue's own
     // rule counts it (`resource::queue_use`): the park counted none, so textures filled the
@@ -1244,8 +1254,37 @@ fn parked_properties() -> D3D12_HEAP_PROPERTIES {
     }
 }
 
+/// The PC's memory shared with the card as the system counts it: its budget and what is in
+/// use, from the texture pass's last look ([`park_card_room`]).
+static PC_SHARED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+/// Parked blocks not made because the PC's memory was nearly used up ([`park_has_room`]).
+static PARK_REFUSED: AtomicU64 = AtomicU64::new(0);
+
+/// Whether the PC's memory has room for another block of parked textures: under 85 % of the
+/// budget the system gives the memory shared with the card (`used + BLOCK`), and the PC not
+/// about to run out of memory (`critical`). The park had no ceiling: it filled that memory
+/// to its end (15.4 of 15.4 GB on PCs with 32 GB, 7.7 GB on one with 16 GB), and then a
+/// command list failed to close with 0x8007000E or the driver stopped (codeberg #19, #32,
+/// #35). A texture refused here waits for room like one the card has none for.
+pub(crate) fn park_has_room(shared_budget: u64, shared_used: u64, critical: bool) -> bool {
+    !critical && (shared_budget == 0 || shared_used.saturating_add(BLOCK) <= shared_budget / 100 * 85)
+}
+
 /// A block of the PC's memory for parked textures ([`park_on`]).
 fn parked_heap(device: &ID3D12Device) -> Option<ID3D12Heap> {
+    let (budget, used) = (PC_SHARED[0].load(Ordering::Relaxed), PC_SHARED[1].load(Ordering::Relaxed));
+    if !park_has_room(budget, used, crate::residency::critical_commit()) {
+        let n = PARK_REFUSED.fetch_add(1, Ordering::Relaxed) + 1;
+        if n <= 5 || n.is_power_of_two() {
+            tracing::warn!(
+                refused_so_far = n,
+                shared_used_mb = used >> 20,
+                shared_budget_mb = budget >> 20,
+                "no more parked textures for now: the PC's memory shared with the card is nearly used up; new textures wait (lower TEXTURE QUALITY in F1 for more room)"
+            );
+        }
+        return None;
+    }
     let desc = D3D12_HEAP_DESC {
         SizeInBytes: BLOCK,
         Properties: parked_properties(),
@@ -2549,6 +2588,16 @@ pub(crate) fn park_report(frame: u64, memory: Option<[u64; 4]>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_park_stops_before_the_pcs_memory_is_used_up() {
+        const GIB: u64 = 1 << 30;
+        assert!(park_has_room(0, 0, false), "no figures yet: as before");
+        assert!(park_has_room(16 * GIB, 10 * GIB, false));
+        assert!(!park_has_room(16 * GIB, 16 * GIB * 85 / 100, false));
+        assert!(!park_has_room(16 * GIB, 15 * GIB, false));
+        assert!(!park_has_room(16 * GIB, GIB, true), "the PC is about to run out of memory");
+    }
 
     #[test]
     fn the_park_leaves_the_room_kept_for_buffer_copies() {

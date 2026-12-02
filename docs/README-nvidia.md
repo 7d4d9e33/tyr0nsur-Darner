@@ -14,7 +14,7 @@ stalls at scene cuts.
 ## Where it stands
 
 Tested on one PC: Windows 11, Ryzen 7 7800X3D, 32 GB RAM, **RTX 4070 SUPER 12 GB**, NVMe SSD; the Xbox Series
-build **v1.0.2.1** of the title, Series X profile, 2560x1440 output, DLSS Quality. Frame times are the layer's
+the title's Xbox Series build, Series X profile, 2560x1440 output, DLSS Quality. Frame times are the layer's
 own count, in the opening scenes unless noted.
 
 | | Frame time |
@@ -44,7 +44,7 @@ What is known to be wrong:
 - An NVIDIA GeForce RTX GPU with a recent driver for DLSS (RTX 40 or later for Frame Generation, with
   hardware-accelerated GPU scheduling on). Any Direct3D 12 GPU with shader model 6.6 and mesh shaders runs the
   layer without DLSS.
-- **Your own dump** of the title's Xbox Series build v1.0.2.1 (the folder with `game_scarlett_master.exe`).
+- **Your own dump** of the title's Xbox Series build (the folder with `game_scarlett_master.exe`).
   Other builds may start, but the image patches (1440p output, FidelityFX path, frame rate) check every byte
   they change and leave a differing build alone.
 - [Rust](https://rustup.rs) (the toolchain is pinned in `rust-toolchain.toml`; rustup fetches it), and the

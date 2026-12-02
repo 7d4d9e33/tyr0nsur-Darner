@@ -21,9 +21,9 @@ early development: one game runs so far, and compatibility with others varies.
 >    `darner-play-<date>-<time>-<number>.log` (from `darner.exe`) or
 >    `darner-nvidia-<date>-<time>.log` (from the script launcher). The window
 >    shows its path at the start, on the line `Log: ...`.
-> 2. **The crash log**: `%LOCALAPPDATA%\Darner\data\7952987A\crashes.log`, and,
+> 2. **The crash log**: `%LOCALAPPDATA%\Darner\data\<title id>\crashes.log`, and,
 >    if there is one from that run, the newest `darner-<date>-<time>-<number>.crash.log`
->    in `%LOCALAPPDATA%\Darner\data\7952987A\temp\`.
+>    in `%LOCALAPPDATA%\Darner\data\<title id>\temp\`.
 >
 > Also say which GPU, Windows version (10 or 11) and release you used.
 >
@@ -63,7 +63,7 @@ early development: one game runs so far, and compatibility with others varies.
 1. Download `darner.exe` from the
    [latest release](https://codeberg.org/TrustNo1-Coder/Darner/releases/latest).
 2. Put it into the folder of **your own dump** of the title's Xbox Series
-   build v1.0.2.1, next to `game_scarlett_master.exe`.
+   folder, next to `game_scarlett_master.exe`.
 3. Double-click it. Windows may say the publisher is unknown (the file is not
    signed): "More info", then "Run anyway".
 
@@ -2058,7 +2058,7 @@ What this fork has on top of it is under
 ## Where it stands
 
 Tested on one PC: Windows 11, Ryzen 7 9800X3D, 64 GB RAM, **GeForce RTX 5070
-12 GB**; the title's Xbox Series build v1.0.2.1, Series X profile, 2560x1440
+12 GB**; the title's Xbox Series build, Series X profile, 2560x1440
 output, DLSS Quality. Frame rates are the layer's own count, in the opening
 rooms.
 
@@ -2098,7 +2098,7 @@ SSD, an NVIDIA GeForce RTX card with a recent driver (RTX 40 or later for frame
 generation, with hardware-accelerated GPU scheduling on; more than 2x needs an
 RTX 50), [Rust](https://rustup.rs) (the toolchain is pinned), the Visual Studio
 Build Tools with "Desktop development with C++", and **your own dump** of the
-title's Xbox Series build v1.0.2.1 (the folder with
+title's Xbox Series build (the folder with
 `game_scarlett_master.exe`).
 
 The translated shaders need a D3D12 runtime and GPU driver that support Shader
@@ -2196,10 +2196,9 @@ A tree of other people's work with a little on top; the history is kept.
   **[DexNom/VIctory](https://github.com/DexNom/VIctory)**,
   **[Belobug/VIctory-Belobug-AMD](https://github.com/Belobug/VIctory-Belobug-AMD)**
   and the others foxhound's README names.
-- Everyone who sent pull requests to this fork before the move; that work is
-  in the history, on the branch that was `main` until then.
-- Testing save sharing (F1 > EXPORT SAVE / IMPORT SAVE) with their own saves, in
-  [discussion #520](https://github.com/trustno1-coder/VIctory-NVIDIA/discussions/520):
+- Everyone who sent pull requests to this project: they are named in
+  [CREDITS.md](CREDITS.md).
+- Testing save sharing (F1 > EXPORT SAVE / IMPORT SAVE) with their own saves:
   [DueTonight](https://github.com/DueTonight) and
   [mikan123pro](https://github.com/mikan123pro).
 - Third-party work inside the source, each credited in the file that uses it:

@@ -881,6 +881,12 @@ fn show_keys_in_prompts(
         println!("prompts        gamepad pictures: controller mode or legacy keyboard profile");
         return;
     }
+    // The keys `bindings.ini` binds, where it is in use: the prompts drew the stand-in
+    // pad's own keys whatever was bound (codeberg #76). Read once, here: a key bound
+    // while playing shows after the next start.
+    if let Some(keys) = darner_hle::modules::gameinput::prompt_keys() {
+        darner_game::prompts::use_bound_keys(keys);
+    }
     // SAFETY: the original executable's hash matched this build. The mapped
     // image is bound and no title thread is running yet.
     match unsafe { darner_game::prompts::hook::install(image, build.key_prompts) } {

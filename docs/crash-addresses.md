@@ -1,6 +1,6 @@
 # Known stops, by address
 
-When the game stops, `%LOCALAPPDATA%\Darner\data\7952987A\crashes.log` gets an
+When the game stops, `%LOCALAPPDATA%\Darner\data\<title id>\crashes.log` gets an
 entry like this one:
 
 ```

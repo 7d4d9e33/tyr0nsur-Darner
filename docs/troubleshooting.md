@@ -15,9 +15,9 @@ there.
 - **The play log**, in `%LOCALAPPDATA%\darner\logs\`: the newest
   `darner-play-<date>-<time>-<number>.log`. The window shows its path
   on the `Log: ...` line at the start.
-- **The crash log**: `%LOCALAPPDATA%\Darner\data\7952987A\crashes.log`, and
+- **The crash log**: `%LOCALAPPDATA%\Darner\data\<title id>\crashes.log`, and
   the newest `darner-<date>-<time>-<number>.crash.log` in
-  `%LOCALAPPDATA%\Darner\data\7952987A\temp\` if there is one from that run.
+  `%LOCALAPPDATA%\Darner\data\<title id>\temp\` if there is one from that run.
 
 Also say:
 
@@ -156,7 +156,7 @@ still there with DLSS off (F1 menu).
 ### "1440p output error"
 
 The 1440p setting patches the game for a 1440p output. It only works with the
-unmodified retail `game_scarlett_master.exe` of v1.0.2.1. Copying a file
+unmodified retail `game_scarlett_master.exe`. Copying a file
 doesn't change it, but a modified exe does not match. Use the original exe
 from your own copy of the game.
 

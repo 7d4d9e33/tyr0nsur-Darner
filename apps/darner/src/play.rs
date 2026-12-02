@@ -693,6 +693,11 @@ fn players_own(key: &str) -> bool {
         "DARNER_WATER_LIGHT",
         "DARNER_SHADOW_LIFT",
         "DARNER_PROBE_NEUTRAL",
+        // (Saved by F1 rows too: the v2 question took them away, codeberg #80.)
+        "DARNER_TEARING",
+        "DARNER_SHARPEN",
+        "DARNER_KEY_STICK_MENU",
+        "DARNER_SHOW_CONSOLE",
     ];
     PREFIXES.iter().any(|p| key.starts_with(p)) || NAMES.contains(&key)
 }
@@ -895,7 +900,7 @@ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (
             // On from the start: the textures placed while the world loads stop earlier
             // still, for what comes onto the card after them (`pool::park_card_target`).
             if framegen {
-                set("DARNER_TEX_PARK_PERCENT", "62");
+                set("DARNER_TEX_PARK_LESS_MB", "2300");
             }
         }
     }
@@ -957,8 +962,10 @@ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (
         }
         s.insert("DARNER_LEAVE_OUT".to_owned(), ULTRA_LEAVE_OUT.to_owned());
         // The memory it keeps under: 6 GB of the card, 12 GB of the PC.
+        // (A limit the player saved stays theirs: on a card of 32 GB ULTRA's 6 GB read as
+        // "VIDEO MEMORY FULL 6.0 OF 6.0" with nothing to change it, codeberg #10.)
         for (k, v) in ULTRA_MEMORY {
-            s.insert((*k).to_owned(), (*v).to_owned());
+            s.entry((*k).to_owned()).or_insert_with(|| (*v).to_owned());
         }
     }
     // For the menu: what it shows as the current choices.
@@ -1982,6 +1989,57 @@ fn restart_args(o: &Play) -> String {
 /// lookups.
 fn leftovers(names: impl Iterator<Item = String>) -> Vec<String> {
     names.filter(|k| stale_switch(k)).collect()
+}
+
+/// Whether the console window is this start's own: no other process is in it (a double
+/// click made it), or the F1 menu's restart made it (`DARNER_MENU_PLAY` is set there, with
+/// its PowerShell in the console too). Started from a console someone is typing in, it is
+/// theirs. Asked before the settings clear the `DARNER_...` variables.
+pub(crate) fn console_is_ours() -> bool {
+    use windows_sys::Win32::System::Console::GetConsoleProcessList;
+    let mut ids = [0u32; 4];
+    // SAFETY: the list has the room it says.
+    let count = unsafe { GetConsoleProcessList(ids.as_mut_ptr(), ids.len() as u32) };
+    count == 1 || std::env::var_os("DARNER_MENU_PLAY").is_some()
+}
+
+/// The window the console is shown in: Windows Terminal's (the console's own window is
+/// hidden and owned by it), or the old console's own.
+fn console_window() -> Option<windows_sys::Win32::Foundation::HWND> {
+    use windows_sys::Win32::System::Console::GetConsoleWindow;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GA_ROOTOWNER, GetAncestor};
+    // SAFETY: plain queries of windows.
+    unsafe {
+        let console = GetConsoleWindow();
+        if console.is_null() {
+            return None;
+        }
+        let top = GetAncestor(console, GA_ROOTOWNER);
+        Some(if top.is_null() { console } else { top })
+    }
+}
+
+/// The console window goes to the taskbar once the game is about to start: its lines are
+/// for reports, not for watching (they are all in the log file too). Only a console that is
+/// this start's own (`ours`, [`console_is_ours`]); `DARNER_SHOW_CONSOLE=1` leaves it open.
+pub(crate) fn minimise_console(ours: bool) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SW_SHOWMINNOACTIVE, ShowWindow};
+    if !ours || std::env::var_os("DARNER_SHOW_CONSOLE").is_some_and(|v| v == "1") {
+        return;
+    }
+    if let Some(window) = console_window() {
+        // SAFETY: a window handle just asked for.
+        unsafe { ShowWindow(window, SW_SHOWMINNOACTIVE) };
+    }
+}
+
+/// The console window back on the screen, for an error to be read.
+pub(crate) fn restore_console() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SW_RESTORE, ShowWindow};
+    if let Some(window) = console_window() {
+        // SAFETY: a window handle just asked for.
+        unsafe { ShowWindow(window, SW_RESTORE) };
+    }
 }
 
 /// After a start that went wrong in a window of its own (a double click):

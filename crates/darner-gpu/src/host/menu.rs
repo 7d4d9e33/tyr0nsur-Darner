@@ -1951,6 +1951,12 @@ impl Menu {
         let mut kept: Vec<(String, String)> = previous
             .lines()
             .filter_map(|l| l.split_once('=').map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned())))
+            // (A line still under the name from before the rename is kept under the new one:
+            // saving dropped it, codeberg #75.)
+            .map(|(k, v)| match k.strip_prefix("VICTORY_") {
+                Some(rest) => (format!("DARNER_{rest}"), v),
+                None => (k, v),
+            })
             .filter(|(k, _)| k.starts_with("DARNER_"))
             .collect();
         for (i, item) in ITEMS.iter().enumerate() {

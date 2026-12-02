@@ -51,7 +51,7 @@ body:
       description: |
         Drag both files into this box. Paste `%LOCALAPPDATA%` into the address bar of File Explorer to get there.
         1. The play log, in `%LOCALAPPDATA%\darner\logs\`: the newest `darner-play-<date>-<time>-<number>.log`. The window shows its path at the start, on the line `Log: ...`.
-        2. The crash log: `%LOCALAPPDATA%\Darner\data\7952987A\crashes.log`, and the newest `darner-<date>-<time>-<number>.crash.log` in `%LOCALAPPDATA%\Darner\data\7952987A\temp\` if there is one from that run.
+        2. The crash log: `%LOCALAPPDATA%\Darner\data\<title id>\crashes.log`, and the newest `darner-<date>-<time>-<number>.crash.log` in `%LOCALAPPDATA%\Darner\data\<title id>\temp\` if there is one from that run.
     validations:
       required: true
   - type: dropdown

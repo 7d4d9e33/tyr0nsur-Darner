@@ -70,7 +70,7 @@ fn number_before(line: &str, word: &str) -> Option<u64> {
 
 /// What a line the preload printed says of its progress.
 fn note(line: &str, p: &mut Progress) {
-    let mut at = |step: usize, done: u64, total: u64, p: &mut Progress| {
+    let at = |step: usize, done: u64, total: u64, p: &mut Progress| {
         if p.step != step {
             p.since = None;
         }

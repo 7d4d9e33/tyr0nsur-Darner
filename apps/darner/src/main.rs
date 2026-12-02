@@ -629,6 +629,7 @@ fn main() -> Result<()> {
         let preload = options.preload || std::env::var_os("DARNER_PRELOAD").is_some_and(|v| v == "1");
         let clear = std::env::var_os("DARNER_CLEAR_SHADERS").is_some_and(|v| v == "1");
         let named_cache = std::env::var_os("DARNER_CACHE_DIR").is_some();
+        let own_console = play::console_is_ours();
         let done = play::prepare(options).and_then(|ready| {
             // Shaders of an earlier translator are never read again: deleted (and the preload makes them).
             play::clear_stale_shaders(named_cache);
@@ -648,12 +649,15 @@ fn main() -> Result<()> {
             // Other mods, each in its own place: after MFG's slot, before the title runs.
             play::load_mods();
             let console = if ready.series_s { Console::SeriesS } else { Console::SeriesX };
+            // Every question is asked and answered: the console goes out of the way.
+            play::minimise_console(own_console);
             run::run(&ready.exe, Unimplemented::Trap, false, true, console)
         });
         if let Err(e) = &done
             && bare
         {
             eprintln!("Error: {e:#}");
+            play::restore_console();
             play::hold_window();
         }
         return done;

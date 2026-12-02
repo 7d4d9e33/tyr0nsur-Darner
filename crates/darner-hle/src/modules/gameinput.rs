@@ -489,6 +489,16 @@ fn scale_key_sticks_live(pad: PadState, scale_right: bool) -> PadState {
     scale_key_sticks(pad, factor, crate::mousehook::is_menu_or_paused(), scale_right)
 }
 
+
+/// Whether a held key `held` is the key a binding names (`bound`): the same key, or the
+/// left or right one of a binding to plain Shift, Ctrl or Alt. The keyboard is read by its
+/// left and right keys only, so `A = Shift` in `bindings.ini` matched nothing, and the
+/// table's own button for Left Ctrl (the right stick's click, look behind) fired with it
+/// (codeberg #57).
+fn same_key(bound: u8, held: u8) -> bool {
+    bound == held || matches!((bound, held), (0x10, 0xA0 | 0xA1) | (0x11, 0xA2 | 0xA3) | (0x12, 0xA4 | 0xA5))
+}
+
 fn fallback_for_seat(keys: &[KeyState], seat: VehicleSeat) -> PadState {
     // The legacy sampler recenters the cursor; raw-input aiming owns it in native mode.
     #[cfg(windows)]
@@ -511,7 +521,7 @@ fn fallback_for_seat(keys: &[KeyState], seat: VehicleSeat) -> PadState {
     let bound = mnk::bound_buttons();
     #[cfg(not(windows))]
     let bound: Option<Vec<(u8, u32)>> = None;
-    let rebound = |vk: u8| bound.as_ref().is_some_and(|b| b.iter().any(|&(key, _)| key == vk));
+    let rebound = |vk: u8| bound.as_ref().is_some_and(|b| b.iter().any(|&(key, _)| same_key(key, vk)));
     let buttons = FALLBACK_BUTTONS
         .iter()
         .filter(|&&(vk, _)| {
@@ -521,7 +531,7 @@ fn fallback_for_seat(keys: &[KeyState], seat: VehicleSeat) -> PadState {
     let buttons = bound.iter().flatten().fold(buttons, |all, &(vk, bit)| {
         // A bound letter counts by its place, as the table's do ([`pad_key`]); other keys
         // by their virtual key.
-        if keys.iter().any(|k| pad_key(k) == vk || k.virtual_key == vk) { all | bit } else { all }
+        if keys.iter().any(|k| pad_key(k) == vk || same_key(vk, k.virtual_key)) { all | bit } else { all }
     });
     let (left_trigger, right_trigger, left_y) = if driving {
         (
