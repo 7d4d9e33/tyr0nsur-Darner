@@ -513,6 +513,11 @@ function Get-RunSummary([string]$path) {
     foreach ($m in [regex]::Matches([string]$header, '(DARNER_[A-Z0-9_]+)=(\S*)')) { $switches[$m.Groups[1].Value] = $m.Groups[2].Value }
     $windows = New-Object System.Collections.Generic.List[double]
     $first = $null; $last = $null; $minCommit = $null; $pressure = 0; $oom = 0; $errors = 0; $firstError = $null; $ended = $false
+    # Menus and loading screens draw at hundreds a second, or at the frame cap when there is one (8.33 ms at 120).
+    # shortcut: a cap of 40 fps or more is taken as above what the world renders; under a lower cap menus count as game.
+    $menuMs = 8.0
+    $capUs = 0
+    if ([int]::TryParse("$($switches['DARNER_FRAME_INTERVAL_US'])", [ref]$capUs) -and $capUs -gt 0 -and $capUs -le 25000) { $menuMs = [math]::Max($menuMs, $capUs * 1.05 / 1000) }
     foreach ($line in $lines) {
         if ($line -match '^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)') {
             $t = [datetime]::ParseExact($Matches[1], "yyyy-MM-dd'T'HH:mm:ss", [Globalization.CultureInfo]::InvariantCulture)
@@ -521,8 +526,7 @@ function Get-RunSummary([string]$path) {
         }
         if ($line -match 'frame times: (\d+) frames, median ([\d.]+) ms') {
             $ms = [double]::Parse($Matches[2], [Globalization.CultureInfo]::InvariantCulture)
-            # Menus and loading screens draw at hundreds a second; the game's world and its cutscenes do not.
-            if ($ms -ge 8.0) { $windows.Add(1000.0 / $ms) }
+            if ($ms -ge $menuMs) { $windows.Add(1000.0 / $ms) }
         }
         if ($line -match 'available_commit_mib=(\d+)') { $v = [int]$Matches[1]; if ($null -eq $minCommit -or $v -lt $minCommit) { $minCommit = $v } }
         if ($line -match 'host memory pressure') { $pressure++ }
@@ -609,6 +613,9 @@ function Add-RunRow($s, [string]$cores, [hashtable]$extra) {
     $all | Export-Csv -LiteralPath $runsFile -NoTypeInformation -Encoding UTF8
 }
 
+# Export-Csv writes numbers in Windows' own format ("30,7" here); a [double] cast would read that as 307.
+function ConvertTo-Number($v) { [double]::Parse(("$v" -replace ',', '.'), [Globalization.CultureInfo]::InvariantCulture) }
+
 function Get-Median([double[]]$values) {
     $a = @($values | Sort-Object)
     if (-not $a.Count) { return $null }
@@ -644,8 +651,8 @@ function Show-Compare {
         [pscustomobject]@{
             Settings = $g.Name
             Runs = $long.Count
-            'Fps median' = if ($long.Count) { '{0:N1}' -f (Get-Median ($long | ForEach-Object { [double]$_.FpsMedian })) } else { '-' }
-            'Fps low 5%' = if ($long.Count) { '{0:N1}' -f (Get-Median ($long | ForEach-Object { [double]$_.FpsLow })) } else { '-' }
+            'Fps median' = if ($long.Count) { '{0:N1}' -f (Get-Median ($long | ForEach-Object { ConvertTo-Number $_.FpsMedian })) } else { '-' }
+            'Fps low 5%' = if ($long.Count) { '{0:N1}' -f (Get-Median ($long | ForEach-Object { ConvertTo-Number $_.FpsLow })) } else { '-' }
             'Stalls/min' = if ($secs) { '{0:N2}' -f (60.0 * $stalls / $secs) } else { '-' }
             Crashes = @($g.Group | Where-Object { $_.Ended -eq 'crashed' }).Count
         }
@@ -659,7 +666,8 @@ function Show-Compare {
         $few = @($pair | Where-Object { $_.Runs -lt 3 })
         if ($few.Count) { Write-Host ("  -Try {0}: not enough runs yet ({1}); three of a minute or more each, in the same part of the game." -f $kind, (($pair | ForEach-Object { "$($_.Settings): $($_.Runs)" }) -join ', ')); continue }
         $a = $pair[0]; $b = $pair[1]
-        $diff = 100.0 * ([double]$b.'Fps median' - [double]$a.'Fps median') / [double]$a.'Fps median'
+        $fa = ConvertTo-Number $a.'Fps median'; $fb = ConvertTo-Number $b.'Fps median'
+        $diff = 100.0 * ($fb - $fa) / $fa
         if ([math]::Abs($diff) -lt 3) { Write-Host ("  -Try {0}: {1} vs {2}: {3:+0.0;-0.0} % median fps, inside run-to-run noise: no clear winner (compare slow 5 % and stalls too)." -f $kind, $b.Settings, $a.Settings, $diff) }
         else { Write-Host ("  -Try {0}: {1} vs {2}: {3:+0.0;-0.0} % median fps." -f $kind, $b.Settings, $a.Settings, $diff) }
     }
@@ -667,9 +675,9 @@ function Show-Compare {
     # $CommitTightGB) came from one crashed run; these replace guesswork once there are a few runs.
     $mem = @($rows | Where-Object { $_.PSObject.Properties['CommitStartGB'] -and "$($_.CommitStartGB)" -ne '' -and "$($_.MinCommitFreeGB)" -ne '' })
     if ($mem.Count) {
-        $used = @($mem | ForEach-Object { [double]$_.CommitStartGB - [double]$_.MinCommitFreeGB })
+        $used = @($mem | ForEach-Object { (ConvertTo-Number $_.CommitStartGB) - (ConvertTo-Number $_.MinCommitFreeGB) })
         $peak = ($used | Measure-Object -Maximum).Maximum
-        $low = ($mem | ForEach-Object { [double]$_.MinCommitFreeGB } | Measure-Object -Minimum).Minimum
+        $low = ($mem | ForEach-Object { ConvertTo-Number $_.MinCommitFreeGB } | Measure-Object -Minimum).Minimum
         Write-Host ("  Memory: the game took up to {0:N1} GB of commit in {1} run(s) (median {2:N1}); the least left free was {3:N1} GB." -f $peak, $mem.Count, (Get-Median $used), $low)
         Write-Host ("          The launcher wants {0} GB free; from these runs {1} GB would be enough (the most used plus 15 %)." -f $CommitComfortGB, [math]::Ceiling($peak * 1.15))
         if ($mem.Count -lt 3) { Write-Host '          (Fewer than three runs: keep the current threshold until there are more.)' }
@@ -698,7 +706,7 @@ function Read-PreloadChoice([string]$question) {
 # -Summary: no start
 # ---------------------------------------------------------------------------------------------------------------
 if ($Summary) {
-    $path = if ($Log) { $Log } else { Get-ChildItem (Join-Path $vhome 'logs') -Filter 'darner-nvidia*.log' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1 -ExpandProperty FullName }
+    $path = if ($Log) { $Log } else { Get-ChildItem (Join-Path $vhome 'logs') -Filter 'darner-play-*.log' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1 -ExpandProperty FullName }
     if (-not $path) { Write-Host "No run logs in $(Join-Path $vhome 'logs')."; return }
     Show-RunSummary (Get-RunSummary $path)
     if (Test-Path -LiteralPath $runsFile) { Write-Host ''; Write-Host "Earlier runs: $runsFile (-Compare compares them)" }

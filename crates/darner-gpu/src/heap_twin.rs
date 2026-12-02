@@ -131,6 +131,11 @@ pub(crate) fn active() -> bool {
     RANGE[1].load(Relaxed) != 0
 }
 
+/// Size of the single GPU_UPLOAD heap shared by all the twin's buffers.
+pub(crate) fn allocation_bytes() -> u64 {
+    TWIN.get().map_or(0, |t| (t.end - t.start) as u64)
+}
+
 /// Whether `[at, at + len)` lies in `[start, end)`.
 #[inline]
 fn inside(start: u64, end: u64, at: u64, len: u64) -> bool {
@@ -613,7 +618,10 @@ pub(crate) fn place(device: &ID3D12Device, at: u64, end: u64, start: u64) -> win
     let buffer = place_plain(device, &t.heap, at - t.start as u64, end - at)?;
     // SAFETY: a live buffer.
     let gpu = unsafe { buffer.GetGPUVirtualAddress() } + (start - at);
-    Ok(crate::inplace::Placed { buffer, heap: t.heap.clone(), gpu, bias: start - at, keep: None })
+    Ok(crate::inplace::Placed {
+        buffer, heap: t.heap.clone(), backing: crate::inplace::PlacementBacking::HeapTwin,
+        gpu, bias: start - at, keep: None,
+    })
 }
 
 #[cfg(test)]

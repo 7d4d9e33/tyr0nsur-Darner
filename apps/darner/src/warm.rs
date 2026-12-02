@@ -487,7 +487,7 @@ pub fn into_library(jobs: Option<usize>) -> Result<()> {
         }
         Ok(())
     })?;
-    known::keep_library();
+    known::keep_preloaded_library().context("saving the preloaded host pipeline library")?;
     println!(
         "{} of {} in the pipeline library in {:.0} s",
         made.load(Ordering::Relaxed),

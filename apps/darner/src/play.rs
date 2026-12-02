@@ -1281,6 +1281,22 @@ fn log_stamp(name: &str) -> Option<&str> {
     [LOG_PREFIX, "victory-nvidia-play-", "play-"].iter().find_map(|prefix| name.strip_prefix(prefix))
 }
 
+/// Preparation can fail before the tracing subscriber has a log file.
+/// Keep that error where a player can find it after the console closes.
+pub(crate) fn record_startup_error(error: &anyhow::Error) {
+    let write = || -> Result<PathBuf> {
+        let log = log_file(&home()?.join("logs"))?;
+        let version = darner_hle::start_notice::BUILD;
+        std::fs::write(&log, format!("# version={version}\nError preparing to play: {error:#}\n"))
+            .with_context(|| format!("writing {}", log.display()))?;
+        Ok(log)
+    };
+    match write() {
+        Ok(log) => eprintln!("Log: {}", log.display()),
+        Err(log_error) => eprintln!("Could not save the play log: {log_error:#}"),
+    }
+}
+
 /// Runs the fetcher: NVIDIA's files from NVIDIA's GitHub into `to`.
 fn fetch(to: &Path) -> Result<()> {
     std::fs::create_dir_all(to).with_context(|| format!("creating {}", to.display()))?;

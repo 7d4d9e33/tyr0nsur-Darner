@@ -186,11 +186,12 @@ $metrics = @(
 )
 $fields = 'fps', 'ms', 'prep', 'copyms', 'texms', 'gpu', 'back', 'draws', 'dropped', 'making'
 # The 5-second frame line (darner_gpu::host, Meter::frame; its numbers are those of the last
-# second's frames, and its text goes on after "being made)").
+# second's frames, and its text goes on after "being made)"). Builds since the Darner rename
+# say "dropped N draws or dispatches", older ones "dropped N without a host pipeline".
 $lineRe = [regex]('^(?<ts>\S+Z)\s+INFO darner_gpu::host: (?<fps>[\d.]+) fps, (?<ms>[\d.]+) ms/frame ' +
     '\((?<prep>[\d.]+) preparing: copies (?<copyms>[\d.]+) ms [\d.]+ MB, textures (?<texms>[\d.]+) ms [\d.]+ MB; ' +
     '(?<gpu>[\d.]+) on the GPU; (?<back>[\d.]+) copying back [\d.]+ MB\), (?<draws>\d+) draws/frame, ' +
-    'dropped (?<dropped>\d+) without a host pipeline \((?<making>\d+) being made\)')
+    'dropped (?<dropped>\d+) (?:without a host pipeline|draws or dispatches) \((?<making>\d+) being made\)')
 $worldDraws = 500
 # The frame log's line of every frame's length (diagnostics builds).
 # (host.rs `FrameTimes::line`: every 5 s, lengths in tenths of a millisecond.)

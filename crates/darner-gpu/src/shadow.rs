@@ -58,6 +58,13 @@ impl Drop for OnePassForget<'_> {
     }
 }
 
+struct ShadowPlacement {
+    _heap: windows::Win32::Graphics::Direct3D12::ID3D12Heap,
+    /// Bytes from the aligned buffer's first byte to the title range.
+    bias: u64,
+    backing: crate::inplace::PlacementBacking,
+}
+
 /// A title buffer's host copy.
 pub(crate) struct Shadow {
     /// Title memory's pages of 4 KiB (from the one `start` lies in on), a bit
@@ -164,12 +171,9 @@ pub(crate) struct Shadow {
     wc: AtomicU8,
     /// A window in card memory the CPU maps ([`window_mapped_for`]).
     mapped: bool,
-    /// With `crate::inplace`: not a copy at all. `buffer` is placed in a
-    /// heap opened on the title memory itself, so shaders read and write
-    /// the title's own bytes and nothing is copied either way. The heap,
-    /// and the bytes from the buffer's first byte to `start` (the heap
-    /// begins on a 64 KiB line; a title buffer need not).
-    place: Option<(windows::Win32::Graphics::Direct3D12::ID3D12Heap, u64)>,
+    /// `buffer` uses a placed heap, either opened on the title's memory or
+    /// the GPU-upload twin it is kept in sync with.
+    place: Option<ShadowPlacement>,
     /// With `place`: the view of ours the heap was opened on, held so the section's pages stay
     /// alive while a placed buffer does ([`crate::inplace::SectionView`]).
     place_keep: Option<std::sync::Arc<crate::inplace::SectionView>>,
@@ -6967,10 +6971,9 @@ static LIVE: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::Ato
 
 impl Drop for Shadow {
     fn drop(&mut self) {
-        if self.place.is_some() {
-            // Never counted with the copies (`Shadow::placed`); counted as directly backed.
+        if let Some(place) = &self.place {
             crate::inplace::gone(self.window, self.len);
-            crate::residency::direct_freed(self.window, self.len);
+            crate::residency::placement_freed(place.backing, self.window, self.len);
             return;
         }
         crate::residency::fallback_freed(self.fallback.0, self.fallback.1);
@@ -7988,7 +7991,7 @@ impl Shadow {
         self.id
     }
 
-    /// Whether it is no copy but title memory in place (`crate::inplace`).
+    /// Whether it uses the placed path, over title memory or in its GPU-upload twin.
     pub(crate) fn in_place(&self) -> bool {
         self.place.is_some()
     }
@@ -8017,25 +8020,27 @@ impl Shadow {
 
     /// Offset of a title address from the buffer's start.
     pub(crate) fn offset(&self, address: u64) -> u64 {
-        address - self.start + self.place.as_ref().map_or(0, |place| place.1)
+        address - self.start + self.place.as_ref().map_or(0, |place| place.bias)
     }
 
-    /// Title memory `[start, start + len)` in place: `placed` is a buffer
-    /// over it in a heap opened on it. Shaped as a copy so that everything
-    /// that binds, views or keeps a copy works on it unchanged; what
-    /// copies does nothing ([`Shadow::update`], [`Shadow::gpu_writes`]).
+    /// A placed buffer for title memory `[start, start + len)`. The ordinary
+    /// copy machinery skips it. Direct backing shares the title's bytes;
+    /// the twin is refreshed separately by `crate::heap_twin`.
     fn placed(placed: crate::inplace::Placed, start: u64, len: u64, window: bool) -> Shadow {
-        crate::host::name(&placed.buffer, || format!("title memory {start:#x}+{len:#x} in place"));
+        let backing = placed.backing;
+        crate::host::name(&placed.buffer, || match backing {
+            crate::inplace::PlacementBacking::TitleMemory => format!("title memory {start:#x}+{len:#x} in place"),
+            crate::inplace::PlacementBacking::HeapTwin => format!("graphics heap twin {start:#x}+{len:#x}"),
+        });
         let mut shadow = Shadow::new(placed.buffer, start as *mut u8, placed.gpu, start, len);
-        // Not a copy: not counted with them, and nothing asks what the
-        // title wrote there.
+        // Placed buffers use their own accounting and refresh paths.
         LIVE[0].fetch_sub(1, Ordering::Relaxed);
         LIVE[1].fetch_sub(len, Ordering::Relaxed);
         *shadow.watched.get_mut() = NOT_WATCHED;
         shadow.window = window;
-        shadow.place = Some((placed.heap, placed.bias));
+        shadow.place = Some(ShadowPlacement { _heap: placed.heap, bias: placed.bias, backing });
         shadow.place_keep = placed.keep;
-        crate::residency::direct_add(window, len);
+        crate::residency::placement_add(backing, window, len);
         shadow
     }
 
