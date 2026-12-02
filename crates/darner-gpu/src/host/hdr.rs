@@ -36,8 +36,8 @@ pub(crate) fn set_plane_color_space(color_space: Option<u32>) {
 }
 
 /// Host display HDR luminance `[min, max, max_full_frame]` in nits when
-/// `DARNER_HDR=1`, from `IDXGIOutput6::GetDesc1`, with fallbacks and an
-/// optional `DARNER_HDR_MAX_NITS` override.
+/// `DARNER_HDR=1` and the display is in HDR (`IDXGIOutput6::GetDesc1`), with
+/// fallbacks and an optional `DARNER_HDR_MAX_NITS` override.
 pub fn hdr_display_info() -> Option<[f32; 3]> {
     static INFO: std::sync::OnceLock<Option<[f32; 3]>> = std::sync::OnceLock::new();
     *INFO.get_or_init(|| {
@@ -57,31 +57,35 @@ pub fn hdr_display_info() -> Option<[f32; 3]> {
                 output.cast::<IDXGIOutput6>().ok()?.GetDesc1().ok()
             }
         };
-        let desc = query_output();
-        match &desc {
-            Some(d) => tracing::info!(
+        let Some(d) = query_output() else {
+            tracing::warn!("HDR: the display could not be asked about HDR; the game renders SDR");
+            return None;
+        };
+        tracing::info!(
+            color_space = d.ColorSpace.0,
+            min_nits = d.MinLuminance,
+            max_nits = d.MaxLuminance,
+            max_full_nits = d.MaxFullFrameLuminance,
+            "HDR display output queried via DXGI"
+        );
+        if d.ColorSpace != DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 {
+            tracing::warn!(
                 color_space = d.ColorSpace.0,
-                min_nits = d.MinLuminance,
-                max_nits = d.MaxLuminance,
-                max_full_nits = d.MaxFullFrameLuminance,
-                "HDR display output queried via DXGI"
-            ),
-            None => tracing::info!("HDR display output: DXGI query unavailable; using fallback luminance"),
+                "HDR: the display is not in HDR (turn on HDR in Windows for it); the game renders SDR"
+            );
+            return None;
         }
         let override_max = std::env::var("DARNER_HDR_MAX_NITS")
             .ok()
             .and_then(|v| v.trim().parse::<f32>().ok())
             .map(|n| n.clamp(200.0, 10_000.0));
-        let (min, mut max, mut max_full) = desc.map_or((0.001, 1000.0, 1000.0), |d| {
-            let min = if d.MinLuminance > 0.0 && d.MinLuminance.is_finite() { d.MinLuminance } else { 0.001 };
-            let max = if d.MaxLuminance > 100.0 && d.MaxLuminance.is_finite() { d.MaxLuminance } else { 1000.0 };
-            let max_full = if d.MaxFullFrameLuminance > 100.0 && d.MaxFullFrameLuminance.is_finite() {
-                d.MaxFullFrameLuminance
-            } else {
-                max
-            };
-            (min, max, max_full)
-        });
+        let min = if d.MinLuminance > 0.0 && d.MinLuminance.is_finite() { d.MinLuminance } else { 0.001 };
+        let mut max = if d.MaxLuminance > 100.0 && d.MaxLuminance.is_finite() { d.MaxLuminance } else { 1000.0 };
+        let mut max_full = if d.MaxFullFrameLuminance > 100.0 && d.MaxFullFrameLuminance.is_finite() {
+            d.MaxFullFrameLuminance
+        } else {
+            max
+        };
         if let Some(n) = override_max {
             max = n;
             max_full = max_full.min(n);
@@ -91,9 +95,10 @@ pub fn hdr_display_info() -> Option<[f32; 3]> {
 }
 
 /// The colour space for a swap chain of `format` showing a plane in
-/// `plane_color_space`: HDR10 (PQ, BT.2020) or scRGB only with `DARNER_HDR=1`.
+/// `plane_color_space`: HDR10 (PQ, BT.2020) or scRGB only with `DARNER_HDR=1`
+/// on a display in HDR.
 fn target_color_space(format: DXGI_FORMAT, plane_color_space: Option<u32>) -> DXGI_COLOR_SPACE_TYPE {
-    if !hdr_enabled() {
+    if hdr_display_info().is_none() {
         return DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
     }
     static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
