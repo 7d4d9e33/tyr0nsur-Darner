@@ -134,14 +134,14 @@ $settings = @{
     DARNER_WC_NO_BACK = '1'; DARNER_WC_NO_BACK_MIN_KB = '1024'
     # The title's page-mapping copies kept without Windows views (no cutscene freezes at scene cuts)
     DARNER_SOFT_VIEWS = 'copies'
-    # Textures: pool with no blocks made ahead, 32 ms a pass, no catch-up; auto selects on-demand levels for <=8 GiB budgets
-    DARNER_TEXTURE_POOL = '1'; DARNER_RIPE_BLOCKS = '0'; DARNER_TEXTURE_NO_WAIT = '1'; DARNER_TEXTURE_CATCHUP = '0'
-    DARNER_TEXTURE_STAGE_MS = '32'; DARNER_LEVELS_ON_DEMAND = 'auto'
+    # Textures: pool with no blocks made ahead, 24 ms a pass with catch-up, levels not on demand (as play mode, #205)
+    DARNER_TEXTURE_POOL = '1'; DARNER_RIPE_BLOCKS = '0'; DARNER_TEXTURE_NO_WAIT = '1'; DARNER_TEXTURE_CATCHUP = '1'
+    DARNER_TEXTURE_STAGE_MS = '24'; DARNER_LEVELS_ON_DEMAND = '0'
     # DARNER_POOL_SMALL at its default (textures of 64 KiB and less at 4 KiB multiples in the pool): the 64 KiB
     # placement was for device losses on an AMD card. On the RTX 5070 Ti the same ~18,000 textures took 1.52 GB
     # instead of 2.24 and the pool's blocks 2.8 GB instead of 3.9; no device loss in six minutes.
     # Small textures at 4 KiB. RTX 2060, Series S, one switch: about 10 fps to 13, about 800 MB less on the card (2026-11-28)
-    DARNER_PRELUDE_UPLOADS = '1'; DARNER_SHOW_NEW_LATER = '1'; DARNER_POOL_SMALL = '1'; DARNER_TABLED_REREAD = '1'
+    DARNER_PRELUDE_UPLOADS = '1'; DARNER_SHOW_NEW_LATER = '1'; DARNER_POOL_SMALL = '0'; DARNER_TABLED_REREAD = '1'
     DARNER_QUEUE_HOST_TEXTURES = '0'
     # Descriptor heaps' records
     DARNER_HEAP_SYNC_FIRST = '1'; DARNER_SYNC_IN_PLACE = '1'; DARNER_SPANS_QUICK = '1'; DARNER_SYNC_FINE = '1'
@@ -150,7 +150,7 @@ $settings = @{
     # from its PR #13); the layer's threads a frame waits for above normal priority (foxhound 0.2.0-pre.3). As `darner play`.
     DARNER_TEXSPK_PASS_MS = '8'; DARNER_PASSES_HOT = '1'; DARNER_HELPER_PRIORITY = '1'
     # Light without the title's ray tracing: an estimate of indirect light and of reflections
-    DARNER_AMBIENT = '0.8'; DARNER_AMBIENT_AIR = '1.5'; DARNER_AMBIENT_SPECULAR = '1'
+    DARNER_AMBIENT = '0.8'
     # Pixel programs keep the console's early depth test
     DARNER_EARLY_DEPTH = '1'
     # 默认跳过人脸重定位和热浪；人脸重定位的新 Wave32 路径由 PLAY_FACES_FIX 启用。
@@ -161,18 +161,13 @@ $settings = @{
     # Fewer makers on 16 GiB hosts reduce shader-build peak memory; `-More` can override.
     # Pipelines the library cannot hold are made again every start. The wait stays at 500 ms: at 50 ms a pass
     # a face needs is dropped.
-    DARNER_PIPELINE_LOWEST = '0'; DARNER_PIPELINE_WORKERS = $pipelineWorkers; DARNER_PIPELINE_SLOW = '0'
+    DARNER_PIPELINE_WORKERS = $pipelineWorkers
     # Memory stack (skornuta): unused texture slots given back, old allocators taken anew, small buffers packed
     DARNER_SLOT_EVICT = '1'
     DARNER_ALLOCATOR_TRIM = '1'
     DARNER_BUDGET_PACK = '1'
-    # Stalls while a scene streams (RTX 5090, 9800X3D, a drive through the city): new plain buffers made resident
-    # with no wait, texture blocks and textures still waited for (110,600 waits, 20.9 s, down to 1,200, 0.2 s); and
-    # the store of 64 KiB buffers made ahead refilled while the card is up to 95% full, 2,048 kept, at normal
-    # priority (at 70% it was never refilled once the textures had filled the card). Seconds with a frame over 100 ms
-    # went from 36% to 17% with the first and to 7% with both, in the same areas.
-    DARNER_WAIT_RESIDENT = 'textures'
-    DARNER_AHEAD_CARD_PCT = '95'; DARNER_BUFFERS_KEPT = '2048'; DARNER_AHEAD_NORMAL = '1'
+    # (Not DARNER_WAIT_RESIDENT, DARNER_AHEAD_CARD_PCT, DARNER_BUFFERS_KEPT or DARNER_AHEAD_NORMAL any more:
+    # `darner play` does not set them, and a player's GPU hang after 25 minutes had them on, #205.)
 }
 # PCs with 16 GB of RAM or less: the host copies of title memory are cut on a 1 MiB grid, and an ask without a
 # length (a root view) takes its 4 MiB cell from its own 256 KiB step on, not from the cell's start. Measured on an
@@ -264,8 +259,10 @@ elseif ($fpsWanted -ge 1000) {
     $settings.DARNER_FRAME_INTERVAL_MS = '0'; $settings.DARNER_TITLE_FPS = '59'
 }
 else { $settings.DARNER_FRAME_INTERVAL_MS = ([math]::Round(1000 / $fpsWanted, 3)).ToString([Globalization.CultureInfo]::InvariantCulture) }
+$asked = @{}   # switches the F1 menu or -More set: play mode's defaults never replace them
 foreach ($k in $menu.Keys) {
     if ($k -like 'DARNER_MENU_*') { continue }
+    $asked[$k] = $true
     if ($k -eq 'DARNER_TEXTURE_ROOM_PERCENT') { $settings.Remove('DARNER_FRAMEGEN_ROOM_RESERVE') }
     if ($menu[$k]) { $settings[$k] = $menu[$k] } else { $settings.Remove($k) }
 }
@@ -297,6 +294,7 @@ foreach ($item in $More) {
     }
 }
 foreach ($k in $moreSettings.Keys) {
+    $asked[$k] = $true
     if ($k -eq 'DARNER_TEXTURE_ROOM_PERCENT') { $settings.Remove('DARNER_FRAMEGEN_ROOM_RESERVE') }
     if ($moreSettings[$k]) { $settings[$k] = $moreSettings[$k] } else { $settings.Remove($k) }
 }
@@ -376,6 +374,13 @@ if (-not (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $darner) 'D3D12\
             exit 1
         }
     }
+}
+# Play mode's own defaults (`darner play-defaults`, play.rs's SETTINGS) under this start's options, the F1 menu's
+# choices and -More: the two ways in start the game alike and cannot drift apart again (#205).
+$defaults = & $darner play-defaults 2>$null
+if ($LASTEXITCODE -ne 0 -or -not $defaults) { throw "$darner play-defaults gave no settings: rebuild darner.exe" }
+foreach ($line in $defaults) {
+    if ("$line" -match '^(DARNER_[A-Z0-9_]+)=(.*)$' -and -not $asked.ContainsKey($Matches[1])) { $settings[$Matches[1]] = $Matches[2] }
 }
 $settings.DARNER_MENU_EXE = $Exe
 # The optional ReShade host has its own application directory. DXGI and its
