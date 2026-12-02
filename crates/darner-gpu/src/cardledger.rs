@@ -625,6 +625,14 @@ pub(crate) fn counting() -> bool {
     mode() != Mode::Off
 }
 
+/// The live bytes of each of the card's own kinds (every kind but
+/// [`Kind::Shared`]), for the stats panel; none while nothing is counted.
+pub(crate) fn on_card() -> Option<Vec<(Kind, u64)>> {
+    counting().then(|| {
+        NAMES.iter().filter(|(kind, _)| *kind != Kind::Shared).map(|&(kind, _)| (kind, LEDGER.rows[kind as usize].live.load(Relaxed))).collect()
+    })
+}
+
 /// One resource of `bytes` of kind `kind` was made. (For what has no object of
 /// the host to hang the count on; nothing needs it yet.)
 #[allow(dead_code)]

@@ -24,6 +24,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindow
 
 use super::font::{Canvas, Face, Rgb, border, bpp, layout_scale, s, shadow, text_px, theme, ui_scale};
 use super::{Host, HostList, transition};
+use crate::cardledger::Kind as CardKind;
 
 /// How often the numbers change.
 const EVERY: Duration = Duration::from_millis(500);
@@ -39,6 +40,103 @@ const HISTORY: usize = 240;
 /// What each graph shows, written in its corner.
 const GRAPH_NAMES: [&str; GRAPHS] = ["FPS/60", "CPU", "RAM/PC", "VRAM"];
 const GRAPH_COLOURS: [Rgb; GRAPHS] = [theme::CYAN, theme::PINK, theme::AMBER, theme::MINT];
+
+/// The VRAM bar's parts under this many bytes are joined into [`OTHER`].
+const PIECE_LEAST: u64 = 100 << 20;
+/// The most lines of the VRAM bar's key.
+const KEY_LINES: u32 = 2;
+/// The short names of the joined small parts, and of what DXGI says is used past the
+/// ledger's sum (the driver's own, what DLSS makes inside itself).
+const OTHER: &str = "OTH";
+const DRIVER: &str = "DRV";
+
+/// The VRAM bar's short name and colour of a kind of the card's memory.
+fn look(kind: CardKind) -> (&'static str, Rgb) {
+    use CardKind as K;
+    match kind {
+        K::TextureBlockUsed => ("TEX", theme::CYAN),
+        K::TextureCommitted => ("TXC", (70, 160, 255)),
+        K::TiledTexture => ("TIL", (140, 210, 235)),
+        K::TextureBlockSpare | K::TextureBlockSlack => ("TXS", (90, 140, 165)),
+        K::RenderTarget => ("RT", theme::PINK),
+        K::DepthTarget => ("DS", (200, 120, 255)),
+        K::UavTexture => ("UAV", (255, 150, 220)),
+        K::TwinTexture => ("TWN", (205, 110, 190)),
+        K::AliasHeap => ("ALI", (235, 130, 180)),
+        K::SwapChain => ("SWP", (170, 155, 255)),
+        K::Streamline => ("SL", (150, 215, 60)),
+        K::BufferCopy | K::BufferCopyMapped => ("BUF", theme::AMBER),
+        K::BeforeTwin => ("BTW", (215, 165, 110)),
+        K::Window | K::WindowMapped => ("WIN", (255, 140, 70)),
+        K::PagedTiles => ("PGT", (245, 215, 120)),
+        K::PagedSpare => ("PGS", (165, 145, 105)),
+        K::AheadStore => ("AHD", (225, 185, 140)),
+        K::AccelStructure => ("BVH", theme::MINT),
+        K::RtArena => ("RTA", (70, 205, 145)),
+        K::RtScratch => ("RTS", (160, 240, 205)),
+        K::RtLeaseSpare => ("RTL", (100, 155, 130)),
+        K::Scratch => ("SCR", (255, 230, 100)),
+        K::UavPool => ("UVP", (170, 160, 105)),
+        K::Indirect => ("IND", (255, 200, 165)),
+        K::DescriptorHeap => ("DSC", (200, 190, 160)),
+        K::External => ("EXT", theme::LABEL),
+        K::OtherMapped | K::OtherLocal | K::Shared => (OTHER, theme::MUTED),
+    }
+}
+
+const DRIVER_COLOUR: Rgb = (125, 118, 145);
+
+/// A part of the VRAM bar: its short name, bytes and colour.
+#[derive(Clone, Debug, PartialEq)]
+struct Piece {
+    name: &'static str,
+    bytes: u64,
+    color: Rgb,
+}
+
+/// The VRAM bar's parts: the ledger's kinds (`kinds`) by short name, and what DXGI says is
+/// `used` past their sum; largest first, those under [`PIECE_LEAST`] joined into [`OTHER`]
+/// at the end.
+fn pieces(kinds: &[(CardKind, u64)], used: u64) -> Vec<Piece> {
+    let mut all: Vec<Piece> = Vec::new();
+    for &(kind, bytes) in kinds {
+        let (name, color) = look(kind);
+        match all.iter_mut().find(|p| p.name == name) {
+            Some(p) => p.bytes += bytes,
+            None => all.push(Piece { name, bytes, color }),
+        }
+    }
+    let sum: u64 = all.iter().map(|p| p.bytes).sum();
+    all.push(Piece { name: DRIVER, bytes: used.saturating_sub(sum), color: DRIVER_COLOUR });
+    let (mut out, small): (Vec<Piece>, Vec<Piece>) = all.into_iter().partition(|p| p.name != OTHER && p.bytes >= PIECE_LEAST);
+    out.sort_by(|a, b| b.bytes.cmp(&a.bytes).then(a.name.cmp(b.name)));
+    let other: u64 = small.iter().map(|p| p.bytes).sum();
+    if other > 0 {
+        out.push(Piece { name: OTHER, bytes: other, color: theme::MUTED });
+    }
+    out
+}
+
+/// The VRAM bar's key: each part's short name and GB in its colour, in the bar's order, in
+/// at most [`KEY_LINES`] lines of [`COLUMNS`] characters; what does not fit is left out.
+fn key(pieces: &[Piece]) -> Vec<StatRow> {
+    let mut lines: Vec<Vec<(String, Rgb)>> = vec![Vec::new()];
+    let mut used = 0;
+    for piece in pieces {
+        let text = format!("{} {:.1}", piece.name, piece.bytes as f64 / (1u64 << 30) as f64);
+        let wide = text.len() + if used == 0 { 0 } else { 2 };
+        if used + wide > COLUMNS as usize {
+            if lines.len() == KEY_LINES as usize {
+                break;
+            }
+            lines.push(Vec::new());
+            used = 0;
+        }
+        used += text.len() + if used == 0 { 0 } else { 2 };
+        lines.last_mut().expect("a line").push((text, piece.color));
+    }
+    lines.into_iter().filter(|l| !l.is_empty()).map(StatRow::Key).collect()
+}
 
 /// The texts are put into one of these in turn: the card reads the others,
 /// at most half a second old.
@@ -120,7 +218,7 @@ enum Kind {
 /// The stats panel's width at 100%, and the most rows it shows (every part on): rows of a
 /// name and a number, rows of smaller text, and lines between parts.
 const STATS_WIDTH: u32 = 264;
-const STATS_MOST: (u32, u32, u32) = (21, 6, 7);
+const STATS_MOST: (u32, u32, u32) = (21, 6 + KEY_LINES, 7);
 
 /// The biggest picture of a box of `kind` at `pct` percent, in pixels: its buffers are that
 /// big, and what is drawn of it may be less high.
@@ -131,7 +229,8 @@ fn box_size(kind: Kind, pct: u32) -> (u32, u32) {
             let m = stats_measures(pct);
             let (rows, small, dividers) = STATS_MOST;
             let graphs = m.divider + GRAPHS as u32 * (m.graph + m.graph_gap) - m.graph_gap;
-            (m.width, m.top + rows * m.step + small * m.small_step + dividers * m.divider + graphs + m.bottom)
+            let vram_bar = m.graph + m.graph_gap;
+            (m.width, m.top + rows * m.step + small * m.small_step + dividers * m.divider + vram_bar + graphs + m.bottom)
         }
         Kind::Notice(columns, lines) => {
             let (_, top, _, step) = notice_measures(pct);
@@ -291,6 +390,10 @@ enum StatRow {
     Line(String),
     /// A line between two parts.
     Divider,
+    /// The VRAM bar: its parts left to right across `whole` bytes, and where the budget lies.
+    Bar { pieces: Vec<Piece>, whole: u64, budget: u64 },
+    /// A line of the VRAM bar's key: each part's short name and size, in its colour.
+    Key(Vec<(String, Rgb)>),
 }
 
 fn metric(label: &str, value: String, color: Rgb) -> StatRow {
@@ -333,6 +436,8 @@ struct Numbers {
     budget: u64,
     used: u64,
     shared: u64,
+    /// The card ledger's live bytes by kind (`crate::cardledger::on_card`).
+    card: Option<Vec<(CardKind, u64)>>,
     console: &'static str,
     build: String,
     /// The size the scene is drawn at under DLSS, and the size shown.
@@ -390,11 +495,19 @@ fn rows(n: &Numbers, parts: Parts) -> Vec<StatRow> {
     if parts.memory {
         // Video memory near its budget shows in the warning colour.
         let vram = if n.budget > 0 && n.used as f64 > n.budget as f64 * 0.85 { theme::CORAL } else { theme::TEXT };
-        groups.push(vec![
+        let mut group = vec![
             metric("GAME RAM", format!("{:.1} GB", gb(n.private)), theme::TEXT),
             metric("VRAM", format!("{:.1}/{:.1} GB", gb(n.used), gb(n.budget)), vram),
-            metric("SHARED", format!("{:.1} GB", gb(n.shared)), theme::MUTED),
-        ]);
+        ];
+        if let Some(kinds) = &n.card {
+            let pieces = pieces(kinds, n.used);
+            let whole = pieces.iter().map(|p| p.bytes).sum::<u64>().max(n.budget).max(n.used);
+            let key = key(&pieces);
+            group.push(StatRow::Bar { pieces, whole, budget: n.budget });
+            group.extend(key);
+        }
+        group.push(metric("SHARED", format!("{:.1} GB", gb(n.shared)), theme::MUTED));
+        groups.push(group);
     }
     if parts.cpu {
         // Little free memory shows in the note's colour.
@@ -461,6 +574,7 @@ fn numbers(c: [f64; COUNTERS], ms: f64, worst: f64, cost: f64, pc: Pc, output: (
         budget,
         used,
         shared,
+        card: crate::cardledger::on_card(),
         console,
         build: env!("DARNER_BUILD").to_owned(),
         scene: dlss.map(|(_, scene, ..)| scene),
@@ -528,8 +642,9 @@ fn stats_places(rows: &[StatRow], graphs: bool, pct: u32) -> StatsPlaces {
         tops.push(y);
         y += match row {
             StatRow::Metric { small: false, .. } => m.step,
-            StatRow::Metric { small: true, .. } | StatRow::Line(_) => m.small_step,
+            StatRow::Metric { small: true, .. } | StatRow::Line(_) | StatRow::Key(_) => m.small_step,
             StatRow::Divider => m.divider,
+            StatRow::Bar { .. } => m.graph + m.graph_gap,
         };
     }
     let mut graph_tops = Vec::new();
@@ -580,6 +695,41 @@ fn render_stats(rows: &[StatRow], graphs: Option<&[Vec<f32>]>, pct: u32) -> Opti
                 c.text(left, y as i32, text, face, theme::MUTED, shade);
             }
             StatRow::Divider => c.fill_rect(m.pad, y + m.divider_at, w - m.pad, y + m.divider_at + line, theme::DIVIDER),
+            StatRow::Bar { pieces, whole, budget } => {
+                let (x0, x1) = (m.pad, w - m.pad);
+                let across = u64::from(x1 - x0);
+                let whole = (*whole).max(1);
+                c.fill_rect(x0, y, x1, y + m.graph, theme::GRAPH_BG);
+                let face = Face::mono(text_px(9, pct), true);
+                let mut at = x0;
+                for piece in pieces {
+                    let wide = ((piece.bytes * across + whole / 2) / whole).max(1) as u32;
+                    let end = (at + wide).min(x1);
+                    if at >= end {
+                        break;
+                    }
+                    // A line of the background between two parts.
+                    let right = if end - at > 2 { end - line.max(1) } else { end };
+                    c.fill_rect(at, y, right, y + m.graph, piece.color);
+                    if c.text_width(piece.name, face) + 2 <= (right - at) as i32 {
+                        c.text(at as i32 + 2, y as i32, piece.name, face, theme::BG, 0);
+                    }
+                    at = end;
+                }
+                if *budget > 0 && *budget < whole {
+                    let mark = x0 + (*budget * across / whole) as u32;
+                    c.fill_rect(mark, y, (mark + line).min(x1), y + m.graph, theme::TEXT);
+                }
+            }
+            StatRow::Key(items) => {
+                let face = Face::mono(m.small_face, false);
+                let gap = c.text_width("  ", face);
+                let mut x = left;
+                for (text, color) in items {
+                    c.text(x, y as i32, text, face, *color, shade);
+                    x += c.text_width(text, face) + gap;
+                }
+            }
         }
     }
     if let Some(history) = graphs {
@@ -1471,7 +1621,13 @@ mod tests {
                         let wide = c.text_width(text, Face::mono(m.small_face, false));
                         assert!(wide <= room, "{text}: {wide} of {room} pixels at {pct}%");
                     }
-                    StatRow::Divider => {}
+                    StatRow::Key(items) => {
+                        let face = Face::mono(m.small_face, false);
+                        let gaps = c.text_width("  ", face) * (items.len() as i32 - 1);
+                        let wide = items.iter().map(|(text, _)| c.text_width(text, face)).sum::<i32>() + gaps;
+                        assert!(wide <= room, "{items:?}: {wide} of {room} pixels at {pct}%");
+                    }
+                    StatRow::Divider | StatRow::Bar { .. } => {}
                 }
             }
         }
@@ -1491,6 +1647,19 @@ mod tests {
             budget: 48 << 30,
             used: 47 << 30,
             shared: 99 << 30,
+            card: Some(vec![
+                (CardKind::TextureBlockUsed, 12 << 30),
+                (CardKind::RenderTarget, 9 << 30),
+                (CardKind::BufferCopy, 8 << 30),
+                (CardKind::AccelStructure, 6 << 30),
+                (CardKind::DepthTarget, 3 << 30),
+                (CardKind::UavTexture, 2 << 30),
+                (CardKind::Scratch, 1 << 30),
+                (CardKind::SwapChain, 1 << 30),
+                (CardKind::Window, 1 << 30),
+                (CardKind::TextureBlockSpare, 1 << 30),
+                (CardKind::Indirect, 50 << 20),
+            ]),
             console: "SERIES X",
             build: "v2026.11.30.01-123-and-more-than-fits".to_owned(),
             scene: Some([3840, 2160]),
@@ -1517,6 +1686,8 @@ mod tests {
                     StatRow::Metric { label, .. } => label.clone(),
                     StatRow::Line(text) => format!("LINE {}", text.len()),
                     StatRow::Divider => "-".to_owned(),
+                    StatRow::Bar { .. } => "BAR".to_owned(),
+                    StatRow::Key(_) => "KEY".to_owned(),
                 })
                 .collect()
         };
@@ -1525,7 +1696,10 @@ mod tests {
         assert_eq!(labels(Parts { game: true, ..NONE }), ["CONSOLE", "BUILD"]);
         assert_eq!(labels(Parts { picture: true, ..NONE }), ["SCENE", "OUTPUT", "DLSS", "FRAME GEN 6X", "RAY TRACING"]);
         assert_eq!(labels(Parts { gpu: true, ..NONE }), ["GPU BUSY", "WAITS FOR GPU", "DRAWS", "DROPPED"]);
-        assert_eq!(labels(Parts { memory: true, ..NONE }), ["GAME RAM", "VRAM", "SHARED"]);
+        assert_eq!(labels(Parts { memory: true, ..NONE }), ["GAME RAM", "VRAM", "BAR", "KEY", "KEY", "SHARED"]);
+        // Without the card ledger, no bar.
+        let plain = rows(&Numbers { card: None, ..fullest() }, Parts { memory: true, ..NONE });
+        assert_eq!(plain.len(), 3);
         assert_eq!(labels(Parts { cpu: true, ..NONE }), ["CPU GAME", "CPU PC", "FREE RAM", "RAM + PAGE FILE LEFT", "SHADERS"]);
         assert_eq!(labels(Parts { specs: true, ..NONE }), ["LINE 40"; 4]);
         assert_eq!(labels(Parts { cost: true, ..NONE }), ["THIS PANEL"]);
@@ -1548,6 +1722,41 @@ mod tests {
         assert_eq!(colour(&calm, "DROPPED"), Some(theme::MINT));
         assert_eq!(colour(&calm, "VRAM"), Some(theme::TEXT));
         assert_eq!(colour(&calm, "FREE RAM"), Some(theme::AMBER));
+    }
+
+    /// The VRAM bar: kinds of one short name together, what DXGI says past the ledger as
+    /// DRV, largest first, the small ones joined at the end; its key in at most two lines.
+    #[test]
+    fn the_vram_bar_goes_largest_first() {
+        let names = |p: &[Piece]| p.iter().map(|p| (p.name, p.bytes >> 20)).collect::<Vec<_>>();
+        let kinds = [
+            (CardKind::RenderTarget, 1 << 30),
+            (CardKind::TextureBlockUsed, 3 << 30),
+            (CardKind::BufferCopy, 300 << 20),
+            (CardKind::BufferCopyMapped, 200 << 20),
+            (CardKind::Indirect, 60 << 20),
+            (CardKind::OtherLocal, 150 << 20),
+            (CardKind::Scratch, 0),
+        ];
+        let used = (5 << 30) + (10 << 20);
+        let p = pieces(&kinds, used);
+        assert_eq!(names(&p), [("TEX", 3072), ("RT", 1024), ("BUF", 500), (DRIVER, 324), (OTHER, 210)]);
+        assert_eq!(p.iter().map(|p| p.bytes).sum::<u64>(), used);
+        // A ledger past DXGI's figure gives no DRV.
+        assert!(pieces(&kinds, 1 << 30).iter().all(|p| p.name != DRIVER));
+        let told: Vec<(String, Rgb)> = key(&p)
+            .into_iter()
+            .flat_map(|row| match row {
+                StatRow::Key(items) => items,
+                other => panic!("not a key: {other:?}"),
+            })
+            .collect();
+        let texts: Vec<&str> = told.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(texts, ["TEX 3.0", "RT 1.0", "BUF 0.5", "DRV 0.3", "OTH 0.2"]);
+        assert!(told.iter().zip(&p).all(|((_, c), p)| *c == p.color));
+        let many: Vec<Piece> = (0..20).map(|_| Piece { name: "TEX", bytes: 10 << 30, color: theme::CYAN }).collect();
+        assert_eq!(key(&many).len(), KEY_LINES as usize);
+        rows_fit(&key(&many));
     }
 
     /// The fullest panel fits its box at every scale: each row across it, and all of them
