@@ -198,6 +198,16 @@ const SETTINGS: &[(&str, &str)] = &[
     // to a point on every card, Series S and X, RT on and off (#4028 #4055
     // #4012 #4024 #4038 #4058; none on .29.05), the fault the UNIFIED_ALIAS
     // note in shadow.rs describes. Their gain was 1 fps.
+    // A contributor's performance settings (CREDITS.md, the "scarlett" branch): the graphics-heap
+    // twin, 256-byte constant buffers at level 1, the watched write sites and shared texture copies.
+    // Native 1440p DLAA city flights, RTX 5070, 2026-12-02: 16.3 fps against 14.1 (+15 %), the
+    // same flicker counts, no deaths in 8 runs. Level 2 of CBV_ALIGN stays off (two deaths: the
+    // title's material heap ran out). Not his SUBMIT_SPLIT=1 / PRESENT_QUEUE=1 / TITLE_AFFINITY:
+    // +0.4 fps more, and split sending is still a suspect of the rainbow textures.
+    ("DARNER_HEAP_TWIN", "1"),
+    ("DARNER_CBV_ALIGN", "1"),
+    ("DARNER_WRITE_SITES", "auto"),
+    ("DARNER_ALIAS_SHARE", "1"),
 ];
 
 /// Settings a start keeps from its surroundings; every other
