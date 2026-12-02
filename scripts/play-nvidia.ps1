@@ -269,6 +269,13 @@ foreach ($k in $menu.Keys) {
     if ($k -eq 'DARNER_TEXTURE_ROOM_PERCENT') { $settings.Remove('DARNER_FRAMEGEN_ROOM_RESERVE') }
     if ($menu[$k]) { $settings[$k] = $menu[$k] } else { $settings.Remove($k) }
 }
+# F1's RAY TRACING row, as darner.exe play does it (play.rs): one of the two switches, over older
+# lines. Left out here, the choice never reached the game and the row showed nothing (#155).
+if ($menu['DARNER_MENU_RT'] -in 'off', 'software', 'hardware') {
+    $settings.Remove('DARNER_BVH_BUILDER'); $settings.Remove('DARNER_HW_RT')
+    if ($menu['DARNER_MENU_RT'] -eq 'software') { $settings.DARNER_BVH_BUILDER = '1' }
+    elseif ($menu['DARNER_MENU_RT'] -eq 'hardware') { $settings.DARNER_HW_RT = '1' }
+}
 # -More: a hashtable from a PowerShell window, or NAME=VALUE strings where one cannot be written
 # (Steam's launch options, and anything else that starts this with -File, hand the arguments over
 # as they were typed).
@@ -332,6 +339,7 @@ if ($ForceMfg -and $settings.DARNER_DLSS -eq '1') {
 }
 $settings.DARNER_MENU_FRAMEGEN = if ($settings.DARNER_FRAMEGEN -eq '1' -or $settings.DARNER_FSR_FRAMEGEN -in '1', '4') { [string]$settings.DARNER_FRAMEGEN_X } else { '0' }
 $settings.DARNER_MENU_FG_TYPE = $FgType
+$settings.DARNER_MENU_RT = if ($settings.DARNER_HW_RT -eq '1') { 'hardware' } elseif ($settings.DARNER_BVH_BUILDER -eq '1') { 'software' } else { 'off' }
 $settings.DARNER_MENU_FPS = [string]$fpsWanted
 $settings.DARNER_MENU_FILE = $menuFile
 $settings.DARNER_MENU_PLAY = $MyInvocation.MyCommand.Path
