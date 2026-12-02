@@ -8049,6 +8049,11 @@ impl Shadow {
     }
 
     fn refresh_as(self: &Arc<Self>, list: &HostList, address: u64, len: u64, read: Option<crate::winreads::Kind>) {
+        // Placed in the graphics heap's twin (`crate::heap_twin`): brought up
+        // to date before each submission, whole.
+        if self.place.is_some() && crate::heap_twin::contains(self.start, self.len) {
+            return;
+        }
         let len = len.min(self.start + self.len - address);
         if let Some(kind) = read
             && self.window

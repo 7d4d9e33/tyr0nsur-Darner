@@ -1078,7 +1078,7 @@ For logs and tests:
 
 </details>
 
-<details><summary><b>Copies and buffers</b> (126 settings)</summary>
+<details><summary><b>Copies and buffers</b> (127 settings)</summary>
 
 | Setting | Values | Default | What it does | Performance |
 | --- | --- | --- | --- | --- |
@@ -1116,6 +1116,7 @@ For logs and tests:
 | `DARNER_GUARD_HOT` | a number of ms | off (not set) | *Advanced.* A block of memory the game writes again and again is left unguarded for this long, so it does not fault on every write. Nothing is missed: it is copied at each refresh while open. | Not measured. |
 | `DARNER_GUARD_REST` | microseconds; 0 = off | 3000 microseconds | *Advanced.* A block the game just opened by writing is left open this long before it is guarded again, since the game usually keeps writing it. | Not measured. |
 | `DARNER_HEAP_HOOKS` | 1 = on | off (not set) | *Advanced.* The game's writes into its descriptor heap are hooked when it loads, so each write says which slots it changed, instead of the heap being watched and compared block by block. | Not measured. |
+| `DARNER_HEAP_TWIN` | 0, 1 (0 = off) | off (not set) | *Advanced.* Experimental. The game's graphics heap is kept as ordinary memory that Windows watches for writes, with a copy of most of it in the graphics card's memory; what the game wrote is copied into it before each submission, and the card reads and writes that copy. Shaders' writes there are never copied back. Only for the known game build. Turn it off if the picture breaks (faces, hair, water, flicker). | Not measured here; its author measured frames of 71 ms becoming 59 ms on an RTX 5080 (Series X profile, 1440p). Uses about 174 MB more graphics memory, which needs Resizable BAR. |
 | `DARNER_INPLACE` | 0, 1, 2, 3 (0 = off) | 0 (off) | *Advanced.* Lets the card use some of the game's memory directly instead of keeping a copy of it: 1 for memory outside buffers, 2 for buffers too, 3 and up only where the copy would otherwise sit in system memory. Experimental; do not combine 2 with the relay (on by default). | Not measured; locks the used pages in RAM (up to DARNER_INPLACE_MB). |
 | `DARNER_INPLACE_MB` | a number of MB | 4096 MB (only with DARNER_INPLACE) | *Advanced.* The most game memory used in place at once with DARNER_INPLACE. Using memory in place locks it into RAM, also parts the game never touched. | Higher can use more RAM. |
 | `DARNER_INPLACE_VIEW` | 0, 1, 2 (0 = off) | 0 (off) | *Advanced.* Lets the card use the game's mapped-page memory directly where its copy would otherwise sit in system memory: 1 for memory outside buffers, 2 for buffers too. Experimental. | Not measured. |

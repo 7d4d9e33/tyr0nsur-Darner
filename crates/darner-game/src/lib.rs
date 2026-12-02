@@ -24,6 +24,20 @@ pub struct KnownBuild {
     pub required_files: &'static [RequiredFile],
     /// Checked offsets for the keyboard prompt hook.
     pub key_prompts: prompts::HookOffsets,
+    /// The title's graphics heap, for `DARNER_HEAP_TWIN` (`None`: not known
+    /// for this build, the switch does nothing).
+    pub graphics_heap: Option<GraphicsHeap>,
+}
+
+/// How the title asks for its graphics heap: one reservation below 4 GiB of
+/// `total` bytes with allocation type `kind`, later split into parts whose
+/// first `prefix` bytes (the heap's first two parts) stay as they are and
+/// whose rest gets the twin in the card's memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GraphicsHeap {
+    pub total: usize,
+    pub prefix: usize,
+    pub kind: u32,
 }
 
 /// A file of the package that the build needs, relative to its folder
@@ -110,6 +124,10 @@ pub const KNOWN_BUILDS: &[KnownBuild] = &[KnownBuild {
         movie_address_builder: prompts::PointerOffset(0x62f_3388),
         string_assign: prompts::CodeOffset(0xeb_ba60),
     },
+    // 185 MB in five parts; the first two (10 MB and 1 MB) keep their
+    // treatment, the last three are the transient pool, the per-frame arenas
+    // and the constant heaps the card reads.
+    graphics_heap: Some(GraphicsHeap { total: 0xb90_0000, prefix: 0xb0_0000, kind: 0x4_2000 }),
 }];
 
 /// What is wrong with a package's required files: those not there, and
@@ -160,6 +178,11 @@ mod tests {
             for patch in build.patches {
                 assert!(!patch.write.is_empty(), "{}", patch.name);
                 assert_eq!(patch.expect.len(), patch.write.len(), "{}", patch.name);
+            }
+            if let Some(heap) = build.graphics_heap {
+                // Whole 64 KiB pages below 4 GiB, the twin's part not empty.
+                assert!(heap.prefix < heap.total && heap.total <= u32::MAX as usize, "{heap:?}");
+                assert!(heap.total.is_multiple_of(64 << 10) && heap.prefix.is_multiple_of(64 << 10), "{heap:?}");
             }
         }
         assert!(identify("00").is_none());

@@ -708,6 +708,13 @@ pub fn run(
     } else if execute {
         println!("prompts        gamepad pictures: CONTROLS is not KEYBOARD and MOUSE AND KEYBOARD is off");
     }
+    // The known build's graphics heap, for `DARNER_HEAP_TWIN=1` (experimental,
+    // off by default): with the switch off, or for another build, nothing
+    // changes (`darner-gpu`'s `heap_twin`).
+    #[cfg(windows)]
+    if execute && let Some(heap) = build.and_then(|b| b.graphics_heap) {
+        darner_hle::heap_twin_layout(heap.total, heap.prefix, heap.kind);
+    }
     if execute {
         let size = image.info().size_of_image as usize;
         // SAFETY: the image stays mapped, and nothing of it has run yet.
