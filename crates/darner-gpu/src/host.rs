@@ -19580,7 +19580,7 @@ impl Host {
                 width,
                 height,
                 format,
-                color_space: DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
+                color_space: hdr::new_swap_chain(),
                 buffers: BUFFERS,
                 copy,
                 ahead: Vec::new(),

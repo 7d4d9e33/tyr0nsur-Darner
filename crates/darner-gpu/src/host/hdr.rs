@@ -16,8 +16,7 @@ use super::host;
 
 /// Whether HDR presentation is opted in (`DARNER_HDR=1`).
 pub(crate) fn hdr_enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("DARNER_HDR").is_some_and(|v| v == "1"))
+    crate::asked_for!("DARNER_HDR")
 }
 
 /// The swap chain shows an HDR colour space (PQ or scRGB).
@@ -159,7 +158,8 @@ pub(crate) enum DisplayHdr {
 }
 
 /// What the first output's display can do and does about HDR: Windows'
-/// advanced colour state of the display (`DisplayConfigGetDeviceInfo`), and
+/// advanced colour state of the display (`DisplayConfigGetDeviceInfo`, live,
+/// where DXGI's colour space keeps what it was when it was first asked), and
 /// its peak from DXGI. Asked again at most every 2 seconds, so a change in
 /// Windows shows while the menu is open.
 pub(crate) fn display_hdr() -> DisplayHdr {
@@ -178,9 +178,6 @@ pub(crate) fn display_hdr() -> DisplayHdr {
 fn ask_display_hdr() -> DisplayHdr {
     use windows::Win32::Devices::Display::*;
     let Some(desc) = output_desc() else { return DisplayHdr::Unknown };
-    if desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 {
-        return DisplayHdr::On(desc.MaxLuminance.max(0.0).round() as u32);
-    }
     let name = |n: &[u16]| n[..n.iter().position(|&c| c == 0).unwrap_or(n.len())].to_vec();
     let wanted = name(&desc.DeviceName);
     let (mut paths, mut modes) = (0u32, 0u32);
@@ -215,8 +212,14 @@ fn ask_display_hdr() -> DisplayHdr {
         }
         // SAFETY: the union's only member.
         let bits = unsafe { colour.Anonymous.Anonymous._bitfield };
-        // bit 0: advanced colour supported
-        return if bits & 1 != 0 { DisplayHdr::Off } else { DisplayHdr::Unable };
+        // bit 0: advanced colour supported; 1: enabled; 2: wide colour
+        // enforced (Windows' colour management on an SDR display, not HDR).
+        let (supported, enabled, wide_only) = (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0);
+        return match (supported, enabled && !wide_only) {
+            (_, true) => DisplayHdr::On(desc.MaxLuminance.max(0.0).round() as u32),
+            (true, false) => DisplayHdr::Off,
+            (false, false) => DisplayHdr::Unable,
+        };
     }
     DisplayHdr::Unknown
 }
@@ -248,8 +251,14 @@ fn target_color_space(format: DXGI_FORMAT, plane_color_space: Option<u32>) -> DX
 
 /// Drops the HDR state of a swap chain whose format changed.
 pub(super) fn reset(color_space: &mut DXGI_COLOR_SPACE_TYPE) {
-    *color_space = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+    *color_space = new_swap_chain();
+}
+
+/// The colour space a new swap chain is in (SDR), and no HDR shown until one
+/// is set on it.
+pub(super) fn new_swap_chain() -> DXGI_COLOR_SPACE_TYPE {
     HDR_ACTIVE.store(false, Ordering::Relaxed);
+    DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709
 }
 
 /// Sets the colour space of `swap_chain` (of `format`, now in `color_space`)
@@ -271,14 +280,20 @@ pub(super) fn show_color_space(swap_chain: &IDXGISwapChain3, color_space: &mut D
             );
             tracing::info!(color_space = want.0, format = format.0, support, frame, "swap chain color space set");
         }
-        Err(e) => tracing::warn!(
-            error = %e,
-            color_space = want.0,
-            format = format.0,
-            support,
-            frame,
-            "swap chain color space not set"
-        ),
+        Err(e) => {
+            static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !WARNED.swap(true, Ordering::Relaxed) {
+                tracing::warn!(
+                    error = %e,
+                    color_space = want.0,
+                    format = format.0,
+                    support,
+                    frame,
+                    "swap chain color space not set (asked again each present, said once)"
+                );
+            }
+            return;
+        }
     }
     *color_space = want;
 }
