@@ -1180,6 +1180,66 @@ fn fetch(to: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Where new builds are posted: the exe is not attached to releases (the
+/// repository host's download quota), only announced there.
+const DOWNLOAD_AT: &str = "https://fluxer.gg/tvbi7U5D";
+/// The newest release's tag, from the repository host's public API (no file is downloaded).
+const LATEST_RELEASE_API: &str = "https://codefloe.com/api/v1/repos/TrustNo1/Darner/releases/latest";
+
+/// The release tag a build name stands on: `v2026.12.02.01-3` (three commits
+/// after the tag) is `v2026.12.02.01`; a name that is no release tag (a
+/// commit, a test build) has none, and is never told to update.
+fn release_of(build: &str) -> Option<&str> {
+    let (tag, since) = build.split_once('-').unwrap_or((build, "0"));
+    if since.is_empty() || !since.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let digits = tag.strip_prefix('v')?;
+    let parts: Vec<&str> = digits.split('.').collect();
+    (parts.len() == 4 && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))).then_some(tag)
+}
+
+/// Whether `latest` (a release tag) is newer than the release `build` stands on.
+/// Tags are `vYYYY.MM.DD.NN` with fixed widths, so they compare as text.
+fn newer_release<'a>(build: &str, latest: &'a str) -> Option<&'a str> {
+    let ours = release_of(build)?;
+    let theirs = release_of(latest)?;
+    (theirs.len() == ours.len() && theirs > ours).then_some(theirs)
+}
+
+/// The `tag_name` of the API's release JSON.
+fn tag_name(json: &str) -> Option<&str> {
+    let at = json.find("\"tag_name\"")? + "\"tag_name\"".len();
+    let rest = json[at..].trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
+    Some(&rest[..rest.find('"')?])
+}
+
+/// Looks up the newest release in the background while the game starts, and when it is
+/// newer than this build says so in the console and at the top of the picture (the start
+/// notice is put together at the first frame, long after the answer comes). One small
+/// request for the release's name, with Windows' own curl.exe and a 5 s limit; nothing is
+/// downloaded or sent but the request. `DARNER_UPDATE_CHECK=0` turns it off.
+fn check_for_update() {
+    if std::env::var("DARNER_UPDATE_CHECK").is_ok_and(|v| v.trim() == "0") || release_of(darner_hle::start_notice::BUILD).is_none() {
+        return;
+    }
+    std::thread::spawn(|| {
+        let mut curl = std::process::Command::new("curl.exe");
+        curl.args(["-s", "-f", "--max-time", "5", "-H", "Accept: application/json", LATEST_RELEASE_API]);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            curl.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        let Ok(out) = curl.stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output() else { return };
+        let json = String::from_utf8_lossy(&out.stdout);
+        let Some(newer) = tag_name(&json).and_then(|latest| newer_release(darner_hle::start_notice::BUILD, latest)) else { return };
+        println!("A newer Darner is out: {newer} (this is {}). Get it from {DOWNLOAD_AT}", darner_hle::start_notice::BUILD);
+        let line = format!("NEW VERSION {newer} IS OUT: {}", DOWNLOAD_AT.trim_start_matches("https://").to_ascii_uppercase());
+        darner_hle::start_notice::add(&[&line]);
+    });
+}
+
 /// `darner get-dlss`.
 pub(crate) fn get_dlss() -> Result<()> {
     let to = nvidia_home()?;
@@ -1864,6 +1924,7 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
         std::fs::canonicalize(&exe).map_or(exe, |canonical| without_verbatim_prefix(&canonical));
 
     check_shader_model()?;
+    check_for_update();
     if let Some((ram, files)) = darner_hle::streamline::ram_and_page_files()
         && let Some(warning) = memory_warning(ram, &files)
     {
@@ -2172,6 +2233,26 @@ mod tests {
 
     /// An older settings file loses its engine switches once (if the player says yes) and
     /// keeps every other line; a file of this version is left as it is.
+    /// The update check: only a release build is told, only of a newer release, and the
+    /// API's JSON is read for its tag.
+    #[test]
+    fn the_update_check_names_only_a_newer_release() {
+        assert_eq!(release_of("v2026.12.02.01"), Some("v2026.12.02.01"));
+        assert_eq!(release_of("v2026.12.02.01-3"), Some("v2026.12.02.01"));
+        assert_eq!(release_of("bf4cc762"), None);
+        assert_eq!(release_of("v2026.12.01.01-test"), None);
+        assert_eq!(release_of("unknown"), None);
+        assert_eq!(newer_release("v2026.12.02.01", "v2026.12.03.01"), Some("v2026.12.03.01"));
+        assert_eq!(newer_release("v2026.12.02.01-7", "v2026.12.02.02"), Some("v2026.12.02.02"));
+        assert_eq!(newer_release("v2026.12.02.01-7", "v2026.12.02.01"), None);
+        assert_eq!(newer_release("v2026.12.02.01", "v2026.12.01.02"), None);
+        assert_eq!(newer_release("bf4cc762", "v2026.12.03.01"), None);
+        let json = r#"{"id":43032,"tag_name": "v2026.12.02.01","target_commitish":"bf4c"}"#;
+        assert_eq!(tag_name(json), Some("v2026.12.02.01"));
+        assert_eq!(tag_name("{}"), None);
+        assert_eq!(tag_name(""), None);
+    }
+
     /// #205: the PowerShell launcher takes play mode's defaults from `darner play-defaults`;
     /// its own table must not set any of them to something else (the menu and `-More` still can).
     #[test]
