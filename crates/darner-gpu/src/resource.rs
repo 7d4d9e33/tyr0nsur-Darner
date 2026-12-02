@@ -6913,8 +6913,22 @@ pub(crate) fn buffer_bytes(this: This) -> Option<(*mut u8, u64)> {
     if this.is_null() {
         return None;
     }
+    if !plausible_object(this as usize) {
+        // Codeberg #120: a copy named 0xc000000258a98ace (a tagged value,
+        // not an object), and reading it ended the process after 93 minutes.
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| tracing::warn!(resource = ?this, "copy names no resource; left out"));
+        return None;
+    }
     let r = resource(this);
     (r.desc.dimension == BUFFER).then(|| (r.data(), r.desc.width))
+}
+
+/// Whether `at` can be a runtime object at all: a user-mode address
+/// (canonical, below the 47-bit line) on an 8-byte boundary. Free to check,
+/// unlike [`is_resource`], which reads the object.
+fn plausible_object(at: usize) -> bool {
+    at >> 47 == 0 && at % align_of::<usize>() == 0
 }
 
 // Keep the nonblocking remap guard through detachment, but not through staging cleanup.
@@ -11257,5 +11271,12 @@ mod alias_share_tests {
         if std::env::var_os("DARNER_ALIAS_SHARE").is_none() {
             assert!(!alias_share());
         }
+    }
+
+    #[test]
+    fn tagged_values_are_no_objects() {
+        assert!(!super::plausible_object(0xc000_0002_58a9_8ace));
+        assert!(!super::plausible_object(0x0000_0258_aae7_2b04));
+        assert!(super::plausible_object(0x0000_0258_aae7_2b00));
     }
 }
