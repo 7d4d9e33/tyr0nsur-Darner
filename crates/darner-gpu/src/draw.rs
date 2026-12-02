@@ -898,6 +898,27 @@ pub(crate) fn take_dropped() -> u64 {
 pub(crate) fn dropped_all() -> u64 {
     DROPPED.load(Ordering::Relaxed)
 }
+
+/// Draws and dispatches not run on purpose since the start: of a pipeline left out by design
+/// (`pipeline::is_left_out`, also in the frame line's left-out count) or a stage of the
+/// ray-tracing structure builder while it is off. Kept out of [`DROPPED`], which the F2 advisor
+/// reads as shaders that cannot be converted yet (CodeFloe #250: 3,124 shown with RT off and no
+/// shader failing).
+static SKIPPED: AtomicU64 = AtomicU64::new(0);
+
+/// See [`SKIPPED`].
+#[allow(dead_code)]
+pub(crate) fn skipped_all() -> u64 {
+    SKIPPED.load(Ordering::Relaxed)
+}
+
+/// Counts a draw or dispatch of `pipeline` that did not run: [`SKIPPED`] when that was on
+/// purpose, else [`DROPPED`].
+fn not_run(pipeline: This) {
+    let on_purpose = crate::pipeline::is_left_out(pipeline)
+        || (crate::pipeline::is_builder(pipeline) && !crate::pipeline::builder_runs());
+    if on_purpose { &SKIPPED } else { &DROPPED }.fetch_add(1, Ordering::Relaxed);
+}
 /// A root SRV's dynamic slot in a list, and the host copy it shows.
 type RootSlot = (u32, Option<std::sync::Arc<crate::shadow::Shadow>>);
 
@@ -5332,7 +5353,7 @@ impl State {
         }
         // The ray-tracing structure builder's stages run all or none.
         if crate::pipeline::is_builder(self.pipeline as This) && !crate::pipeline::builder_runs() {
-            DROPPED.fetch_add(1, Ordering::Relaxed);
+            SKIPPED.fetch_add(1, Ordering::Relaxed);
             #[cfg(feature = "diagnostics")]
             {
                 crate::pipeline::note_why("a stage of the ray-tracing structure builder, which is off".to_owned());
@@ -5345,7 +5366,7 @@ impl State {
                 pipeline = format_args!("{:#x}", self.pipeline),
                 "a dispatch without a host pipeline dropped"
             );
-            DROPPED.fetch_add(1, Ordering::Relaxed);
+            not_run(self.pipeline as This);
             #[cfg(feature = "diagnostics")]
             {
                 crate::pipeline::note_drop(self.pipeline as This);
@@ -6123,7 +6144,7 @@ impl State {
         };
         if !ran {
             list.taint_queries();
-            DROPPED.fetch_add(1, Ordering::Relaxed);
+            not_run(self.pipeline as This);
             #[cfg(feature = "diagnostics")]
             dropped(self.pipeline);
         }
@@ -6849,7 +6870,7 @@ impl State {
         }
         if !ran {
             list.taint_queries();
-            DROPPED.fetch_add(1, Ordering::Relaxed);
+            not_run(self.pipeline as This);
             #[cfg(feature = "diagnostics")]
             dropped(self.pipeline);
         }
@@ -7029,7 +7050,7 @@ impl State {
         }
         if !ran {
             list.taint_queries();
-            DROPPED.fetch_add(1, Ordering::Relaxed);
+            not_run(self.pipeline as This);
             #[cfg(feature = "diagnostics")]
             dropped(self.pipeline);
         }
