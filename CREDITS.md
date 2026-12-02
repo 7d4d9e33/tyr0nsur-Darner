@@ -96,6 +96,11 @@ The name Darner was suggested by [u/Virtual_Spare_3037](https://www.reddit.com/u
 - Czer0xx
 - Damokles2
 - danielibabet
+- Darner contributor
+- Darner performance research
+- darner-4060
+- darner-contributor
+- Darnerwillbeours222
 - Dathinel
 - David Palacios
 - Davide
@@ -210,6 +215,7 @@ The name Darner was suggested by [u/Virtual_Spare_3037](https://www.reddit.com/u
 - Keshav Bihani
 - kewb
 - Kikoarl
+- kkrlock
 - KoLolX3
 - kp
 - krofty
@@ -351,6 +357,7 @@ The name Darner was suggested by [u/Virtual_Spare_3037](https://www.reddit.com/u
 - Tex
 - TG0000
 - tharun-37
+- thatb1end
 - thatblend
 - Theconesfm
 - theOleksiyHoncharov
@@ -378,11 +385,6 @@ The name Darner was suggested by [u/Virtual_Spare_3037](https://www.reddit.com/u
 - Vanthys
 - Vax
 - VI Personal
-- Darner contributor
-- Darner performance research
-- darner-4060
-- darner-contributor
-- Darnerwillbeours222
 - vilanxVI
 - vilaris
 - viper-community
