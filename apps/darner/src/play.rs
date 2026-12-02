@@ -100,6 +100,11 @@ const SETTINGS: &[(&str, &str)] = &[
     // and shared-with-card 1.9-2.3 GB lower, flicker counts no higher, recordings clean. #94
     // (96 GB PC) had 12.2 GB of these buffers in shared memory.
     ("DARNER_PAGE_BUFFERS", "3"),
+    // Write-watch askings of one submission joined over the gap their measured cost gives, not a
+    // fixed 512 KiB (only how ranges are grouped, not what is asked). City flights, RTX 5070,
+    // 2026-12-02, three each: 15.89/16.45/15.80 fps against 15.56/16.04/15.77, the submitting
+    // thread's asking 27.5 ms a frame against 30.1, flicker counts the same.
+    ("DARNER_ASK_JOIN_COST", "1"),
     // The card-side hashes of copies share one buffer instead of 64 KiB each (196 MB -> 4 MB).
     // USER TEST BUILD 2026-12-01: off while the rainbow-texture fault is bisected.
     // ("DARNER_PACK_SMALL", "1"),
