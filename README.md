@@ -655,6 +655,7 @@ For logs and tests:
 | Setting | Values | Default | What it does |
 | --- | --- | --- | --- |
 | `DARNER_HW_RT_LIFT` | 0 = off | on (not set) | With hardware ray tracing on: 0 makes every ray miss while the rest of the hardware path keeps running, to tell whether a crash comes from building the ray-tracing structures or from tracing rays. Changing it makes the shaders build again, so expect stutters until they are rebuilt. |
+| `DARNER_HWRT_MIN_T` | 1 = on | off (not set) | *Under test.* With hardware ray tracing: a shader that keeps the nearest of several hits in a running minimum keeps only those nearer than the hit the card commits, as the console's walk gives it. Card ray tracing reports hits in its own order, and an interior shadow test then flickered (#214). Changes the shaders, so they are made again. | Not measured. |
 
 </details>
 
