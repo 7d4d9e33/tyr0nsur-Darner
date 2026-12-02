@@ -1167,8 +1167,10 @@ pub(super) struct Panel {
     output: (u32, u32),
     /// The graphs' samples, 0 to 1 of their scales ([`GRAPHS`]).
     history: Vec<Vec<f32>>,
-    /// The bar under the graphs the mouse is on, and its part.
+    /// The bar under the graphs the mouse is on, and its part; and `below` with it marked
+    /// ([`hovered`]).
     hover: Option<(usize, usize)>,
+    shown_below: Vec<StatRow>,
     /// The time bar's samples, smoothed ([`smoothed`]).
     times: Option<[f64; TIMES]>,
     /// [`cpu_times`] at the last text, and when.
@@ -1197,6 +1199,7 @@ impl Panel {
             output: (0, 0),
             history: vec![Vec::new(); GRAPHS],
             hover: None,
+            shown_below: Vec::new(),
             times: None,
             cpu: None,
         }
@@ -1264,6 +1267,7 @@ impl Panel {
         numbers.submit = time_pieces(&times);
         self.rows = rows(&numbers, parts);
         self.below = below(&numbers, parts);
+        self.shown_below = hovered(&self.below, self.hover);
         self.graphs = parts.graphs;
         self.made = true;
         self.changed = true;
@@ -1314,14 +1318,16 @@ impl Panel {
                 .then(|| super::menu::cursor_on((width, height)))
                 .flatten()
                 .and_then(|(x, y)| Some((x.checked_sub(at.0)?, y.checked_sub(at.1)?)))
-                .and_then(|mouse| bar_hover(&self.rows, self.graphs, &hovered(&self.below, self.hover), pct, mouse));
+                .filter(|&(x, y)| x < buffers.width && y < buffers.drawn)
+                .and_then(|mouse| bar_hover(&self.rows, self.graphs, &self.shown_below, pct, mouse));
             if hover != self.hover {
                 self.hover = hover;
+                self.shown_below = hovered(&self.below, hover);
                 self.changed = true;
             }
         }
         if std::mem::take(&mut self.changed)
-            && let Some((canvas, drawn)) = render_stats(&self.rows, self.graphs.then_some(&self.history[..]), &hovered(&self.below, self.hover), pct)
+            && let Some((canvas, drawn)) = render_stats(&self.rows, self.graphs.then_some(&self.history[..]), &self.shown_below, pct)
         {
             buffers.write(&canvas, drawn);
         }
