@@ -193,10 +193,10 @@ const STAGES: [(&str, &str, Rgb, &[usize]); 10] = [
 const AFTER: (&str, &str, Rgb) = ("AFT", "AFTER SENDING", (160, 240, 205));
 const OUTSIDE: (&str, &str, Rgb) = ("OUT", "OUTSIDE SUBMISSIONS", DRIVER_COLOUR);
 const TIME_OTHER: &str = "SMALL PARTS";
-/// The time bars' samples: [`STAGES`], after sending, outside submissions, the GPU busy.
-const TIMES: usize = STAGES.len() + 3;
+/// The time bar's samples: [`STAGES`], after sending, outside submissions.
+const TIMES: usize = STAGES.len() + 2;
 
-/// The time bars' samples of one text, in microseconds a frame, from [`Counters`] per frame
+/// The time bar's samples of one text, in microseconds a frame, from [`Counters`] per frame
 /// `c` and the frame's time `ms`.
 fn time_samples(c: &[f64; COUNTERS], ms: f64) -> [f64; TIMES] {
     let mut out = [0.0; TIMES];
@@ -206,7 +206,6 @@ fn time_samples(c: &[f64; COUNTERS], ms: f64) -> [f64; TIMES] {
     out[STAGES.len()] = c[AFTER_AT] / 1e3;
     let inside: f64 = out[..=STAGES.len()].iter().sum();
     out[STAGES.len() + 1] = (ms * 1e3 - inside).max(0.0);
-    out[STAGES.len() + 2] = (ms - (c[1] / 1e3).min(ms)) * 1e3;
     out
 }
 
@@ -307,7 +306,7 @@ enum Kind {
 const STATS_WIDTH: u32 = 264;
 const STATS_MOST: (u32, u32, u32) = (21, 7, 7);
 /// The most bars under the graphs ([`below`]).
-const BARS: u32 = 3;
+const BARS: u32 = 2;
 
 /// The biggest picture of a box of `kind` at `pct` percent, in pixels: its buffers are that
 /// big, and what is drawn of it may be less high.
@@ -536,10 +535,8 @@ struct Numbers {
     shared: u64,
     /// The card ledger's live bytes by kind (`crate::cardledger::on_card`).
     card: Option<Vec<(CardKind, u64, u64)>>,
-    /// The CPU bar's parts and the GPU's busy time a frame in microseconds, smoothed
-    /// ([`time_pieces`]); none before the first text.
+    /// The CPU bar's parts, smoothed ([`time_pieces`]); none before the first text.
     cpu: Vec<Piece>,
-    gpu: u64,
     console: &'static str,
     build: String,
     /// The size the scene is drawn at under DLSS, and the size shown.
@@ -639,17 +636,15 @@ fn rows(n: &Numbers, parts: Parts) -> Vec<StatRow> {
     out
 }
 
-/// The rows under the graphs, with them: the submitting thread's and the GPU's time a frame
-/// against [`TARGET_US`], and the VRAM bar.
+/// The rows under the graphs, with them: the submitting thread's time a frame against
+/// [`TARGET_US`], and the VRAM bar.
 fn below(n: &Numbers, parts: Parts) -> Vec<StatRow> {
     let mut out = Vec::new();
     if !parts.graphs {
         return out;
     }
     if !n.cpu.is_empty() {
-        let time = |name, pieces| StatRow::Bar { name, unit: Unit::Micros, pieces, whole: TARGET_US * 3 / 2, mark: TARGET_US, over: true, hover: None };
-        out.push(time("CPU", n.cpu.clone()));
-        out.push(time("GPU", vec![Piece { name: "GPU", full: "GPU BUSY", amount: n.gpu, count: None, color: theme::CYAN }]));
+        out.push(StatRow::Bar { name: "CPU", unit: Unit::Micros, pieces: n.cpu.clone(), whole: TARGET_US * 3 / 2, mark: TARGET_US, over: true, hover: None });
     }
     if let Some(kinds) = &n.card {
         let pieces = pieces(kinds, n.used);
@@ -690,7 +685,6 @@ fn numbers(c: [f64; COUNTERS], ms: f64, worst: f64, cost: f64, pc: Pc, output: (
         shared,
         card: crate::cardledger::on_card(),
         cpu: Vec::new(),
-        gpu: 0,
         console,
         build: env!("DARNER_BUILD").to_owned(),
         scene: dlss.map(|(_, scene, ..)| scene),
@@ -1157,7 +1151,7 @@ pub(super) struct Panel {
     history: Vec<Vec<f32>>,
     /// The bar under the graphs the mouse is on, and its part.
     hover: Option<(usize, usize)>,
-    /// The time bars' samples, smoothed ([`smoothed`]).
+    /// The time bar's samples, smoothed ([`smoothed`]).
     times: Option<[f64; TIMES]>,
     /// [`cpu_times`] at the last text, and when.
     cpu: Option<((u64, u64, u64), Instant)>,
@@ -1249,7 +1243,7 @@ impl Panel {
         let mut numbers = numbers(c, ms, self.worst, cost, pc, self.output, host, parts);
         let times = smoothed(self.times, time_samples(&c, ms));
         self.times = Some(times);
-        (numbers.cpu, numbers.gpu) = (time_pieces(&times), times[TIMES - 1].round() as u64);
+        numbers.cpu = time_pieces(&times);
         self.rows = rows(&numbers, parts);
         self.below = below(&numbers, parts);
         self.graphs = parts.graphs;
@@ -1851,7 +1845,6 @@ mod tests {
                 (CardKind::Indirect, 50 << 20, 99_999),
             ]),
             cpu: time_pieces(&std::array::from_fn(|i| 9_000.0 * (i + 1) as f64)),
-            gpu: 99_999,
             console: "SERIES X",
             build: "v2026.11.30.01-123-and-more-than-fits".to_owned(),
             scene: Some([3840, 2160]),
@@ -1893,10 +1886,10 @@ mod tests {
             StatRow::Bar { name, .. } => *name,
             _ => "?",
         }).collect::<Vec<_>>();
-        assert_eq!(names(&below(&n, Parts { graphs: true, ..NONE })), ["CPU", "GPU", "VRAM"]);
+        assert_eq!(names(&below(&n, Parts { graphs: true, ..NONE })), ["CPU", "VRAM"]);
         assert_eq!(names(&below(&Numbers { cpu: Vec::new(), ..fullest() }, ALL)), ["VRAM"]);
         assert!(below(&n, Parts { graphs: false, ..ALL }).is_empty());
-        assert_eq!(names(&below(&Numbers { card: None, ..fullest() }, ALL)), ["CPU", "GPU"]);
+        assert_eq!(names(&below(&Numbers { card: None, ..fullest() }, ALL)), ["CPU"]);
         assert_eq!(labels(Parts { cpu: true, ..NONE }), ["CPU GAME", "CPU PC", "FREE RAM", "RAM + PAGE FILE LEFT", "SHADERS"]);
         assert_eq!(labels(Parts { specs: true, ..NONE }), ["LINE 40"; 4]);
         assert_eq!(labels(Parts { cost: true, ..NONE }), ["THIS PANEL"]);
@@ -1949,12 +1942,11 @@ mod tests {
     }
 
     /// The submitting thread's parts of a frame: from the split's counters (nanoseconds) to
-    /// microseconds, what is outside submissions as the rest of the frame, the GPU's busy
-    /// time as the frame less the card's idle; largest first, the small ones at the end.
+    /// microseconds, what is outside submissions as the rest of the frame; largest first,
+    /// the small ones at the end.
     #[test]
     fn the_time_bars_go_largest_first() {
         let mut c = [0.0; COUNTERS];
-        c[1] = 10_000.0;
         c[SPLIT_AT + 2] = 20e6;
         c[SPLIT_AT + 4] = 6e6;
         c[SPLIT_AT + 14] = 1e6;
@@ -1962,7 +1954,6 @@ mod tests {
         c[SPLIT_AT + 3] = 0.2e6;
         c[AFTER_AT] = 0.1e6;
         let t = time_samples(&c, 40.0);
-        assert_eq!(t[TIMES - 1], 30_000.0);
         let told = |p: &[Piece]| p.iter().map(|p| (p.name, p.amount)).collect::<Vec<_>>();
         assert_eq!(told(&time_pieces(&t)), [("STP", 20_000), ("OUT", 10_700), ("CPY", 6_000), ("HEP", 3_000), (OTHER, 300)]);
         // A frame shorter than the split's sum leaves nothing outside.
@@ -2046,13 +2037,13 @@ mod tests {
             }
         }
         // The VRAM bar's second part: marked, its line under it, the bars above it as they were.
-        let shown = hovered(&below, Some((2, 1)));
-        assert_eq!(shown.len(), 4);
-        assert_eq!(shown[..2], below[..2]);
-        let StatRow::Bar { pieces, hover: Some(1), .. } = &shown[2] else { panic!("not marked") };
-        assert_eq!(shown[3], detail(&pieces[1], Unit::Bytes));
+        let shown = hovered(&below, Some((1, 1)));
+        assert_eq!(shown.len(), 3);
+        assert_eq!(shown[0], below[0]);
+        let StatRow::Bar { pieces, hover: Some(1), .. } = &shown[1] else { panic!("not marked") };
+        assert_eq!(shown[2], detail(&pieces[1], Unit::Bytes));
         assert_eq!(hovered(&below, None), below);
-        assert_eq!(hovered(&below, Some((2, 99))), below);
+        assert_eq!(hovered(&below, Some((1, 99))), below);
         assert_eq!(hovered(&below, Some((9, 0))), below);
     }
 
