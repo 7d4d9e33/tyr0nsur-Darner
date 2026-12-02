@@ -893,32 +893,41 @@ fn render_stats(rows: &[StatRow], graphs: Option<&[Vec<f32>]>, below: &[StatRow]
 }
 
 /// The bar under the graphs and its part under `mouse`, given in the box's own pixels: which
-/// of `below`, and which part. `rows`, `graphs` and `below` as the box is laid out at `pct`
-/// percent.
+/// bar of `below`, counting bars only, and which part. `rows`, `graphs` and `below` as the box
+/// is laid out at `pct` percent.
 fn bar_hover(rows: &[StatRow], graphs: bool, below: &[StatRow], pct: u32, mouse: (u32, u32)) -> Option<(usize, usize)> {
     let m = stats_measures(pct);
     let places = stats_places(rows, graphs, below, pct);
-    below.iter().zip(&places.below).enumerate().find_map(|(i, (row, &top))| match row {
-        StatRow::Bar { pieces, whole, .. } if (top..top + m.graph).contains(&mouse.1) => {
-            let part = spans(pieces, *whole, m.pad, m.width - m.pad).iter().position(|&(at, end)| (at..end).contains(&mouse.0))?;
-            Some((i, part))
-        }
+    let bars = below.iter().zip(&places.below).filter_map(|(row, &top)| match row {
+        StatRow::Bar { pieces, whole, .. } => Some((pieces, *whole, top)),
         _ => None,
+    });
+    bars.enumerate().find_map(|(i, (pieces, whole, top))| {
+        if !(top..top + m.graph).contains(&mouse.1) {
+            return None;
+        }
+        let part = spans(pieces, whole, m.pad, m.width - m.pad).iter().position(|&(at, end)| (at..end).contains(&mouse.0))?;
+        Some((i, part))
     })
 }
 
-/// `below` with the part `hover` (which bar, which part) marked and its line under its bar.
+/// `below` with the part `hover` (which bar, counting bars only, which part) marked and its
+/// line under its bar.
 fn hovered(below: &[StatRow], hover: Option<(usize, usize)>) -> Vec<StatRow> {
     let mut out = Vec::with_capacity(below.len() + 1);
-    for (i, row) in below.iter().enumerate() {
+    let mut bars = 0;
+    for row in below {
         let mut row = row.clone();
         let mut told = None;
-        if let (StatRow::Bar { pieces, unit, hover: mark, .. }, Some((bar, part))) = (&mut row, hover)
-            && bar == i
-            && let Some(piece) = pieces.get(part)
-        {
-            *mark = Some(part);
-            told = Some(detail(piece, *unit));
+        if let StatRow::Bar { pieces, unit, hover: mark, .. } = &mut row {
+            if let Some((bar, part)) = hover
+                && bar == bars
+                && let Some(piece) = pieces.get(part)
+            {
+                *mark = Some(part);
+                told = Some(detail(piece, *unit));
+            }
+            bars += 1;
         }
         out.push(row);
         out.extend(told);
@@ -2045,6 +2054,14 @@ mod tests {
         assert_eq!(hovered(&below, None), below);
         assert_eq!(hovered(&below, Some((1, 99))), below);
         assert_eq!(hovered(&below, Some((9, 0))), below);
+        // From a part of the first bar, its line under it, onto the second bar: still the second.
+        let shown = hovered(&below, Some((0, 0)));
+        for pct in SCALES {
+            let m = stats_measures(pct);
+            let places = stats_places(&rows, true, &shown, pct);
+            let top = places.below[2];
+            assert_eq!(bar_hover(&rows, true, &shown, pct, (m.pad + 1, top + m.graph / 2)), Some((1, 0)), "at {pct}%");
+        }
     }
 
     /// The fullest panel fits its box at every scale: each row across it, and all of them
