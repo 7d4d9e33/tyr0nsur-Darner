@@ -1135,7 +1135,15 @@ struct Sample {
     framegen: u32,
     /// What Windows can still promise (RAM plus page file), in GB; `None`: not known.
     commit_left: Option<f64>,
+    /// The PC's memory shared with the card: in use and Windows' budget for it, in GB.
+    shared: f64,
+    shared_budget: f64,
 }
+
+/// At this share of its budget the memory shared with the card is called nearly full: on a
+/// 16 GB PC Windows gives it about 8 GB, and buffers there failed with 0x8007000E from 7.4 GB on
+/// (#70, 2026-12-02), with commit far from its limit.
+const SHARED_FULL: f64 = 0.9;
 
 /// Under this much RAM + page file left (GB), the advisor says so first: allocations start to
 /// fail there and the run ends (codeberg logs of 2026-12-02: 0.2 to 0.3 GB left with 5.7 GB of
@@ -1167,6 +1175,12 @@ fn advice(s: &Sample) -> Vec<String> {
             format!("WARNING: WINDOWS IS OUT OF MEMORY TO GIVE ({left:.1} GB RAM + PAGE FILE)"),
             // (#70: a full drive stops the page file growing; freeing ~30 GB ended the crashes.)
             "FREE ~30 GB OF DISK FOR THE PAGE FILE, OR CLOSE OTHER APPS",
+        );
+    }
+    if s.shared_budget > 0.0 && s.shared >= s.shared_budget * SHARED_FULL {
+        add(
+            format!("WARNING: GPU SHARED MEMORY NEARLY FULL ({:.1} OF {:.1} GB)", s.shared, s.shared_budget),
+            "LOWER TEXTURE QUALITY OR TURN OFF FRAME GENERATION IN F1",
         );
     }
     let gpu_line = |lead: &str| format!("{lead}: YOUR GPU IS FULLY BUSY ({:.0} OF EVERY {:.0} MS)", s.gpu_ms, s.ms);
@@ -1276,7 +1290,7 @@ impl Advisor {
         let c = counters.since(self.before, frames);
         self.before = counters;
         let ms = elapsed.as_secs_f64() * 1e3 / frames;
-        let [budget, used, _, _] = host.video_memory().unwrap_or_default();
+        let [budget, used, shared_budget, shared] = host.video_memory().unwrap_or_default();
         let gb = |bytes: u64| bytes as f64 / (1u64 << 30) as f64;
         let dlss = crate::streamline::upscaled_lately().map(|(mode, ..)| mode);
         let dlss = dlss.and_then(|m| {
@@ -1297,6 +1311,8 @@ impl Advisor {
             dlss,
             framegen: crate::streamline::shown_per_frame(),
             commit_left: Some(gb(pc_memory().2)),
+            shared: gb(shared),
+            shared_budget: gb(shared_budget),
         };
         self.lines = advice(&sample);
         self.changed = true;
@@ -1702,6 +1718,9 @@ mod tests {
         let commit = advice(&Sample { commit_left: Some(0.3), ..base });
         assert!(commit[1].starts_with("WARNING: WINDOWS IS OUT OF MEMORY") && commit[2].contains("PAGE FILE"), "{commit:?}");
         assert!(!advice(&Sample { commit_left: Some(12.0), ..base }).iter().any(|l| l.contains("PAGE FILE")));
+        let shared = advice(&Sample { shared: 7.4, shared_budget: 7.9, ..base });
+        assert!(shared[1].starts_with("WARNING: GPU SHARED MEMORY NEARLY FULL (7.4 OF 7.9 GB)"), "{shared:?}");
+        assert!(!advice(&Sample { shared: 4.0, shared_budget: 7.9, ..base }).iter().any(|l| l.contains("SHARED MEMORY")));
         let first = FIRST_START.map(str::to_owned);
         // Every line fits the box across at every scale, in the weight it is drawn in.
         let mut measure = Canvas::new(8, 8).expect("a canvas");
