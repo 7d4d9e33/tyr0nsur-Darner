@@ -646,6 +646,75 @@ fn without_verbatim_prefix(path: &Path) -> PathBuf {
     }
 }
 
+/// One game per Darner folder (CodeFloe #263): a second start while one runs ran a whole second
+/// game on the same saves, settings and shader cache, and rewrote the cache's pipeline lists
+/// under the first. The first start holds a named mutex for its folder; another is refused with
+/// a line saying so. A restart (F1's, or the title starting itself again) waits for the run
+/// before it to end, a minute at most.
+#[cfg(windows)]
+pub(crate) fn one_at_a_time() -> Result<()> {
+    let restart = std::env::var_os("DARNER_MENU_PLAY").is_some() || std::env::var_os("DARNER_RELAUNCHED_FROM").is_some();
+    let held = one_at_a_time_in(&home()?, restart)?;
+    // Held for the life of the process.
+    std::mem::forget(held);
+    Ok(())
+}
+
+/// The mutex of `home`'s runs, held (or refused, or waited for with `restart`).
+#[cfg(windows)]
+fn one_at_a_time_in(home: &Path, restart: bool) -> Result<Option<OwnedMutex>> {
+    use std::hash::{Hash, Hasher};
+    use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, WAIT_ABANDONED, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    home.to_string_lossy().to_lowercase().hash(&mut hasher);
+    let name: Vec<u16> = format!("Local\\darner-play-{:016x}", hasher.finish()).encode_utf16().chain([0]).collect();
+    // SAFETY: a NUL-terminated name.
+    let (mutex, existed) = unsafe {
+        let m = CreateMutexW(std::ptr::null(), 1, name.as_ptr());
+        (m, GetLastError() == ERROR_ALREADY_EXISTS)
+    };
+    if mutex.is_null() {
+        return Ok(None);
+    }
+    let mutex = OwnedMutex(mutex);
+    if !existed {
+        return Ok(Some(mutex));
+    }
+    if !restart {
+        anyhow::bail!(
+            "the game is already running from this Darner folder ({}). Close it first; a second one would share its saves and shader cache",
+            home.display()
+        );
+    }
+    // SAFETY: our own handle.
+    let waited = unsafe { WaitForSingleObject(mutex.0, 60_000) };
+    if waited != WAIT_OBJECT_0 && waited != WAIT_ABANDONED {
+        println!("The run before this restart has not ended after a minute; starting anyway.");
+    }
+    Ok(Some(mutex))
+}
+
+/// A mutex handle of ours, closed when dropped (which lets it go).
+#[cfg(windows)]
+struct OwnedMutex(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl Drop for OwnedMutex {
+    fn drop(&mut self) {
+        // SAFETY: our own handle; releasing one not owned fails harmlessly.
+        unsafe {
+            windows_sys::Win32::System::Threading::ReleaseMutex(self.0);
+            windows_sys::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn one_at_a_time() -> Result<()> {
+    Ok(())
+}
+
 /// `%LOCALAPPDATA%\darner`, or the folder `DARNER_HOME` names.
 fn home() -> Result<PathBuf> {
     if let Some(home) = darner_core::config::home_override() {
@@ -2670,6 +2739,22 @@ mod tests {
             plain(r"D:\dump\game_scarlett_master.exe"),
             Path::new(r"D:\dump\game_scarlett_master.exe")
         );
+    }
+
+    /// #263: a second start from the same Darner folder is refused; another folder runs.
+    #[cfg(windows)]
+    #[test]
+    fn one_game_runs_per_darner_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let first = one_at_a_time_in(tmp.path(), false).unwrap();
+        assert!(first.is_some());
+        let second = std::thread::scope(|s| s.spawn(|| one_at_a_time_in(tmp.path(), false).map(|m| m.is_some())).join().unwrap());
+        assert!(second.unwrap_err().to_string().contains("already running"));
+        let other = tmp.path().join("other");
+        assert!(one_at_a_time_in(&other, false).unwrap().is_some());
+        drop(first);
+        let again = std::thread::scope(|s| s.spawn(|| one_at_a_time_in(tmp.path(), false).map(|m| m.is_some())).join().unwrap());
+        assert!(again.unwrap(), "free once the first has ended");
     }
 
     #[test]
