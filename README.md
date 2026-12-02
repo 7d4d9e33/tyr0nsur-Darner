@@ -1998,17 +1998,19 @@ close" after 4-20 minutes.
 - **Every pull request built and run before it was merged**, and merged with
   its original commits, never squashed, so every contributor keeps the credit.
   The release notes list each one.
-- **CI on every pull request and push** (`ci.yml`): clippy with warnings as
-  errors on the normal and diagnostics builds, and all tests, including the
-  check that nothing from the game is ever committed.
-- **Logs asked for** (`needs-logs.yml`): an issue without logs gets a reply
+- **Checks before every merge**: clippy with warnings as errors on the
+  normal and diagnostics builds, and all tests, including the check that
+  nothing from the game is ever committed (the three gates in `AGENTS.md`).
+  There is no CI on the forge; the issue helpers below run on the
+  maintainer's PC every 5 minutes.
+- **Logs asked for**: an issue without logs gets a reply
   saying which two to attach and where. The label comes off when the author
   adds them, and an issue that needs logs and gets none is closed after
   12 hours.
-- **Scams and game requests removed**: `spam.yml` removes fake "PC port
-  download" guides and malware "crash fixes"; `game-requests.yml` removes
-  posts asking where to get the game, and says why.
-- **Labels from titles** (`title-labels.yml`): `[tags]` at the start of a title
+- **Scams and game requests removed**: fake "PC port download" guides and
+  malware "crash fixes" are removed, and so are posts asking where to get the
+  game, with a reply that says why.
+- **Labels from titles**: `[tags]` at the start of a title
   become labels.
 - **Issue forms** for a crash, a graphics problem, performance, a feature
   request and a test report, plus a pull request template and a short
