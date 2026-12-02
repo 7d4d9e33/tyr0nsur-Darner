@@ -232,6 +232,7 @@ const KEPT: &[&str] = &[
     "DARNER_MENU_MOUSE",
     "DARNER_VEHICLE_AUTO_CENTER",
     "DARNER_PROMPTS",
+    "DARNER_VIEW_START_REMAINDER",
 ];
 
 /// A `DARNER_...` variable (in any case, as Windows reads the names) that is not a kept path.

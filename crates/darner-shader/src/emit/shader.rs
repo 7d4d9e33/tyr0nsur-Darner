@@ -34,7 +34,20 @@ pub const SLOT_TABLE_STRIDES: u8 = 252;
 /// title slot and a zero address for an out-of-range index.
 pub const SLOT_VIEW_ADDRESSES: u8 = 250;
 /// The bits of a [`SLOT_STRIDES`] dword that hold the stride.
-pub const VIEW_STRIDE_BITS: u32 = (1 << 30) - 1;
+pub const VIEW_STRIDE_BITS: u32 = (1 << VIEW_START_SHIFT) - 1;
+/// Byte remainder of a structured view made raw from the preceding 16-byte boundary.
+pub const VIEW_START_SHIFT: u32 = 26;
+pub const VIEW_START_MASK: u32 = 15 << VIEW_START_SHIFT;
+/// Outside every widened view, with space for a subword access's second dword.
+pub const VIEW_START_OUTSIDE: u32 = !15;
+
+/// 2026-11-29: structured views at dword-aligned starts between two multiples
+/// of 16 are raw on the original buffer, with the start remainder added by
+/// the shader. DARNER_VIEW_START_REMAINDER=0 restores both old paths.
+pub fn view_start_remainder() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("DARNER_VIEW_START_REMAINDER").is_none_or(|v| v != "0"))
+}
 /// In a [`SLOT_STRIDES`] dword: a typed buffer view of an integer format
 /// (`UINT` or `SINT`), whose 16-bit typed accesses (`_d16`) pass bits.
 /// (After VIctory 4243a96a.)

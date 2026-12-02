@@ -99,6 +99,12 @@ fn build(words: &[u32], buffers: bool) -> HostShader {
 /// hardware GPU and on WARP (each skipped without a device) and returns,
 /// per one that ran, the UAV's 32 dwords.
 pub(super) fn run(shader: &HostShader, views: &[View]) -> Vec<(&'static str, Vec<u32>)> {
+    run_with_strides(shader, views, &[]).into_iter().map(|(label, mut words)| (label, words.remove(0))).collect()
+}
+
+fn run_with_strides(
+    shader: &HostShader, views: &[View], strides: &[u32],
+) -> Vec<(&'static str, Vec<Vec<u32>>)> {
     let samplers = [D3D12_SAMPLER_DESC {
         Filter: D3D12_FILTER_MIN_MAG_MIP_POINT,
         AddressU: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
@@ -133,19 +139,25 @@ pub(super) fn run(shader: &HostShader, views: &[View]) -> Vec<(&'static str, Vec
             assert_eq!(u.root, RootType::Table, "{u:?}");
             ud[u.index as usize] = 0;
         }
+        let mut roots = vec![(0, Root::Constants(ud))];
+        if !strides.is_empty() {
+            assert_eq!(shader.root_srvs, [super::SLOT_TABLE_STRIDES]);
+            assert!(shader.root_cbvs.is_empty() && shader.root_uavs.is_empty());
+            roots.push((1, Root::View { srv: true, data: strides.to_vec() }));
+        }
         let words = host
             .dispatch(
                 &root,
                 &pso,
                 &Dispatch {
-                    roots: vec![(0, Root::Constants(ud))],
+                    roots,
                     views,
                     samplers: &samplers,
                     groups: [1, 1, 1],
                 },
             )
             .unwrap_or_else(|e| panic!("{label}: dispatch failed: {e}"));
-        out.push((label, words[0].clone()));
+        out.push((label, words));
     }
     out
 }
@@ -239,6 +251,55 @@ fn lanes_load_from_the_buffer_their_nested_arms_chose() {
             })
             .collect();
         assert_eq!(got, want, "{label}");
+    }
+}
+
+#[test]
+fn lanes_read_and_write_their_own_unaligned_slots() {
+    use crate::resource::tests::WATERFALL_JOINED_BUFFER_WAVE32;
+    let read = build(WATERFALL_JOINED_BUFFER_WAVE32, true);
+    let mut words = WATERFALL_JOINED_BUFFER_WAVE32.to_vec();
+    let load = words.iter().position(|&word| word == 0xe030_1000).expect("waterfall load");
+    words[load..load + 2].copy_from_slice(&[0xe070_1000, 0x8003_0010]); // store v0 to each lane's slot
+    let output = words.iter().position(|&word| word == 0x800a_0c10).expect("output store");
+    words[output] = 0x800a_0010; // v0 also supplies the output
+    let write = build(&words, true);
+    let input = [
+        (100u32..164).collect::<Vec<_>>(),
+        (200u32..264).collect::<Vec<_>>(),
+    ];
+    for pair in [[4u32, 8], [12, 24], [36, 68], [8, 4]] {
+        let mut strides = pair.map(|stride| stride | ((stride & 15) << super::VIEW_START_SHIFT)).to_vec();
+        strides.push(1);
+        for (shader, uav) in [(&read, false), (&write, true)] {
+            let view = |index: usize| View::RawRange {
+                data: &input[index],
+                first: (pair[index] & !15) / 4,
+                count: 32 + (pair[index] & 15) / 4,
+                uav,
+            };
+            let views = [view(0), view(1), View::RawUav(32)];
+            for (label, result) in run_with_strides(shader, &views, &strides) {
+                let ranges = [0..16usize, 16..24];
+                if uav {
+                    for (i, range) in ranges.into_iter().enumerate() {
+                        let mut expected = input[i].clone();
+                        for lane in range {
+                            expected[pair[i] as usize / 4 + lane] = lane as u32;
+                        }
+                        assert_eq!(result[i], expected, "{label} {pair:?} writes in slot {i}");
+                    }
+                } else {
+                    let mut expected = [0u32; 32];
+                    for (i, range) in ranges.into_iter().enumerate() {
+                        for lane in range {
+                            expected[lane] = input[i][pair[i] as usize / 4 + lane];
+                        }
+                    }
+                    assert_eq!(result[0], expected, "{label} {pair:?} reads");
+                }
+            }
+        }
     }
 }
 

@@ -71,8 +71,9 @@ pub(crate) fn counts() -> (u64, u64) {
 /// `DARNER_HDR_CLAMP=0`, `DARNER_SAMPLED_MARKS=1` or `DARNER_DEFRAG=0` still
 /// were. The other switches the translator reads are in the key another way or
 /// change no translation: the tests check each of them.
-const KEYED: [&str; 53] = [
+const KEYED: [&str; 54] = [
     "DARNER_EXACT64",
+    "DARNER_VIEW_START_REMAINDER",
     "DARNER_WAVE_WIDE",
     "DARNER_WATER_VOLUME_PORTALS",
     "DARNER_WAVE_DEEP_SKIPS",
@@ -1130,6 +1131,19 @@ mod tests {
     }
 
     const KEY_CHILD: &str = "DARNER_CACHE_KEY_CHILD";
+
+    #[test]
+    fn view_start_remainder_changes_the_shader_cache_key() {
+        const ME: &str = "view_start_remainder_changes_the_shader_cache_key";
+        const SWITCH: &str = "DARNER_VIEW_START_REMAINDER";
+        if std::env::var_os(KEY_CHILD).is_some() {
+            println!("\ncache-key-of-child={}", blake3::Hash::from_bytes(build()));
+            return;
+        }
+        let default = key_with(ME, &[SWITCH], &[]);
+        let disabled = key_with(ME, &[SWITCH], &[(SWITCH, "0")]);
+        assert_ne!(default, disabled);
+    }
 
     /// `darner play` sets `DARNER_BVH_MISS=1` in every run, and the menu's
     /// RAY TRACING sets `DARNER_BVH_BUILDER=1` beside it, which turns the

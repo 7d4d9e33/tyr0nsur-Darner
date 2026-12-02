@@ -13,6 +13,10 @@ use super::HostShader;
 use super::container::SigElement;
 use crate::dxbc::{Container, FourCC};
 
+// Root parameter numbers for stride buffers in the offline D3D12 harness.
+const STRIDE_PARAMS: windows::core::GUID =
+    windows::core::GUID::from_u128(0x56f071ad_4993_4875_bbf7_6daaa5372d43);
+
 pub struct Host {
     pub device: ID3D12Device,
 }
@@ -373,7 +377,12 @@ impl Host {
             .collect();
         views.sort_unstable();
         views.dedup();
+        views.sort_by_key(|&(slot, kind)| (slot == super::SLOT_TABLE_STRIDES && kind == 1, slot, kind));
+        let mut stride_params = Vec::new();
         for (slot, kind) in views {
+            if kind == 1 && matches!(slot, super::SLOT_TABLE_STRIDES | super::SLOT_STRIDES) {
+                stride_params.push(params.len() as u32);
+            }
             params.push(D3D12_ROOT_PARAMETER1 {
                 ParameterType: match kind {
                     1 => D3D12_ROOT_PARAMETER_TYPE_SRV,
@@ -448,7 +457,57 @@ impl Host {
                 blob.GetBufferPointer().cast::<u8>(),
                 blob.GetBufferSize(),
             );
-            self.device.CreateRootSignature(0, bytes).map_err(err)
+            let root: ID3D12RootSignature = self.device.CreateRootSignature(0, bytes).map_err(err)?;
+            if !stride_params.is_empty() {
+                root.SetPrivateData(
+                    &STRIDE_PARAMS,
+                    (stride_params.len() * size_of::<u32>()) as u32,
+                    Some(stride_params.as_ptr().cast()),
+                ).map_err(err)?;
+            }
+            Ok(root)
+        }
+    }
+
+    /// Harness bindings with no explicit metadata describe ordinary views.
+    #[cfg(test)]
+    fn default_strides(
+        &self, root: &ID3D12RootSignature, args: &[(u32, Root)], count: usize,
+    ) -> Result<Option<(ID3D12Resource, Vec<u32>)>, String> {
+        let mut slots = [0u32; 2];
+        let mut size = size_of_val(&slots) as u32;
+        // SAFETY: capacity is supplied in bytes, and the signature is live.
+        if unsafe { root.GetPrivateData(&STRIDE_PARAMS, &mut size, Some(slots.as_mut_ptr().cast())) }.is_err() {
+            return Ok(None);
+        }
+        let missing: Vec<_> = slots[..size as usize / size_of::<u32>()].iter()
+            .copied().filter(|slot| !args.iter().any(|(bound, _)| bound == slot)).collect();
+        if missing.is_empty() {
+            return Ok(None);
+        }
+        let desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+            Width: (count.max(1) * size_of::<u32>()) as u64,
+            Height: 1,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+            ..Default::default()
+        };
+        let mut buffer: Option<ID3D12Resource> = None;
+        // SAFETY: a live device and description; the upload buffer is initialised before use.
+        unsafe {
+            self.device.CreateCommittedResource(
+                &D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_UPLOAD, ..Default::default() },
+                D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_GENERIC_READ, None, &mut buffer,
+            ).map_err(err)?;
+            let buffer = buffer.ok_or("no stride buffer")?;
+            let mut ptr = std::ptr::null_mut();
+            buffer.Map(0, None, Some(&mut ptr)).map_err(err)?;
+            ptr.cast::<u8>().write_bytes(0, desc.Width as usize);
+            buffer.Unmap(0, None);
+            Ok(Some((buffer, missing)))
         }
     }
 
@@ -1058,6 +1117,12 @@ impl Host {
             };
             list.SetDescriptorHeaps(&[Some(views.clone()), Some(sampler_heap.clone())]);
             list.SetGraphicsRootSignature(root);
+            let metadata = self.default_strides(root, &d.roots, d.textures.len())?;
+            if let Some((buffer, params)) = &metadata {
+                for &param in params {
+                    list.SetGraphicsRootShaderResourceView(param, buffer.GetGPUVirtualAddress());
+                }
+            }
             for (param, arg) in &d.roots {
                 match arg {
                     Root::Constants(data) => {
@@ -1234,6 +1299,8 @@ pub enum View<'a> {
     Cbv(&'a [u32]),
     /// A buffer SRV over these dwords.
     Buffer { data: &'a [u32], stride: Stride },
+    /// A raw view over a dword range of a prefilled test buffer.
+    RawRange { data: &'a [u32], first: u32, count: u32, uav: bool },
 }
 
 /// How [`View::Buffer`] is viewed.
@@ -1569,6 +1636,57 @@ impl Host {
                         )?;
                         uavs.push((b, None, n, rb));
                     }
+                    View::RawRange { data, first, count, uav } => {
+                        let up = upload(data)?;
+                        if uav {
+                            let n = data.len() as u32;
+                            let bytes = u64::from(n) * 4;
+                            let b = make(
+                                D3D12_HEAP_TYPE_DEFAULT,
+                                &buffer(bytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS),
+                                D3D12_RESOURCE_STATE_COPY_DEST,
+                            )?;
+                            list.CopyBufferRegion(&b, 0, &up, 0, bytes);
+                            list.ResourceBarrier(&[transition(
+                                &b, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                            )]);
+                            let desc = D3D12_UNORDERED_ACCESS_VIEW_DESC {
+                                Format: DXGI_FORMAT_R32_TYPELESS,
+                                ViewDimension: D3D12_UAV_DIMENSION_BUFFER,
+                                Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
+                                    Buffer: D3D12_BUFFER_UAV {
+                                        FirstElement: u64::from(first),
+                                        NumElements: count,
+                                        Flags: D3D12_BUFFER_UAV_FLAG_RAW,
+                                        ..Default::default()
+                                    },
+                                },
+                            };
+                            dev.CreateUnorderedAccessView(&b, None, Some(&desc), at);
+                            let rb = make(
+                                D3D12_HEAP_TYPE_READBACK,
+                                &buffer(bytes, D3D12_RESOURCE_FLAG_NONE),
+                                D3D12_RESOURCE_STATE_COPY_DEST,
+                            )?;
+                            uavs.push((b, None, n, rb));
+                        } else {
+                            let desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
+                                Format: DXGI_FORMAT_R32_TYPELESS,
+                                ViewDimension: D3D12_SRV_DIMENSION_BUFFER,
+                                Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                                Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                                    Buffer: D3D12_BUFFER_SRV {
+                                        FirstElement: u64::from(first),
+                                        NumElements: count,
+                                        Flags: D3D12_BUFFER_SRV_FLAG_RAW,
+                                        ..Default::default()
+                                    },
+                                },
+                            };
+                            dev.CreateShaderResourceView(&up, Some(&desc), at);
+                        }
+                        keep.push(up);
+                    }
                     View::TypedUav {
                         data,
                         format,
@@ -1708,6 +1826,12 @@ impl Host {
             }
             list.SetDescriptorHeaps(&[Some(views.clone()), Some(samplers.clone())]);
             list.SetComputeRootSignature(root);
+            let metadata = self.default_strides(root, &d.roots, d.views.len())?;
+            if let Some((buffer, params)) = &metadata {
+                for &param in params {
+                    list.SetComputeRootShaderResourceView(param, buffer.GetGPUVirtualAddress());
+                }
+            }
             for (param, arg) in &d.roots {
                 match arg {
                     Root::Constants(data) => {

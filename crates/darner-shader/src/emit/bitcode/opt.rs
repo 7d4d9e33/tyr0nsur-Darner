@@ -46,7 +46,7 @@
 use std::collections::HashMap;
 
 use super::{
-    Attr, Bin, Cast, Const, Func, MdDef, Module, Op, Term, Ty, TypeDef, V, for_each_operand, pred,
+    Attr, Bin, Cast, Const, Func, MdDef, Module, Op, Tag, Term, Ty, TypeDef, V, for_each_operand, pred,
     successors,
 };
 
@@ -2090,7 +2090,13 @@ impl Module {
                                 }
                                 read_mem.insert(key, V::Inst(i));
                             }
-                            barriers.reset();
+                            // A CPU-published stride word cannot observe an
+                            // LDS exchange or a shader's UAV writes.
+                            if self.tags.get(&i) == Some(&Tag::ViewMetadata) {
+                                barriers.adj = None;
+                            } else {
+                                barriers.reset();
+                            }
                         }
                         Effect::Lanes => {
                             if passes & LOADS != 0
@@ -2247,7 +2253,11 @@ impl Module {
                         },
                         Effect::Pure => {
                             if self.funcs[f as usize].attr != Some(Attr::ReadNone) {
-                                barriers.reset();
+                                if self.tags.get(&i) == Some(&Tag::ViewMetadata) {
+                                    barriers.adj = None;
+                                } else {
+                                    barriers.reset();
+                                }
                             }
                         }
                     },
