@@ -216,7 +216,9 @@ const SETTINGS: &[(&str, &str)] = &[
     ("DARNER_HEAP_TWIN", "1"),
     ("DARNER_CBV_ALIGN", "1"),
     ("DARNER_WRITE_SITES", "auto"),
-    ("DARNER_ALIAS_SHARE", "1"),
+    // DARNER_ALIAS_SHARE is not a default any more: it removed the device (0x887A0001) at load on
+    // Windows 11 23H2 and on a 4080 SUPER on Windows 11 (CodeFloe #226, #230, #242; =0 reached the
+    // world every time) for about 2 ms of card time a frame. Set it to 1 to try it.
     // The rest of the Scarlett tree's defaults, the build the player played (2026-12-02): split
     // sending (mode 1), the present queue, the title's threads left to Windows' scheduler (its
     // `fast` mapping measured 4.7 ms a frame slower on an i9-13900K), and GPU writes into
@@ -317,6 +319,9 @@ fn free_gb(path: &std::path::Path) -> Option<u64> {
 
 const KEPT: &[&str] = &[
     "DARNER_HOME",
+    // (Said by `darner_core::folders::apply`: these two came from F1's picks, not from Windows.)
+    "DARNER_HOME_PICKED",
+    "DARNER_CACHE_DIR_PICKED",
     "DARNER_ADAPTER",
     "DARNER_CONFIG",
     "DARNER_GAME_DIR",
@@ -641,6 +646,75 @@ fn without_verbatim_prefix(path: &Path) -> PathBuf {
     }
 }
 
+/// One game per Darner folder (CodeFloe #263): a second start while one runs ran a whole second
+/// game on the same saves, settings and shader cache, and rewrote the cache's pipeline lists
+/// under the first. The first start holds a named mutex for its folder; another is refused with
+/// a line saying so. A restart (F1's, or the title starting itself again) waits for the run
+/// before it to end, a minute at most.
+#[cfg(windows)]
+pub(crate) fn one_at_a_time() -> Result<()> {
+    let restart = std::env::var_os("DARNER_MENU_PLAY").is_some() || std::env::var_os("DARNER_RELAUNCHED_FROM").is_some();
+    let held = one_at_a_time_in(&home()?, restart)?;
+    // Held for the life of the process.
+    std::mem::forget(held);
+    Ok(())
+}
+
+/// The mutex of `home`'s runs, held (or refused, or waited for with `restart`).
+#[cfg(windows)]
+fn one_at_a_time_in(home: &Path, restart: bool) -> Result<Option<OwnedMutex>> {
+    use std::hash::{Hash, Hasher};
+    use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, WAIT_ABANDONED, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    home.to_string_lossy().to_lowercase().hash(&mut hasher);
+    let name: Vec<u16> = format!("Local\\darner-play-{:016x}", hasher.finish()).encode_utf16().chain([0]).collect();
+    // SAFETY: a NUL-terminated name.
+    let (mutex, existed) = unsafe {
+        let m = CreateMutexW(std::ptr::null(), 1, name.as_ptr());
+        (m, GetLastError() == ERROR_ALREADY_EXISTS)
+    };
+    if mutex.is_null() {
+        return Ok(None);
+    }
+    let mutex = OwnedMutex(mutex);
+    if !existed {
+        return Ok(Some(mutex));
+    }
+    if !restart {
+        anyhow::bail!(
+            "the game is already running from this Darner folder ({}). Close it first; a second one would share its saves and shader cache",
+            home.display()
+        );
+    }
+    // SAFETY: our own handle.
+    let waited = unsafe { WaitForSingleObject(mutex.0, 60_000) };
+    if waited != WAIT_OBJECT_0 && waited != WAIT_ABANDONED {
+        println!("The run before this restart has not ended after a minute; starting anyway.");
+    }
+    Ok(Some(mutex))
+}
+
+/// A mutex handle of ours, closed when dropped (which lets it go).
+#[cfg(windows)]
+struct OwnedMutex(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl Drop for OwnedMutex {
+    fn drop(&mut self) {
+        // SAFETY: our own handle; releasing one not owned fails harmlessly.
+        unsafe {
+            windows_sys::Win32::System::Threading::ReleaseMutex(self.0);
+            windows_sys::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn one_at_a_time() -> Result<()> {
+    Ok(())
+}
+
 /// `%LOCALAPPDATA%\darner`, or the folder `DARNER_HOME` names.
 fn home() -> Result<PathBuf> {
     if let Some(home) = darner_core::config::home_override() {
@@ -675,12 +749,32 @@ fn has_streamline(dir: &Path) -> bool {
     dir.join("sl.interposer.dll").is_file()
 }
 
+/// What `scripts\get-nvidia-sdks.ps1` fetches (its `$dlls`).
+const STREAMLINE_FILES: [&str; 8] = [
+    "sl.interposer.dll",
+    "sl.common.dll",
+    "sl.dlss.dll",
+    "sl.dlss_g.dll",
+    "sl.reflex.dll",
+    "sl.pcl.dll",
+    "nvngx_dlss.dll",
+    "nvngx_dlssg.dll",
+];
+
+/// Whether a fetch into `dir` finished: every file of it is there. The interposer alone is
+/// left by one that stopped part way (the connection lost, or a file that failed its signature
+/// check and was removed), and counted as done, it was never offered or fetched again.
+fn fetched_streamline(dir: &Path) -> bool {
+    STREAMLINE_FILES.iter().all(|f| dir.join(f).is_file())
+}
+
 /// The folder with NVIDIA's files: the one `DARNER_STREAMLINE_DIR` names,
 /// where `get-dlss` puts them, or beside this program (a repository's
 /// `nvidia-sdk`, or the files themselves).
 fn streamline_dir(here: &Path) -> Option<PathBuf> {
     let named = std::env::var_os("DARNER_STREAMLINE_DIR").filter(|v| !v.is_empty()).map(PathBuf::from);
-    let ours = nvidia_home().ok().map(|d| d.join("Streamline").join("bin").join("x64"));
+    // Ours only once a fetch finished there; a folder of one's own may hold less (DLSS alone).
+    let ours = nvidia_home().ok().map(|d| d.join("Streamline").join("bin").join("x64")).filter(|d| fetched_streamline(d));
     let beside = [here.join("nvidia-sdk").join("Streamline").join("bin").join("x64"), here.to_path_buf()];
     named.into_iter().chain(ours).chain(beside).find(|d| has_streamline(d))
 }
@@ -846,6 +940,22 @@ fn migrated(text: &str) -> Option<(String, Vec<String>)> {
     Some((kept, gone))
 }
 
+/// `text` as the whole of `file` (the settings file), written beside it and then put in its
+/// place, a link followed as the F1 menu does: `std::fs::write` empties the file first, and a
+/// full disk left it empty, every F1 choice gone.
+fn write_whole(file: &Path, text: &str) -> std::io::Result<()> {
+    let target = if std::fs::symlink_metadata(file).is_ok_and(|e| e.is_symlink()) {
+        std::fs::canonicalize(file)?
+    } else {
+        file.to_owned()
+    };
+    let dir = target.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let mut pending = tempfile::NamedTempFile::new_in(dir)?;
+    pending.write_all(text.as_bytes())?;
+    pending.as_file().sync_all()?;
+    pending.persist(&target).map(|_| ()).map_err(|e| e.error)
+}
+
 /// Brings the settings file up to this build's version, once: the switches of
 /// file that are not the player's own choices ([`players_own`]) are taken out, if the
 /// player says yes ([`ask_reset`]), so the build's defaults apply, the file as it was kept beside it
@@ -862,7 +972,7 @@ fn migrate_settings(file: &Path) -> Vec<String> {
             same.push_str("\r\n");
         }
         same.push_str(&format!("{SETTINGS_VERSION_KEY}={SETTINGS_VERSION}\r\n"));
-        let _ = std::fs::write(file, same);
+        let _ = write_whole(file, &same);
         return vec!["Settings kept as they are (the recommended defaults of this version were declined).".to_owned()];
     }
     if !gone.is_empty() {
@@ -871,7 +981,7 @@ fn migrate_settings(file: &Path) -> Vec<String> {
             return Vec::new();
         }
     }
-    if std::fs::write(file, new).is_err() {
+    if write_whole(file, &new).is_err() {
         return Vec::new();
     }
     if gone.is_empty() {
@@ -1079,6 +1189,10 @@ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (
         // (A limit the player saved stays theirs: on a card of 32 GB ULTRA's 6 GB read as
         // "VIDEO MEMORY FULL 6.0 OF 6.0" with nothing to change it, codeberg #10.)
         for (k, v) in ULTRA_MEMORY {
+            // F1 writes AUTO as an empty value, distinct from an unsaved row.
+            if *k == "DARNER_VRAM_BUDGET_MB" && saved(k) == Some("") {
+                continue;
+            }
             s.entry((*k).to_owned()).or_insert_with(|| (*v).to_owned());
         }
     }
@@ -1140,16 +1254,16 @@ fn stamp(seconds: u64) -> String {
 /// left without a log.
 fn log_file(logs: &Path) -> Result<PathBuf> {
     std::fs::create_dir_all(logs).with_context(|| format!("creating {}", logs.display()))?;
-    let mut old: Vec<PathBuf> = std::fs::read_dir(logs)
+    // By their stamps, not their names: by name, "darner-play-" sorts
+    // before "play-", and the older logs were kept while ours went.
+    let mut old: Vec<(String, PathBuf)> = std::fs::read_dir(logs)
         .into_iter()
         .flatten()
         .flatten()
-        .map(|e| e.path())
-        // ("play-": the name before 2026-11-27; it sorts first, so goes first.)
-        .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(LOG_PREFIX) || n.to_string_lossy().starts_with("play-")))
+        .filter_map(|e| Some((log_stamp(&e.file_name().to_string_lossy())?.to_owned(), e.path())))
         .collect();
     old.sort();
-    for gone in old.iter().rev().skip(9) {
+    for (_, gone) in old.iter().rev().skip(9) {
         let _ = std::fs::remove_file(gone);
     }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
@@ -1159,6 +1273,13 @@ fn log_file(logs: &Path) -> Result<PathBuf> {
 /// The start of the built-in launcher's log names (scripts\play-nvidia.ps1's
 /// are `darner-nvidia-<date>-<time>.log`, kept apart from these).
 const LOG_PREFIX: &str = "darner-play-";
+
+/// The stamp of a log name of ours, or of one from before: `play-` until
+/// 2026-11-27, then `victory-nvidia-play-` until the name was Darner (the
+/// folder carried over keeps them). `None` for other files.
+fn log_stamp(name: &str) -> Option<&str> {
+    [LOG_PREFIX, "victory-nvidia-play-", "play-"].iter().find_map(|prefix| name.strip_prefix(prefix))
+}
 
 /// Runs the fetcher: NVIDIA's files from NVIDIA's GitHub into `to`.
 fn fetch(to: &Path) -> Result<()> {
@@ -1174,7 +1295,7 @@ fn fetch(to: &Path) -> Result<()> {
         .context("starting Windows PowerShell")?;
     let _ = std::fs::remove_file(&script);
     anyhow::ensure!(
-        status.success() && has_streamline(&to.join("Streamline").join("bin").join("x64")),
+        status.success() && fetched_streamline(&to.join("Streamline").join("bin").join("x64")),
         "NVIDIA's files did not arrive (see above); the title runs without DLSS and frame generation"
     );
     Ok(())
@@ -1418,7 +1539,7 @@ fn offer_mfg(card: &str, menu_file: &Path) -> bool {
         text.push_str("\r\n");
     }
     text.push_str("DARNER_MFG_UNLOCKER=1\r\n");
-    if let Err(e) = std::fs::write(menu_file, text) {
+    if let Err(e) = write_whole(menu_file, &text) {
         println!("Could not save the choice ({e}); on for this start only.");
     }
     true
@@ -1464,7 +1585,7 @@ fn mfg_loaded(s: &BTreeMap<String, String>) -> bool {
 /// place of `winmm.dll`. It writes its own logs and settings (`RTXMFG-...`) beside the program;
 /// Backspace opens its menu.
 fn load_mfg_dll(dll: &Path) {
-    match darner_hle::streamline::load_mod("MFG Unlocker (F1, MFG UNLOCKER)", dll) {
+    match darner_hle::streamline::load_mfg("MFG Unlocker (F1, MFG UNLOCKER)", dll) {
         Ok(()) => println!("MFG Unlocker loaded ({}). Backspace opens its menu.", dll.display()),
         Err(code) => println!("MFG Unlocker did not load (Windows error {code}): running without it."),
     }
@@ -2019,7 +2140,7 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
     // (DARNER_PIPELINE_WAIT_ALL), so a start that makes them in the world stutters (#4176).
     // A named DARNER_CACHE_DIR (benches, tests) preloads only when its pipelines are missing.
     let restart = s.contains_key("DARNER_WARMUP_RESTART");
-    let named_cache = std::env::var_os("DARNER_CACHE_DIR").is_some();
+    let named_cache = darner_core::folders::cache_named();
     // Not forced (user, 2026-11-30): only F1's PRELOAD SHADERS preloads, or
     // `--set DARNER_FIRST_START_PRELOAD=1` for the old first-start preload.
     let first_start = s.get("DARNER_FIRST_START_PRELOAD").is_some_and(|v| v == "1");
@@ -2230,6 +2351,47 @@ pub(crate) fn hold_window() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The ten newest logs are kept whatever name they were written under,
+    /// and other files are left alone.
+    #[test]
+    fn the_newest_logs_are_kept_under_any_of_their_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut names = Vec::new();
+        for day in 10..20 {
+            names.push(format!("play-202611{day}-120000-1.log"));
+        }
+        for day in 27..30 {
+            names.push(format!("victory-nvidia-play-202611{day}-120000-1.log"));
+        }
+        for hour in 10..13 {
+            names.push(format!("{LOG_PREFIX}20261202-{hour}0000-1.log"));
+        }
+        names.push("notes.txt".into());
+        for name in &names {
+            std::fs::write(dir.path().join(name), "").unwrap();
+        }
+        let new = log_file(dir.path()).unwrap();
+        assert!(new.file_name().unwrap().to_string_lossy().starts_with(LOG_PREFIX));
+        let mut left: Vec<String> =
+            std::fs::read_dir(dir.path()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        let mut kept: Vec<String> = names[7..].to_vec();
+        kept.sort();
+        assert_eq!(left, kept, "the nine newest and the other file; the new log makes ten");
+    }
+
+    /// A fetch that stopped after the interposer is not a finished one.
+    #[test]
+    fn a_fetch_is_finished_only_with_every_file() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("sl.interposer.dll"), b"").unwrap();
+        assert!(has_streamline(dir.path()) && !fetched_streamline(dir.path()));
+        for f in STREAMLINE_FILES {
+            std::fs::write(dir.path().join(f), b"").unwrap();
+        }
+        assert!(fetched_streamline(dir.path()));
+    }
 
     /// An older settings file loses its engine switches once (if the player says yes) and
     /// keeps every other line; a file of this version is left as it is.
@@ -2579,6 +2741,22 @@ mod tests {
         );
     }
 
+    /// #263: a second start from the same Darner folder is refused; another folder runs.
+    #[cfg(windows)]
+    #[test]
+    fn one_game_runs_per_darner_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let first = one_at_a_time_in(tmp.path(), false).unwrap();
+        assert!(first.is_some());
+        let second = std::thread::scope(|s| s.spawn(|| one_at_a_time_in(tmp.path(), false).map(|m| m.is_some())).join().unwrap());
+        assert!(second.unwrap_err().to_string().contains("already running"));
+        let other = tmp.path().join("other");
+        assert!(one_at_a_time_in(&other, false).unwrap().is_some());
+        drop(first);
+        let again = std::thread::scope(|s| s.spawn(|| one_at_a_time_in(tmp.path(), false).map(|m| m.is_some())).join().unwrap());
+        assert!(again.unwrap(), "free once the first has ended");
+    }
+
     #[test]
     fn play_keeps_the_storage_paths_when_resetting_switches() {
         for name in ["DARNER_HOME", "DARNER_Home", "DARNER_CACHE_DIR", "DARNER_DATA_DIR"] {
@@ -2657,6 +2835,28 @@ DARNER_MENU_ULTRA=1
 "), None);
         assert!(!series_s && !s.contains_key("DARNER_VRAM_BUDGET_MB"));
         assert_eq!(s.get("DARNER_MENU_ULTRA").map(String::as_str), Some("0"));
+    }
+
+    #[test]
+    fn ultra_performance_honours_the_saved_video_memory_limit() {
+        let run = |limit: &str, cli_limit: Option<&str>| {
+            let menu = parse_menu(&format!("DARNER_MENU_PRESET=ultra\n{limit}"));
+            let mut opts = options();
+            if let Some(value) = cli_limit {
+                opts.more.push(format!("DARNER_VRAM_BUDGET_MB={value}"));
+            }
+            settings(&opts, &menu, Some(Path::new("sdk"))).0
+        };
+        let limit = "DARNER_VRAM_BUDGET_MB";
+        let default = run("", None);
+        assert_eq!(default.get(limit).map(String::as_str), Some("6144"));
+        let auto = run("DARNER_VRAM_BUDGET_MB=\n", None);
+        assert!(!auto.contains_key(limit));
+        assert_eq!(auto.get("DARNER_MEMORY_CARD_MB").map(String::as_str), Some("1536"));
+        let saved = run("DARNER_VRAM_BUDGET_MB=8192\n", None);
+        assert_eq!(saved.get(limit).map(String::as_str), Some("8192"));
+        let cli = run("DARNER_VRAM_BUDGET_MB=\n", Some("10240"));
+        assert_eq!(cli.get(limit).map(String::as_str), Some("10240"));
     }
 
     #[test]

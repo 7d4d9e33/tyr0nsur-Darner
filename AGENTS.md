@@ -30,7 +30,7 @@ These rules are for contributors' agents. The maintainer's own workflow is their
 
 - Make one change per pull request, on a new branch from upstream's latest `main`. **Never start from another of your branches**: its commits would end up in this pull request too. If the change really needs another pull request first, wait for that one to merge. If it can't wait, open a draft that says `Depends on #N`.
 - Check the final diff with `git diff --stat <upstream>/main...HEAD`, where `<upstream>` is your remote for that repository. Remove anything the change doesn't need, such as reformatting, `Cargo.lock` changes, workflow files, personal launchers, notes or benchmark logs.
-- If CI fails because of something already broken on `main`, don't fix that in an unrelated pull request. Check that the same failure happens on `main`, then say so in the description. Link the open pull request that fixes it, if there is one.
+- If a check fails because of something already broken on `main`, don't fix that in an unrelated pull request. Check that the same failure happens on `main`, then say so in the description. Link the open pull request that fixes it, if there is one.
 
 **Opening the pull request**
 
@@ -40,7 +40,7 @@ These rules are for contributors' agents. The maintainer's own workflow is their
 - Write `Fixes #N` only if the change fully fixes the issue. Otherwise, write `Refs #N`. If there's no issue, remove the empty `Fixes #` line; don't open an issue just to fill it in.
 - Only tick the overlap box if you did the searches above. List the related pull requests, or write "none found".
 - List only the commands you ran, with their results and the commit tested. Keep game results separate from `cargo test`, and say what wasn't tested. **Never make up hardware, frame rates or game results.** Use only results your user gave you or that you measured.
-- A green tick may come only from the `label` bot. Only say CI passed if the `check` job of the `CI` workflow passed on the latest commit.
+- A green tick may come only from the `label` bot. There is no CI: say which of the three gates below you ran, on which commit, and never write that CI passed.
 
 **After it's open**
 
@@ -155,12 +155,12 @@ Running a title: `darner run <exe> --console series-s|series-x --execute`, or th
 | `crates/darner-gpu/src/host.rs` | the one host device, queue, window, submission and present path |
 | `crates/darner-shader/src/emit/mod.rs` | `translate`, `emit`, `translation_fingerprint` |
 | `darner.example.toml` | copy to `darner.toml` (git-ignored); every path must be outside the repo |
-| `.github/workflows/ci.yml` | the full definition of "green" |
+| the three gates under "Commands" | the full definition of "green" (there is no CI; run them yourself) |
 
 ## Runtime/Tooling Preferences
 
 - **Rust, pinned.** `rust-toolchain.toml` pins `1.98.1` with target `x86_64-pc-windows-msvc` and components rustfmt + clippy; `rust-version = 1.88` is the declared MSRV. Workspace `resolver = "3"`, `edition = "2024"` — 2024 syntax is in use (`#[unsafe(no_mangle)]`, `unsafe extern`, let-chains).
-- **Windows-only in practice.** Nothing fails to compile elsewhere (there is no `compile_error!`), but `cfg(not(windows))` paths are stubs and CI only runs `windows-latest`. Never claim Linux support from green CI; `docs/linux-proton.md` covers cross-building with `cargo xwin` plus Proton.
+- **Windows-only in practice.** Nothing fails to compile elsewhere (there is no `compile_error!`), but `cfg(not(windows))` paths are stubs and the gates are only run on Windows. Never claim Linux support from a Windows run; `docs/linux-proton.md` covers cross-building with `cargo xwin` plus Proton.
 - **Cargo only; `--locked` everywhere.** Commit `Cargo.lock` with any dependency change. Note that the lockfile is hashed into `DARNER_TRANSLATOR` (`crates/darner-gpu/build.rs:24-28`), so churning it invalidates every user's shader cache.
 - **`cargo xtask` is the repo tool** (`.cargo/config.toml` aliases it to `run --quiet --package xtask --`).
 - **Vendor SDKs are never in the tree.** `Get-NVIDIA-DLSS.cmd` (Streamline, `nvngx_dlss.dll`, `sl.interposer.dll` → `nvidia-sdk\`), `Get-AMD-FSR.cmd` (FidelityFX → `amd-sdk\`) and `darner get-d3d12` (Agility SDK → `D3D12\` beside the exe) fetch them at run time. They are not needed to build.
@@ -172,5 +172,5 @@ Running a title: `darner run <exe> --console series-s|series-x --execute`, or th
 - Integration tests: `crates/darner-loader/tests/{load_probe,title_dlls}.rs`, `crates/darner-hle/tests/no_dll_planting.rs`, `crates/darner-gpu/tests/replay{,_big}.rs`, `apps/darner/tests/census.rs`. `load_probe` builds `tests/fixtures/hle-probe` (a `cdylib` standalone crate, excluded from the workspace) by shelling out to `$CARGO` with its own `--target-dir`, because the outer cargo holds the lock on the main one.
 - **The suite must pass on a bare runner**: no game data, no GPU, no fixtures. Tests that need real files take paths from env vars and return early when unset; tests needing the adapter return early when `host()` is `None`, WARP ones when `WarpHarness::new()` is `None`. Never add a test that needs a title, and never commit reference data: a golden-style test pins its `(len, hash)` pairs in source (`crates/darner-shader/src/emit/bitcode.rs:1248-1257`).
 - `#[ignore]` means "needs a rig", and the reason is the runbook: `#[ignore = "benchmark"]`, `#[ignore = "a measurement, not a check"]`, `#[ignore = "wants DARNER_RELAY=2 DARNER_RELAY_COPY=1 and a process of its own"]`. Run them as `cargo test --release -p <crate> <name> -- --ignored --nocapture`. The only `[[bench]]` target is `cargo bench -p darner-shader` (`guard_runs`, `harness = false`, not run by CI).
-- **Coverage trap**: `cargo test --workspace` never compiles `crates/darner-gpu/tests/replay*.rs` — they are `#![cfg(all(windows, feature = "diagnostics"))]`, and CI only type-checks them in the `--all-features` clippy step. Use `cargo test -p darner-gpu --features diagnostics` when touching replay.
+- **Coverage trap**: `cargo test --workspace` never compiles `crates/darner-gpu/tests/replay*.rs` — they are `#![cfg(all(windows, feature = "diagnostics"))]`, and only gate 2 (the `--all-features` clippy step) type-checks them. Use `cargo test -p darner-gpu --features diagnostics` when touching replay.
 - Before committing, assume `cargo xtask policy --staged` will run: a new `.bin`, `.png`, `.log` or any file over 640 KiB is refused, as is any long hex/base64 run. Allowed extensions are listed in `xtask/src/policy.rs:17-19`; the single exception in the tree is `crates/darner-formats/src/bcpack-tables.bin`, and `docs/asset-policy.md` says nothing else of that kind is accepted. A violation that lands needs a history rewrite, not a follow-up commit.

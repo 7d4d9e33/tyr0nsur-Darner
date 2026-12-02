@@ -78,6 +78,8 @@ diagnostics = ["darner-gpu/diagnostics", "darner-loader/diagnostics"]
 ab = ["darner-gpu/ab"]
 # The benchmark kit's remote block (darner-gpu's `bench-remote`); off by default.
 bench-remote = ["darner-gpu/bench-remote"]
+# The frame recorder in a build without the rest of diagnostics (darner-gpu's `record`).
+record = ["darner-gpu/record"]
 
 [lints]
 workspace = true

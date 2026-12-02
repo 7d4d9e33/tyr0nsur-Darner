@@ -1370,6 +1370,8 @@ static COPY_BACK_TAKEN: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 static CARD_CLOCK_TAKEN: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 static PREPARING_TAKEN: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 static LATE_STATS_TAKEN: [AtomicU64; 20] = [const { AtomicU64::new(0) }; 20];
+static SPLIT_TAKEN: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
+static AFTER_SEND_TAKEN: AtomicU64 = AtomicU64::new(0);
 
 /// Zeroes `counter` for a periodic line and returns what it held, as
 /// `swap(0)` did, adding that to `taken`, so `taken + counter` ([`total`])
@@ -1377,7 +1379,7 @@ static LATE_STATS_TAKEN: [AtomicU64; 20] = [const { AtomicU64::new(0) }; 20];
 ///
 /// The reader of [`total`] (the frame meter's row, `frame_log`) and every
 /// caller of `take` (the frame-rate line in `Meter::frame`, [`card_clock_line`],
-/// [`late_line`], `cardmeter::line`, the 5-second texture lines) run in turn
+/// [`late_line`], [`submit_split_line`], `cardmeter::line`, the 5-second texture lines) run in turn
 /// under the presenter's lock, so no read falls between a swap and its add.
 /// Producers on other threads only add, with one exception: submitting
 /// threads take back from `PREPARING[0]` and `[2]` (`fetch_sub`) time they
@@ -1593,7 +1595,7 @@ fn test_close_fail() -> bool {
     static EVERY: OnceLock<u32> = OnceLock::new();
     static CLOSES: AtomicU32 = AtomicU32::new(0);
     let every = *EVERY.get_or_init(|| std::env::var("DARNER_TEST_CLOSE_FAIL").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
-    every != 0 && (CLOSES.fetch_add(1, Ordering::Relaxed) + 1) % every == 0
+    every != 0 && (CLOSES.fetch_add(1, Ordering::Relaxed) + 1).is_multiple_of(every)
 }
 
 /// Ends the run on a host GPU failure: what failed, the removal reason and
@@ -1685,6 +1687,66 @@ fn vram_budget_cap() -> Option<u64> {
         tracing::info!(mb, "the card's memory: no more than this is taken as the budget (DARNER_VRAM_BUDGET_MB)");
         Some(mb << 20)
     })
+}
+
+/// Cards whose system budget is under this get [`small_card_headroom`] taken off it.
+const SMALL_CARD_BUDGET: u64 = 7680 << 20;
+
+/// What a small card's budget is planned under, in bytes, when no `DARNER_VRAM_BUDGET_MB` is
+/// given (`DARNER_SMALL_CARD_HEADROOM_MB`, 512 by default, 0 turns it off, at most 2048).
+///
+/// The planners (the texture park's target, the card copies of title buffers, the room kept for
+/// render targets) weigh DXGI's use against the budget, but DLSS, the driver and the swap chain
+/// take card memory after them that none of them counts: 419-436 MB "unaccounted" on an RTX 4050
+/// Laptop 6 GB (budget 5,116 MB), whose use then sat at 5,264-5,296 MB, over the budget for the
+/// rest of the run, and Windows moved card memory into the PC's on its own (the shared use went
+/// from 1.1 to 4.9 GB in ten seconds, frames to 12 a second). An RTX 3050 8 GB at its budget
+/// line had MMU faults and a silent hang (#145). The other lines under the budget keep 500-700 MB
+/// (`DARNER_DEMOTE_HEADROOM_MB`, `DARNER_HOT_PAGES_HEADROOM_MB`, `DARNER_TEX_RESIDENCY_HEADROOM_MB`).
+fn small_card_headroom() -> u64 {
+    static MB: OnceLock<u64> = OnceLock::new();
+    *MB.get_or_init(|| {
+        std::env::var("DARNER_SMALL_CARD_HEADROOM_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(512)
+            .min(2048)
+    }) << 20
+}
+
+/// The budget planned with for a system budget of `system` bytes: `cap` when given (the
+/// player's limit, as before); else, on a card under [`SMALL_CARD_BUDGET`], `system` less
+/// `headroom`, never under 2 GiB nor over `system`; else `system`.
+fn planned_budget(system: u64, cap: Option<u64>, headroom: u64) -> u64 {
+    if let Some(cap) = cap {
+        return system.min(cap);
+    }
+    if system == 0 || system >= SMALL_CARD_BUDGET || headroom == 0 {
+        return system;
+    }
+    system.saturating_sub(headroom).max(2048 << 20).min(system)
+}
+
+#[cfg(test)]
+mod planned_budget_tests {
+    use super::planned_budget;
+    const MB: u64 = 1 << 20;
+
+    #[test]
+    fn small_cards_plan_under_their_budget_others_as_before() {
+        // RTX 4050 Laptop 6 GB: 5,116 MB less 512.
+        assert_eq!(planned_budget(5116 * MB, None, 512 * MB), 4604 * MB);
+        // An explicit limit decides, as before.
+        assert_eq!(planned_budget(5116 * MB, Some(4096 * MB), 512 * MB), 4096 * MB);
+        assert_eq!(planned_budget(5116 * MB, Some(8192 * MB), 512 * MB), 5116 * MB);
+        // A 12 GB card and an unknown budget: unchanged.
+        assert_eq!(planned_budget(11_000 * MB, None, 512 * MB), 11_000 * MB);
+        assert_eq!(planned_budget(0, None, 512 * MB), 0);
+        // Off, and never under 2 GiB.
+        assert_eq!(planned_budget(5116 * MB, None, 0), 5116 * MB);
+        assert_eq!(planned_budget(2300 * MB, None, 512 * MB), 2048 * MB);
+        assert_eq!(planned_budget(1500 * MB, None, 512 * MB), 1500 * MB);
+    }
 }
 
 /// The host if it has been made (never makes it).
@@ -1907,7 +1969,7 @@ fn create() -> anyhow::Result<Host> {
             .context("D3D12CreateDevice returned an empty device")?;
         require_direct_heaps(&device);
         // Before anything is made with it (`DARNER_RECORD`).
-        #[cfg(feature = "diagnostics")]
+        #[cfg(any(feature = "diagnostics", feature = "record"))]
         crate::replay::record::from_env(&device);
         // Before anything else has a static sampler (`pipeline::samplers`): the
         // first thing made with the device, in the run as in the tools. Made
@@ -3306,7 +3368,7 @@ fn record_twin_copy(
     }
     let Some(through) = &twin.through else {
         // SAFETY: an open list and two live textures.
-        { let _m = crate::marks::copy(&*list, "ours: texture twin, whole"); unsafe { list.CopyResource(to, from) }; }
+        { let _m = crate::marks::copy(list, "ours: texture twin, whole"); unsafe { list.CopyResource(to, from) }; }
         return;
     };
     // A stencil plane and its twin: each mip and slice of the plane goes
@@ -3360,12 +3422,12 @@ fn record_twin_copy(
         crate::barstat::rb(list, &[transition(through, common, dest)]);
         for (i, row) in rows.iter().enumerate() {
             let index = first_from + i as u32;
-            { let _m = crate::marks::copy(&*list, "ours: texture twin, out to rows"); list.CopyTextureRegion(&placed(row), 0, 0, 0, &subresource(from, index), None); }
+            { let _m = crate::marks::copy(list, "ours: texture twin, out to rows"); list.CopyTextureRegion(&placed(row), 0, 0, 0, &subresource(from, index), None); }
         }
         crate::barstat::rb(list, &[transition(through, dest, source)]);
         for (i, row) in rows.iter().enumerate() {
             let index = first_to + i as u32;
-            { let _m = crate::marks::copy(&*list, "ours: texture twin, in from rows"); list.CopyTextureRegion(&subresource(to, index), 0, 0, 0, &placed(row), None); }
+            { let _m = crate::marks::copy(list, "ours: texture twin, in from rows"); list.CopyTextureRegion(&subresource(to, index), 0, 0, 0, &placed(row), None); }
         }
         crate::barstat::rb(list, &[transition(through, source, common)]);
     }
@@ -3626,7 +3688,7 @@ pub(crate) fn name(object: &impl Interface, text: impl FnOnce() -> String) {
 }
 
 fn name_it(object: &impl Interface, text: impl FnOnce() -> String) {
-    #[cfg(feature = "diagnostics")]
+    #[cfg(any(feature = "diagnostics", feature = "record"))]
     if crate::replay::record::on() {
         let text = text();
         crate::replay::record::name(object, &text);
@@ -5272,7 +5334,10 @@ pub(crate) fn late() -> bool {
 fn late_stage() -> u8 {
     static STAGE: OnceLock<u8> = OnceLock::new();
     *STAGE.get_or_init(|| {
-        if std::env::var_os("DARNER_GPU_TIMING").is_some() {
+        // Timed lists run one by one (diagnostics builds; `0` is off, as for
+        // every switch read through `crate::switch::on`).
+        #[cfg(feature = "diagnostics")]
+        if timing() {
             return 0;
         }
         match std::env::var("DARNER_LATE_WAIT").as_deref() {
@@ -9563,7 +9628,7 @@ impl Host {
                 // SAFETY: the ranges are inside the copy and the new mapping fits their sum.
                 unsafe {
                     source(a, mapped.add(offset), b - a);
-                    { let _m = crate::marks::copy(&*list, "ours: private ranges snapshot"); list.CopyBufferRegion(destination, a as u64, &upload, offset as u64, (b - a) as u64); }
+                    { let _m = crate::marks::copy(list, "ours: private ranges snapshot"); list.CopyBufferRegion(destination, a as u64, &upload, offset as u64, (b - a) as u64); }
                 }
                 offset += b - a;
             }
@@ -9598,7 +9663,7 @@ impl Host {
                 // SAFETY: the pieces are inside the copy and the new mapping fits their sum.
                 unsafe {
                     source(a, mapped.add(offset), b - a);
-                    { let _m = crate::marks::copy(&*list, "ours: private ranges snapshot"); list.CopyBufferRegion(destination, a as u64, &upload, offset as u64, (b - a) as u64); }
+                    { let _m = crate::marks::copy(list, "ours: private ranges snapshot"); list.CopyBufferRegion(destination, a as u64, &upload, offset as u64, (b - a) as u64); }
                 }
                 offset += b - a;
             }
@@ -10860,6 +10925,8 @@ impl Host {
         let signalled = unsafe {
             let mut from = 0;
             for to in cuts.into_iter().chain([h.lists.len()]) {
+                // Every send through this queue runs the pre-send work first, the split ones too (#190).
+                before_send(&self.queue);
                 self.queue.ExecuteCommandLists(&h.lists[from..to]);
                 from = to;
             }
@@ -14971,12 +15038,12 @@ impl Split {
 fn submit_split_line(frames: f64) {
     crate::askline::line(frames);
     crate::memcalls::line(frames);
-    let ms: [f64; 16] = std::array::from_fn(|i| SPLIT[i].swap(0, Ordering::Relaxed) as f64 / 1e6 / frames);
+    let ms: [f64; 16] = std::array::from_fn(|i| take(&SPLIT[i], &SPLIT_TAKEN[i]) as f64 / 1e6 / frames);
     // (Says nothing unless `DARNER_BACKING_STATS=1`.)
     #[cfg(feature = "diagnostics")]
     crate::backing::line(frames);
     let f: [f64; 4] = std::array::from_fn(|i| FLUSHES[i].swap(0, Ordering::Relaxed) as f64 / frames);
-    let after = AFTER_SEND.swap(0, Ordering::Relaxed) as f64 / 1e6 / frames;
+    let after = take(&AFTER_SEND, &AFTER_SEND_TAKEN) as f64 / 1e6 / frames;
     let all: f64 = [0, 1, 2, 3, 4, 5, 11, 12, 13, 14, 15].iter().map(|&i| ms[i]).sum();
     if all + after <= 0.0 {
         return;
@@ -19208,7 +19275,7 @@ impl Host {
                     D3D12_RESOURCE_STATE_COPY_DEST,
                 ));
                 crate::barstat::rb(list, &pre);
-                { let _m = crate::marks::copy(&*list, "ours: present placed"); list.CopyResource(&back, texture); }
+                { let _m = crate::marks::copy(list, "ours: present placed"); list.CopyResource(&back, texture); }
             }
             // (`read_now`: asked once per frame; a `now` file landing between two asks
             // must not send a read-back of a list that was sent ahead.)
@@ -19358,7 +19425,7 @@ impl Host {
                     crate::capture::save_read_back(frame, &buffer, &footprint);
                 }
             }
-            #[cfg(feature = "diagnostics")]
+            #[cfg(any(feature = "diagnostics", feature = "record"))]
             crate::replay::record::present(texture, state);
             let showing = crate::timeline::span("the host's Present");
             // Diagnostics: where this thread is inside the Present (frame
@@ -20100,6 +20167,11 @@ impl Host {
     }
 
     pub(crate) fn video_memory(&self) -> Option<[u64; 4]> {
+        self.video_memory_with_windows_budget().map(|(memory, _)| memory)
+    }
+
+    /// The effective budgets and use, plus the local budget Windows reported in the same query.
+    fn video_memory_with_windows_budget(&self) -> Option<([u64; 4], u64)> {
         let adapter = self.adapter.as_ref()?;
         let mut own = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
         let mut shared = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
@@ -20143,9 +20215,20 @@ impl Host {
             }
             VIDEO_MEMORY_AT.store(now_ms() + 1, Ordering::Release);
         }
-        // (`DARNER_VRAM_BUDGET_MB`: no more than that is taken as the budget)
-        let budget = vram_budget_cap().map_or(own.Budget, |cap| own.Budget.min(cap));
-        Some([budget, own.CurrentUsage, shared.Budget, shared.CurrentUsage])
+        // (`DARNER_VRAM_BUDGET_MB`: no more than that is taken as the budget; without it, a
+        // small card is planned under its budget, [`small_card_headroom`])
+        let budget = planned_budget(own.Budget, vram_budget_cap(), small_card_headroom());
+        static SAID: std::sync::Once = std::sync::Once::new();
+        if budget < own.Budget && vram_budget_cap().is_none() {
+            SAID.call_once(|| {
+                tracing::info!(
+                    system_mb = own.Budget >> 20,
+                    planned_mb = budget >> 20,
+                    "small card: planned under the system's budget (DARNER_SMALL_CARD_HEADROOM_MB=0 turns it off)"
+                );
+            });
+        }
+        Some(([budget, own.CurrentUsage, shared.Budget, shared.CurrentUsage], own.Budget))
     }
 
     /// Both of the system's memory groups for this process, in bytes: for
@@ -20656,7 +20739,7 @@ pub(crate) fn bind_defrag_counter(list: &ID3D12GraphicsCommandList) -> Option<u6
     if !counter.armed {
         // SAFETY: the list is open and records this before the dispatch that adds.
         unsafe {
-            { let _m = crate::marks::copy(&*list, "ours: defrag counter"); list.CopyBufferRegion(&counter.gpu, 0, &counter.upload, 0, 16); }
+            { let _m = crate::marks::copy(list, "ours: defrag counter"); list.CopyBufferRegion(&counter.gpu, 0, &counter.upload, 0, 16); }
             crate::barstat::rb(list, &[transition(
                 &counter.gpu,
                 D3D12_RESOURCE_STATE_COPY_DEST,

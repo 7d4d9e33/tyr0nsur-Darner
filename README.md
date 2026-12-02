@@ -450,7 +450,7 @@ input gets slightly more delay.
 | **CONSOLE AND BUILD** | SHOWN, HIDDEN | **SHOWN** | Which console the game runs as, and which build of this program. |
 | **RESOLUTION, DLSS, RAYS** | SHOWN, HIDDEN | **SHOWN** | The size drawn and shown, DLSS and its model, frame generation, and which ray tracing runs. |
 | **GPU TIME AND DRAWS** | SHOWN, HIDDEN | **SHOWN** | How long the card works on a frame, and how long the game waits for it. A busy GPU means the card limits your fps. Also draws per frame, and draws skipped. |
-| **GAME RAM AND VRAM** | SHOWN, HIDDEN | **SHOWN** | The RAM the game uses, and its video memory out of what Windows gives it, plus shared memory. |
+| **GAME RAM AND VRAM** | SHOWN, HIDDEN | **SHOWN** | Game memory, local GPU memory in use against the Windows budget, and shared GPU memory. **VRAM LIMIT** appears when Darner is using a lower limit. |
 | **CPU USE AND FREE RAM** | SHOWN, HIDDEN | **SHOWN** | How busy the CPU is (the game and the whole PC), free RAM, and how much more can be committed. |
 | **PC SPECS (CPU, RAM, GPU)** | SHOWN, HIDDEN | **SHOWN** | Your CPU and its current clock, your RAM (size, speed, sticks), and your GPU and its video memory. Handy for screenshots in bug reports. |
 | **GRAPHS** | SHOWN, HIDDEN | **SHOWN** | The last two minutes as graphs: fps, CPU use, RAM, VRAM. |
@@ -658,6 +658,7 @@ For logs and tests:
 | Setting | Values | Default | What it does |
 | --- | --- | --- | --- |
 | `DARNER_HW_RT_LIFT` | 0 = off | on (not set) | With hardware ray tracing on: 0 makes every ray miss while the rest of the hardware path keeps running, to tell whether a crash comes from building the ray-tracing structures or from tracing rays. Changing it makes the shaders build again, so expect stutters until they are rebuilt. |
+| `DARNER_HWRT_MIN_T` | 1 = on | off (not set) | *Under test.* With hardware ray tracing: a shader that keeps the nearest of several hits in a running minimum keeps only those nearer than the hit the card commits, as the console's walk gives it. Card ray tracing reports hits in its own order, and an interior shadow test then flickered (#214). Changes the shaders, so they are made again. | Not measured. |
 
 </details>
 
@@ -667,6 +668,9 @@ For logs and tests:
 | --- | --- | --- | --- | --- |
 | `DARNER_KEEP_RAM_GB` | a number of GB | off (not set) | Keeps at least that many GB of the game's memory in RAM, so Windows does not push it out to the page file when the PC runs low (which made the game run at half speed for minutes). Other programs are paged out instead; a number too large for the PC is refused and logged. | Avoids long slowdowns when RAM runs low; leaves less RAM for other programs. |
 | `DARNER_VRAM_BUDGET_MB` | a number of MB (2048 at least) | the budget Windows gives (not set) | The most video memory the game aims to use. A lower value leaves room on the card for other programs (browser, recording, Discord) and keeps a small card from overfilling; textures may load later. Also in F1: MEMORY > VIDEO MEMORY LIMIT. | Set below your card's size if you get stutters or out-of-memory crashes with other apps open; higher than the card does not help. |
+| `DARNER_SMALL_CARD_HEADROOM_MB` | a number of MB, at most 2048; 0 = off | 512 | On cards whose budget is under 7.5 GB (8 GB cards and smaller), and when `DARNER_VRAM_BUDGET_MB` is not set, the game plans this much under the budget Windows gives. DLSS, the driver and the screen's buffers take card memory the planning does not count; without this room the card sat over its budget and Windows moved memory to the PC on its own (frames of 2-7 s on a 6 GB laptop, #247). Never plans under 2 GB. | Fewer stalls and crashes on small cards; slightly more textures parked in PC memory. |
+| `DARNER_DLSS_WINDOW_HOLD` | 1 = on | off (not set) | *Under test.* While DLSS loads, the game's address window (4 to 128 GB) is reserved whole for a moment, so the 36 GB and 20 GB that NVIDIA's libraries reserve as they load go elsewhere; the game's own reservations wait for that moment. Without it the game's big memory requests found no room at first, and some were refused (#238). | Not measured. |
+| `DARNER_PARK_COMPACT_WASTE` | 1 = on | off (not set) | *Under test.* Parked texture blocks in the PC's memory that are mostly holes (2 GB or more free, and more free than used) have their idle textures let go, so the blocks empty and the shared memory is given back, also when the PC has room. Long runs grew the shared memory to 15.8 GB with 6.7 GB of it free inside blocks (#201). | Less shared memory in long runs; a texture let go is made again at its next use. |
 | `DARNER_ALIAS_TARGETS` | 1 = on | off (not set) | *Advanced.* Short-lived render targets share the same physical card memory. Off because it left block artifacts in the picture. | Uses less VRAM, but shows block artifacts. |
 | `DARNER_ALLOCATOR_TRIM` | 0, 1 | 1 (on) in darner.exe, off otherwise | *Advanced.* The memory the program records drawing commands into is renewed every so often, so memory one heavy loading frame took is given back. Without it about 2.3 GB of RAM stayed held in one measurement. | Uses less RAM. |
 | `DARNER_ALLOCATOR_TRIM_S` | seconds, 5 to 3600 | 30 seconds | *Advanced.* With DARNER_ALLOCATOR_TRIM on: how old that command memory gets before it is renewed, and how long idle lists are kept. | Not measured. |
@@ -874,7 +878,7 @@ For logs and tests:
 | `DARNER_DEFRAG` | 0 = off | on (not set) | 0 leaves the game's memory-defragmenting compute shader out (its work is dropped), to compare a run with one where it runs. Changing it makes the shaders build again, so expect stutters until they are rebuilt. |
 | `DARNER_DRIVER_CACHE` | 0 = off | on (not set) | 0: this run does not use the driver's own shader cache, so shaders are built really cold. For tests; needs Windows developer mode. The cache is not cleared. |
 | `DARNER_LIBRARY_DIR` | a folder path | off: the pipelines folder of the cache | Keeps the built-pipeline library file in a folder shared by several cache folders, so each driver compile is paid once (benches and A/B runs). |
-| `DARNER_LOOSE_COMPUTE` | 0, 1 (1 = on) | off (not set) | Builds compute shaders the game loads from its own cached parts. Off, the game falls back to its full shaders, which translate far better (3% of draws dropped instead of 29% in one session). |
+| `DARNER_LOOSE_COMPUTE` | 0, 1 (1 = on) | off (not set) | Not reached by this build: the game's call that loads a compute shader from its own cached parts is served by DARNER_DESERIALIZE_COMPUTE (and, with that off, DARNER_LOOSE_PIPELINES) instead, and nothing reads this setting. |
 | `DARNER_LOOSE_PIPELINES` | 0, 1 (1 = on) | off (not set) | When the game asks to load a compute shader from its own cached parts, 1 tries to build it from them. Off, the call fails and the game uses its fallback, as always. |
 | `DARNER_WAVE_FOLDED_ONLY` | a comma list of shader names | off (not set) | For finding which shader does what: only shaders whose names contain one of the texts get the 64-lane folding on 32-lane cards. |
 
@@ -892,7 +896,7 @@ For logs and tests:
 | `DARNER_AHEAD_ADMIT_WAIT_PCT` | 0 to 100 (percent) | 25% | *Advanced.* With DARNER_AHEAD_ADMIT=1: how much of the last second the submitting thread must spend waiting for the card before the card counts as busy and the upload limits apply. | Not measured. |
 | `DARNER_ALIAS_COPY` | 0 = off, 1 = single-level textures only | on (not set: all kinds) | *Advanced.* When the game uses one piece of memory as two different textures, what shaders wrote into one is copied into the other, so it is not read as black (sky light, light probes, bounced light). 0 turns it off and those reads come out black; 1 limits it to textures of one level and one layer, as first made. | Not measured. |
 | `DARNER_ALIAS_DIRECT` | 1 = on | off (not set) | *Advanced.* Those copies between two textures sharing memory go texture to texture without a buffer between when the formats allow it (one copy instead of two). In a play run that was 81 copies a frame, 8.4 ms of card time. The picture should not change. | Could save GPU time; not measured. |
-| `DARNER_ALIAS_SHARE` | 1 = on | off (not set) | *Advanced.* When the game writes light into a texture with shaders and reads the same memory as another texture in a packed light format, both use one texture on the card instead of two with a copy between them. Needs a card with relaxed format casting. Such a texture is never parked in PC memory or cut by texture quality. | Could save GPU time: 260 copies and 2.0 ms of card time a frame, measured by the change's author on an RTX 5080; not measured here. |
+| `DARNER_ALIAS_SHARE` | 1 = on, force = on also on Windows 11 23H2 and older | off (not set) | *Advanced.* When the game writes light into a texture with shaders and reads the same memory as another texture in a packed light format, both use one texture on the card instead of two with a copy between them. Needs a card with relaxed format casting, and Windows 11 24H2 or later: older Direct3D 12 closes the game at the first shared texture (#226), so 1 stays off there. Such a texture is never parked in PC memory or cut by texture quality. | Could save GPU time: 260 copies and 2.0 ms of card time a frame, measured by the change's author on an RTX 5080; not measured here. |
 | `DARNER_BAKE_EXACT` | 0 = off | on (not set) | *Advanced.* When the game bakes skin and decorations into textures of its own, the textures it reads are taken exactly as game memory holds them at that moment. Without it, coloured specks could be baked onto a face for a whole scene. | Not measured. |
 | `DARNER_BAKE_SETTLE` | 0 = off | on (not set) | *Advanced.* Before such a bake reads game memory, the card's work still running is finished first. Without it skin showed colour noise like TV static. | Not measured. |
 | `DARNER_BAKE_SOURCES` | 0 = off | on (not set) | *Advanced.* Before a decoration bake draws, only the textures it actually uses are uploaded right away. 0 uploads the whole world's indexed textures instead (see DARNER_BAKE_TEXTURES_MS), which could stall for up to 1.5 s. | On avoids stalls of up to 1.5 s at bakes. |
@@ -1199,6 +1203,7 @@ For logs and tests:
 | `DARNER_VIEW_GUARD` | 0 = off | on (not set) | *Advanced.* All views of a watched memory page are watched together, so writes through another view are seen. | Not measured. |
 | `DARNER_WC_BAR` | 1, 2 | off (not set) | *Advanced.* A game buffer in write-combined memory gets one copy in card memory the CPU can write over the bus (resizable BAR), instead of two. 1 follows the copy-back size rule; 2 the original rule. Takes the same risks as SKIP BIG COPY-BACKS. | Less RAM; not measured. |
 | `DARNER_WC_NO_BACK` | 1 = on | 1 (on) in darner.exe, off otherwise | *Advanced.* What shaders write into big buffers stays on the card instead of being copied back to the PC every frame. Ignored with hardware ray tracing. Also in F1: MEMORY > SKIP BIG COPY-BACKS. | Faster. Turn it off only to test whether part of the picture is missing. |
+| `DARNER_WC_NO_BACK_RT` | 0 = off | on (not set) | *Advanced.* Keeps `DARNER_WC_NO_BACK` on with hardware ray tracing too. With it off, animated characters' clothes and skin can stretch and explode while ray tracing is on (#214). | None. |
 | `DARNER_WC_NO_BACK_MIN_BYTES` | a number of bytes | not set (DARNER_WC_NO_BACK_MIN_KB decides) | *Advanced.* Like DARNER_WC_NO_BACK_MIN_KB in bytes, and takes its place. Set to 1024 together with other copy-back switches it pulled faces and hair to a point on every card. | Lower: faster, more risk of a broken picture. |
 | `DARNER_WC_NO_BACK_MIN_KB` | a number of KB (0 = all) | 1024 KB in darner.exe, 0 otherwise | *Advanced.* With SKIP BIG COPY-BACKS: only buffers at least this big keep their shader writes on the card. With every buffer left, cutscenes went near black (small results like exposure came back stale). | Lower: faster, more risk of a broken picture. |
 | `DARNER_WC_NO_BACK_PC` | 1 = on | off (not set) | *Advanced.* SKIP BIG COPY-BACKS' size rule also takes copies kept in PC memory. Part of the set that pulled faces and hair to a point. | Faster; broke faces. |
@@ -1351,11 +1356,11 @@ For logs and tests:
 
 | Setting | Values | Default | What it does | Performance |
 | --- | --- | --- | --- | --- |
-| `DARNER_CACHE_DIR` | a folder path | %LOCALAPPDATA%\darner\cache (or the cache folder under DARNER_HOME) | Where translated shaders, pipelines and the patched game images are kept. Move it to another drive if C: is full (DARNER_HOME moves everything at once). With a folder named here, shaders of an older version are not deleted and the first-start preload runs only when its pipelines are missing. | None. |
+| `DARNER_CACHE_DIR` | a folder path | %LOCALAPPDATA%\darner\cache (or the cache folder under DARNER_HOME) | Where translated shaders, pipelines and the patched game images are kept. Move it to another drive if C: is full (DARNER_HOME moves everything at once). F1, TOOLS, SHADER CACHE FOLDER picks one on any fixed drive (kept in %LOCALAPPDATA%\darnerolders.txt); the next start moves the cache there. A variable set in Windows wins over F1's pick. With a folder named here, shaders of an older version are not deleted and the first-start preload runs only when its pipelines are missing. | None. |
 | `DARNER_DATA_DIR` | a folder path | %LOCALAPPDATA%\darner\data (or DARNER_HOME\data) | Where your game saves are kept. Set it to keep saves on another drive. Set it as a Windows environment variable. | None. |
 | `DARNER_FIDELITYFX_DIR` | a folder path | found automatically: %LOCALAPPDATA%\darner\amd-fidelityfx (where darner get-fsr puts them), or a fidelityfx folder beside darner.exe | The folder with AMD's FidelityFX files used for FSR 3 (and experimental FSR 4) frame generation. Only needed if you keep those files somewhere else; without them darner.exe offers once to download them (about 30 MB). | None. |
 | `DARNER_GAME_DIR` | a folder path | not set | The folder of your own copy of the game, for Play-Darner.cmd and the developer tools (which otherwise read it from darner.toml). | None. |
-| `DARNER_HOME` | a folder path | %LOCALAPPDATA%\darner | The folder for everything of ours: settings, logs, shader caches, saves and downloads. Useful when C: is full (e.g. setx DARNER_HOME D:\darner). Set it as a Windows environment variable, not in the settings file, which lives in this folder. | None. |
+| `DARNER_HOME` | a folder path | %LOCALAPPDATA%\darner | The folder for everything of ours: settings, logs, shader caches, saves and downloads. Useful when C: is full (e.g. setx DARNER_HOME D:\darner). F1, TOOLS, DARNER FOLDER picks one too: the next start copies settings, saves and downloads there (the old folder is kept) and moves the shader cache. A variable set in Windows wins over F1's pick. Set it as a Windows environment variable, not in the settings file, which lives in this folder. | None. |
 | `DARNER_SHADER_CACHE_DAYS` | a number of days | off (not set: nothing removed) | Removes translated shaders not used for that many days from the shader cache. A cache kept across many versions reached 2.7 GB. | Saves disk space; removed shaders are built again if needed. |
 | `DARNER_STREAMLINE_DIR` | a folder path | found automatically: %LOCALAPPDATA%\darner\nvidia-sdk\Streamline\bin\x64 (where darner get-dlss puts them), or beside darner.exe | The folder with NVIDIA's Streamline, DLSS and frame generation files. Only needed if you keep them somewhere else. | None. |
 | `DARNER_ARCHIVE_CHECK` | 0 = skip the check | on (checked) | *Advanced.* Before the known game build starts, its .rpf archives are checked: each must be beside the executable and start as a valid archive. A missing or damaged one (for example from a resumed download) stops the start with a message naming it; 0 skips this check. | None. |
@@ -1594,7 +1599,7 @@ For logs and tests:
 | `DARNER_PORT_DESCRIPTORS` | 1 | not set | Named only in a code comment about another project's renderer port; nothing in this build reads it. |
 | `DARNER_PORT_JOURNAL` | none (not read) | not set | Not read by this build. It is the name another fork used for what DARNER_HEAP_SYNC_AT_SUBMIT does here. |
 | `DARNER_PROBE` | a folder path | not set | A developer tool that tries the shaders in a folder on the card. |
-| `DARNER_READ_WATCH` | none (not read) | not set | Not read by this build: it is named only in a note about an earlier diagnostic run that found where the game reads water textures. |
+| `DARNER_READ_WATCH` | 1 = on | off (not set) | A diagnostic that changes nothing the game sees: it notes which of the game's own code reads textures the card wrote (render targets, depth targets, unordered access), with the frame-rate line, naming the texture kind to try in DARNER_TEXTURE_BACK. DARNER_READ_WATCH_MAX_KB (16384) is the largest texture watched, DARNER_READ_WATCH_EVERY (30) how many frames apart its pages are watched again. |
 | `DARNER_RECORD` | a folder path | off (not set) | Records everything needed to replay one or more frames on the card into this folder (for darner replay and bug hunting). When to capture is set by DARNER_RECORD_AT. |
 | `DARNER_RECORD_ALWAYS` | 0, 1 (1 = on) | off (not set) | With DARNER_RECORD, records drawing lists from the start instead of only shortly before the capture, for lists recorded long before they run. |
 | `DARNER_RECORD_AT` | seconds, or f followed by a frame number | not set (when a file named go appears in the folder) | With DARNER_RECORD, when the capture is taken: seconds after start, or at a frame number (f1200). Creating a file named go in the folder also works. |
@@ -1996,17 +2001,19 @@ close" after 4-20 minutes.
 - **Every pull request built and run before it was merged**, and merged with
   its original commits, never squashed, so every contributor keeps the credit.
   The release notes list each one.
-- **CI on every pull request and push** (`ci.yml`): clippy with warnings as
-  errors on the normal and diagnostics builds, and all tests, including the
-  check that nothing from the game is ever committed.
-- **Logs asked for** (`needs-logs.yml`): an issue without logs gets a reply
+- **Checks before every merge**: clippy with warnings as errors on the
+  normal and diagnostics builds, and all tests, including the check that
+  nothing from the game is ever committed (the three gates in `AGENTS.md`).
+  There is no CI on the forge; the issue helpers below run on the
+  maintainer's PC every 5 minutes.
+- **Logs asked for**: an issue without logs gets a reply
   saying which two to attach and where. The label comes off when the author
   adds them, and an issue that needs logs and gets none is closed after
   12 hours.
-- **Scams and game requests removed**: `spam.yml` removes fake "PC port
-  download" guides and malware "crash fixes"; `game-requests.yml` removes
-  posts asking where to get the game, and says why.
-- **Labels from titles** (`title-labels.yml`): `[tags]` at the start of a title
+- **Scams and game requests removed**: fake "PC port download" guides and
+  malware "crash fixes" are removed, and so are posts asking where to get the
+  game, with a reply that says why.
+- **Labels from titles**: `[tags]` at the start of a title
   become labels.
 - **Issue forms** for a crash, a graphics problem, performance, a feature
   request and a test report, plus a pull request template and a short

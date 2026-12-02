@@ -352,15 +352,21 @@ fn migrate(root: &Path, name: &str, old: &Path) -> Option<PathBuf> {
     let dir = container_dir(root, name);
     let done = current_named(&dir, name).ok()?.is_some(); // a crash after the commit
     if !done {
-        let display = std::fs::read_to_string(old.join(".display")).unwrap_or_default();
-        let mut blobs: Vec<(String, Vec<u8>)> = std::fs::read_dir(old)
-            .ok()?
-            .flatten()
-            .filter_map(|e| {
-                let blob = decode(e.file_name().to_str()?)?;
-                Some((blob, std::fs::read(e.path()).ok()?))
-            })
-            .collect();
+        let display = match std::fs::read_to_string(old.join(".display")) {
+            Ok(display) => display,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(_) => return None,
+        };
+        // A blob that does not read now (another program holds it) keeps
+        // the old folder for a later try: leaving it out lost it for good,
+        // as the old folder is removed below.
+        let mut blobs: Vec<(String, Vec<u8>)> = Vec::new();
+        for e in std::fs::read_dir(old).ok()?.flatten() {
+            let Some(blob) = e.file_name().to_str().and_then(decode) else {
+                continue;
+            };
+            blobs.push((blob, std::fs::read(e.path()).ok()?));
+        }
         blobs.sort();
         let sources: Vec<_> = blobs
             .iter()
@@ -1220,6 +1226,33 @@ mod tests {
             Some(("four".into(), vec![("a".into(), "fourth a".into())]))
         );
         assert_eq!(versions(), 1);
+    }
+
+    /// A blob of the old layout that another program holds (a virus
+    /// scanner, a backup) must not be left out of the conversion: the old
+    /// folder is removed after it, so the blob would be gone for good.
+    #[cfg(windows)]
+    #[test]
+    fn an_old_layout_blob_that_cannot_be_read_waits_for_a_later_conversion() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let old = root.path().join(file_name("Slot"));
+        std::fs::create_dir(&old).unwrap();
+        std::fs::write(old.join(".display"), "one").unwrap();
+        std::fs::write(old.join(file_name("a")), "old a").unwrap();
+        std::fs::write(old.join(file_name("b")), "old b").unwrap();
+        // Opened with no sharing: nobody else can read it while it is held.
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(old.join(file_name("b")))
+            .unwrap();
+        assert!(containers(root.path()).is_empty(), "not converted while a blob is held");
+        assert!(old.join(file_name("b")).exists());
+        drop(held);
+        assert_eq!(containers(root.path()).len(), 1);
+        assert_eq!(state(root.path()), old_state());
+        assert!(!old.exists(), "the old folder goes once converted");
     }
 
     fn update(root: &Path, display: &str, changes: &[(&str, Option<&str>)]) -> HRESULT {

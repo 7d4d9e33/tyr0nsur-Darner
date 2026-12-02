@@ -347,9 +347,9 @@ pub(crate) fn call(whose: u8, reset: bool, found: Option<u64>, ns: u64, cycles: 
     }
     let bucket = match ns {
         ..10_000 => 0,
-        ..50_000 => 1,
-        ..200_000 => 2,
-        ..1_000_000 => 3,
+        10_000..50_000 => 1,
+        50_000..200_000 => 2,
+        200_000..1_000_000 => 3,
         _ => 4,
     };
     STATS[BUCKETS + bucket].fetch_add(1, Relaxed);
