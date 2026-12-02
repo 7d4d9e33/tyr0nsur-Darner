@@ -20,7 +20,9 @@ use std::time::{Duration, Instant};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_F3, VK_F7, VK_F8};
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CURSOR_SHOWING, CURSORINFO, GetCursorInfo, GetForegroundWindow, GetWindowThreadProcessId,
+};
 
 use super::font::{Canvas, Face, Rgb, border, bpp, layout_scale, s, shadow, text_px, theme, ui_scale};
 use super::{Host, HostList, transition};
@@ -911,6 +913,13 @@ fn bar_hover(rows: &[StatRow], graphs: bool, below: &[StatRow], pct: u32, mouse:
     })
 }
 
+/// Whether the mouse pointer is shown: not while the game holds it to look around.
+fn cursor_shown() -> bool {
+    let mut info = CURSORINFO { cbSize: size_of::<CURSORINFO>() as u32, ..Default::default() };
+    // SAFETY: a sized structure to fill.
+    unsafe { GetCursorInfo(&mut info) != 0 && info.flags & CURSOR_SHOWING != 0 }
+}
+
 /// `below` with the part `hover` (which bar, counting bars only, which part) marked and its
 /// line under its bar.
 fn hovered(below: &[StatRow], hover: Option<(usize, usize)>) -> Vec<StatRow> {
@@ -1301,7 +1310,9 @@ impl Panel {
         let right = super::menu::hud_right().load(Ordering::Relaxed);
         if self.below.iter().any(|r| matches!(r, StatRow::Bar { .. })) {
             let at = corner(pct, (buffers.width, buffers.drawn), (width, height), right);
-            let hover = super::menu::cursor_on((width, height))
+            let hover = cursor_shown()
+                .then(|| super::menu::cursor_on((width, height)))
+                .flatten()
                 .and_then(|(x, y)| Some((x.checked_sub(at.0)?, y.checked_sub(at.1)?)))
                 .and_then(|mouse| bar_hover(&self.rows, self.graphs, &hovered(&self.below, self.hover), pct, mouse));
             if hover != self.hover {
