@@ -340,8 +340,9 @@ struct Numbers {
     output: [u32; 2],
     upscaler: StatRow,
     framegen: StatRow,
-    /// The swap chain shows an HDR colour space (`HDR` after the output size).
-    hdr: bool,
+    /// The display's peak in nits while the swap chain shows an HDR colour
+    /// space (`HDR` and the nits after the output size).
+    hdr: Option<u32>,
     /// Which ray tracing runs, and whether any does.
     rays: (&'static str, bool),
     /// The PC's parts (`specs.rs`).
@@ -372,7 +373,10 @@ fn rows(n: &Numbers, parts: Parts) -> Vec<StatRow> {
         if let Some(scene) = n.scene {
             group.push(metric("SCENE", size(scene), theme::TEXT));
         }
-        let output = if n.hdr { format!("{}  HDR", size(n.output)) } else { size(n.output) };
+        let output = match n.hdr {
+            Some(nits) => format!("{}  HDR {nits} NITS", size(n.output)),
+            None => size(n.output),
+        };
         group.push(metric("OUTPUT", output, theme::TEXT));
         group.push(n.upscaler.clone());
         group.push(n.framegen.clone());
@@ -470,7 +474,7 @@ fn numbers(c: [f64; COUNTERS], ms: f64, worst: f64, cost: f64, pc: Pc, output: (
         output: dlss.map_or([output.0, output.1], |(_, _, out, _)| out),
         upscaler: upscaler(dlss.map(|(mode, _, _, preset)| (mode, preset))),
         framegen: generated(1e3 / ms.max(0.001), crate::streamline::framegen_reading()),
-        hdr: super::hdr_active(),
+        hdr: crate::host::hdr_display_info().filter(|_| super::hdr_active()).map(|[_, max, _]| max.round() as u32),
         rays,
         specs: if parts.specs { super::specs::lines(host, COLUMNS as usize) } else { Vec::new() },
     }
@@ -1501,7 +1505,7 @@ mod tests {
             output: [7680, 4320],
             upscaler: upscaler(Some(("ultra performance", Some('M')))),
             framegen: generated(999.9, crate::streamline::FramegenReading::Dlss(Some(6))),
-            hdr: true,
+            hdr: Some(400),
             rays: ("HARDWARE (DXR)", true),
             specs: vec!["W".repeat(COLUMNS as usize + 5); 4],
         }
@@ -1539,10 +1543,10 @@ mod tests {
         assert_eq!(all.iter().filter(|l| *l == "-").count(), 7);
         assert!(all.first().is_some_and(|l| l != "-") && all.last().is_some_and(|l| l != "-"));
         // Without DLSS there is no scene's size, and the size shown is the picture's.
-        let plain = rows(&Numbers { scene: None, output: [1920, 1080], hdr: false, ..fullest() }, Parts { picture: true, ..NONE });
+        let plain = rows(&Numbers { scene: None, output: [1920, 1080], hdr: None, ..fullest() }, Parts { picture: true, ..NONE });
         assert_eq!(label_and_value(&plain[0]), ("OUTPUT", "1920X1080"));
         let hdr = rows(&Numbers { scene: None, output: [1920, 1080], ..fullest() }, Parts { picture: true, ..NONE });
-        assert_eq!(label_and_value(&hdr[0]), ("OUTPUT", "1920X1080  HDR"));
+        assert_eq!(label_and_value(&hdr[0]), ("OUTPUT", "1920X1080  HDR 400 NITS"));
         // What is wrong shows in the warning colours.
         let colour = |rows: &[StatRow], name: &str| rows.iter().find_map(|r| matches!(r, StatRow::Metric { label, .. } if label == name).then(|| match r {
             StatRow::Metric { color, .. } => *color,
@@ -1812,7 +1816,7 @@ mod tests {
             output: [2560, 1440],
             upscaler: upscaler(Some(("quality", Some('K')))),
             framegen: generated(27.5, crate::streamline::FramegenReading::Dlss(Some(2))),
-            hdr: false,
+            hdr: None,
             rays: ("OFF", false),
             specs: ["CPU AMD RYZEN 7 7800X3D 8-CORE", "CPU 4.85 GHZ  16 THREADS", "RAM 32 GB  6000 MT/S  2 STICKS", "GPU GEFORCE RTX 5070  12 GB"].map(str::to_owned).to_vec(),
             ..fullest()
