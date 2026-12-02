@@ -93,8 +93,13 @@ const SETTINGS: &[(&str, &str)] = &[
     // writes count as console_same, which the host leaves undefined; an activation discards the
     // whole texture where the console loses one page).
     // ("DARNER_ALIAS_TARGETS", "2"),
-    // USER TEST BUILD 2026-12-01: off while the rainbow-texture fault is bisected.
-    // ("DARNER_PAGE_BUFFERS", "3"),
+    // Page buffers mode 3: the windows' CPU side only reserved and their shader side held page by
+    // page, not one buffer each in the PC's memory shared with the card. Off in the 2026-12-01
+    // test build while its rainbow textures were bisected, then on for 20 GB PCs only. City
+    // flights, RTX 5070, 2026-12-02, four runs: 15.8-16.3 fps against 15.7-16.0, commit 2.7-2.9 GB
+    // and shared-with-card 1.9-2.3 GB lower, flicker counts no higher, recordings clean. #94
+    // (96 GB PC) had 12.2 GB of these buffers in shared memory.
+    ("DARNER_PAGE_BUFFERS", "3"),
     // The card-side hashes of copies share one buffer instead of 64 KiB each (196 MB -> 4 MB).
     // USER TEST BUILD 2026-12-01: off while the rainbow-texture fault is bisected.
     // ("DARNER_PACK_SMALL", "1"),
@@ -220,13 +225,7 @@ const SETTINGS: &[(&str, &str)] = &[
 /// card the host device is made on. Cleared, the caches and saves went to
 /// `%LOCALAPPDATA%` with `DARNER_HOME` set (#472), and a named card was
 /// passed over for the one with the most memory.
-/// PCs with at most this much RAM get page buffers mode 3 (`DARNER_PAGE_BUFFERS=3`): the windows'
-/// CPU side is only reserved and their shader side held page by page, not one buffer each in the
-/// PC's memory shared with the card. City flights, RTX 5070, 2026-12-02: commit 2.7-2.9 GB and
-/// shared-with-card 2.3 GB lower, the same fps (15.8-15.9 against 16.0) and flicker counts. On
-/// 16 GB PCs Windows caps the shared segment near 8 GB and buffers there failed with 0x8007000E
-/// (#70, #111): textures went wrong, then the game crashed. Not on every PC while the rainbow
-/// textures of the 2026-12-01 test build (four switches on at once) are unexplained.
+/// PCs with at most this much RAM are small for tmpfs mirrors ([`linux_tmpfs_mirrors`]).
 const LOW_RAM_GB: u64 = 20;
 
 /// The PC's physical memory in GB (rounded up: a "16 GB" PC reports a little less).
@@ -949,9 +948,6 @@ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (
 
     let mut s: BTreeMap<String, String> = SETTINGS.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
     let mut set = |k: &str, v: &str| drop(s.insert(k.to_owned(), v.to_owned()));
-    if pc_ram_gb().is_some_and(|gb| gb <= LOW_RAM_GB) {
-        set("DARNER_PAGE_BUFFERS", "3");
-    }
     if !series_s {
         match res {
             "1440" => set("DARNER_NATIVE_1440P", "1"),
