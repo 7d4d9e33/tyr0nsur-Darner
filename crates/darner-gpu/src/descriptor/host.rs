@@ -7479,7 +7479,8 @@ fn buffer_srv(
     let start = address.checked_add(own.FirstElement.checked_mul(unit)?)?;
     let kind = (own.StructureByteStride, own.Flags.0 & D3D12_BUFFER_SRV_FLAG_RAW.0 != 0, desc.Format.0 as u32);
     let shifted = (kind.0 > 0 && kind.2 == 0).then(|| {
-        viewstart::window(offset, own.FirstElement, own.NumElements, kind.0, shadow.width(), false, bias.is_some(), true)
+        let view = viewstart::Geometry { offset, first: own.FirstElement, count: own.NumElements, stride: kind.0, width: shadow.width() };
+        viewstart::window(view, false, bias.is_some(), true)
     }).flatten();
     let home = view_home(shadow.clone(), start, u64::from(own.NumElements) * unit, kind, shifted.is_some());
     if !std::sync::Arc::ptr_eq(&home, &shadow) {
@@ -7504,7 +7505,14 @@ fn buffer_srv_on(
     // SAFETY: a buffer view's union member.
     let structured = unsafe { desc.Anonymous.Buffer };
     let shifted = (structured.StructureByteStride > 0 && desc.Format == DXGI_FORMAT_UNKNOWN).then(|| {
-        viewstart::window(offset, structured.FirstElement, structured.NumElements, structured.StructureByteStride, width, false, bias.is_some(), true)
+        let view = viewstart::Geometry {
+            offset,
+            first: structured.FirstElement,
+            count: structured.NumElements,
+            stride: structured.StructureByteStride,
+            width,
+        };
+        viewstart::window(view, false, bias.is_some(), true)
     }).flatten();
     let window = shifted.map(|(first, count, _)| (first, count)).or_else(|| (desc.Format == DXGI_FORMAT_UNKNOWN)
         .then(|| raw_window(offset, structured.FirstElement, structured.NumElements, structured.StructureByteStride))
@@ -7620,7 +7628,14 @@ fn buffer_uav(
     let resource = unsafe { shadow.buffer.GetDesc() };
     let writable = resource.Flags.0 & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS.0 != 0;
     let shifted = (kind.0 > 0 && kind.2 == 0).then(|| {
-        viewstart::window(shadow.offset(address), own.FirstElement, own.NumElements, kind.0, resource.Width, true, bias.is_some(), writable)
+        let view = viewstart::Geometry {
+            offset: shadow.offset(address),
+            first: own.FirstElement,
+            count: own.NumElements,
+            stride: kind.0,
+            width: resource.Width,
+        };
+        viewstart::window(view, true, bias.is_some(), writable)
     }).flatten();
     let home = view_home(shadow.clone(), start, u64::from(own.NumElements) * unit, kind, shifted.is_some());
     let mut address = address;
