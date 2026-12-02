@@ -20100,6 +20100,11 @@ impl Host {
     }
 
     pub(crate) fn video_memory(&self) -> Option<[u64; 4]> {
+        self.video_memory_with_windows_budget().map(|(memory, _)| memory)
+    }
+
+    /// The effective budgets and use, plus the local budget Windows reported in the same query.
+    fn video_memory_with_windows_budget(&self) -> Option<([u64; 4], u64)> {
         let adapter = self.adapter.as_ref()?;
         let mut own = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
         let mut shared = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
@@ -20145,7 +20150,7 @@ impl Host {
         }
         // (`DARNER_VRAM_BUDGET_MB`: no more than that is taken as the budget)
         let budget = vram_budget_cap().map_or(own.Budget, |cap| own.Budget.min(cap));
-        Some([budget, own.CurrentUsage, shared.Budget, shared.CurrentUsage])
+        Some(([budget, own.CurrentUsage, shared.Budget, shared.CurrentUsage], own.Budget))
     }
 
     /// Both of the system's memory groups for this process, in bytes: for
