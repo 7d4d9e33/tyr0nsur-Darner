@@ -94,6 +94,7 @@ The name Darner was suggested by [u/Virtual_Spare_3037](https://www.reddit.com/u
 - cwWwWwW
 - cxccxc
 - cxchhh
+- CyberCroissant
 - Czer0xx
 - Damokles2
 - danielibabet
@@ -185,6 +186,7 @@ The name Darner was suggested by [u/Virtual_Spare_3037](https://www.reddit.com/u
 - Indy2l
 - invismann
 - IRennie74
+- IridiumLotus
 - IronMan
 - isgti07-hub
 - ismailchaka1
