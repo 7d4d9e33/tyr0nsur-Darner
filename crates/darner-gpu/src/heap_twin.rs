@@ -483,6 +483,15 @@ pub(crate) fn wrote_through(at: usize, len: usize) {
 }
 
 /// `DARNER_CBV_ALIGN`, 0 to 2, read once; 0 without `DARNER_HEAP_TWIN=1`.
+///
+/// Level 2 is held to 1 unless `DARNER_CBV_ALIGN_HEAP=1` also asks for it.
+/// Level 2 makes the title's material heap hand out 256-byte units, so the heap
+/// fits 16 times fewer allocations. The title never checks that heap for
+/// failure: once it is full, the allocator's marking loop starts at unit -1. It
+/// then clears a bit far past its bitmap and returns an address before the
+/// heap, and its callers copy constants there. Two city flights at level 2
+/// ended with the player dead within two minutes, and none at level 1 did
+/// (2026-12-01).
 pub(crate) fn cbv_align_level() -> u32 {
     static LEVEL: OnceLock<u32> = OnceLock::new();
     *LEVEL.get_or_init(|| {
@@ -491,8 +500,33 @@ pub(crate) fn cbv_align_level() -> u32 {
             tracing::warn!(asked, "DARNER_CBV_ALIGN needs DARNER_HEAP_TWIN=1: left off");
             return 0;
         }
-        asked.min(2)
+        let heap_too = std::env::var("DARNER_CBV_ALIGN_HEAP").is_ok_and(|v| v.trim() == "1");
+        level_allowed(asked, heap_too)
     })
+}
+
+/// The level used for `asked`: at most 2, and 2 only with `heap_too`.
+fn level_allowed(asked: u32, heap_too: bool) -> u32 {
+    let level = asked.min(2);
+    if level == 2 && !heap_too {
+        tracing::warn!(
+            "DARNER_CBV_ALIGN=2 runs at 1: at 2 the title's material heap runs out in long play and the title writes outside it (DARNER_CBV_ALIGN_HEAP=1 to test it anyway)"
+        );
+        return 1;
+    }
+    level
+}
+
+#[cfg(test)]
+mod level_tests {
+    #[test]
+    fn level_two_needs_the_heap_switch() {
+        assert_eq!(super::level_allowed(0, false), 0);
+        assert_eq!(super::level_allowed(1, false), 1);
+        assert_eq!(super::level_allowed(2, false), 1);
+        assert_eq!(super::level_allowed(2, true), 2);
+        assert_eq!(super::level_allowed(9, true), 2);
+    }
 }
 
 /// Whether constant buffer views in the twin are bound where the title wrote
