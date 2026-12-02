@@ -57,7 +57,7 @@ impl Placement {
 /// then the interface's paper white.
 const CONSTANTS: u32 = 20;
 
-const SOURCE: &str = r#"
+pub(crate) const SOURCE: &str = r#"
 #define RS "RootConstants(num32BitConstants=20, b0, visibility=SHADER_VISIBILITY_PIXEL), DescriptorTable(SRV(t0, numDescriptors=2), visibility=SHADER_VISIBILITY_PIXEL), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_LINEAR, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP)"
 Texture2D<float4> scene : register(t0);
 Texture2D<float4> over : register(t1);

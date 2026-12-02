@@ -203,3 +203,100 @@ pub(super) fn show_color_space(swap_chain: &IDXGISwapChain3, color_space: &mut D
     }
     *color_space = want;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pq_ends_and_order() {
+        assert!(pq_encode(0.0) < 1e-5);
+        assert!((pq_encode(10000.0) - 1.0).abs() < 1e-9);
+        let mut last = -1.0;
+        for n in [0.0, 0.1, 1.0, 80.0, 203.0, 1000.0, 4000.0, 10000.0] {
+            let v = pq_encode(n);
+            assert!(v > last);
+            last = v;
+        }
+        assert_eq!(pq_encode(f64::NAN), pq_encode(0.0));
+        assert_eq!(pq_encode(20000.0), pq_encode(10000.0));
+    }
+
+    /// SMPTE ST 2084, table values: nits and the 10-bit full range code.
+    #[test]
+    fn pq_matches_st_2084() {
+        for (nits, code) in [(80.0, 497), (100.0, 520), (203.0, 594), (400.0, 668), (1000.0, 769), (10000.0, 1023)] {
+            assert_eq!((pq_encode(nits) * 1023.0).round() as u32, code, "{nits} nits");
+        }
+        assert!((pq_encode(100.0) - 0.508078).abs() < 2e-6);
+        assert!((pq_encode(1000.0) - 0.751827).abs() < 2e-6);
+    }
+
+    #[test]
+    fn text_white_is_paper_white_and_black_is_black() {
+        let white = pq_word([255, 255, 255], 203.0);
+        assert_eq!(white >> 30, 3);
+        for channel in [white & 1023, (white >> 10) & 1023, (white >> 20) & 1023] {
+            assert_eq!(channel, 594);
+        }
+        assert_eq!(pq_word([0, 0, 0], 203.0), 3 << 30);
+    }
+
+    /// CIE xy of the primaries (red, green, blue) as BT.709 and BT.2020 give
+    /// them, and of D65.
+    const XY_709: [[f64; 2]; 3] = [[0.64, 0.33], [0.30, 0.60], [0.15, 0.06]];
+    const XY_2020: [[f64; 2]; 3] = [[0.708, 0.292], [0.170, 0.797], [0.131, 0.046]];
+    const XY_D65: [f64; 2] = [0.3127, 0.3290];
+
+    type M3 = [[f64; 3]; 3];
+
+    fn mul(a: &M3, b: &M3) -> M3 {
+        std::array::from_fn(|r| std::array::from_fn(|c| (0..3).map(|k| a[r][k] * b[k][c]).sum()))
+    }
+
+    fn inverse(m: &M3) -> M3 {
+        let [[a, b, c], [d, e, f], [g, h, i]] = *m;
+        let det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
+        [
+            [(e * i - f * h) / det, (c * h - b * i) / det, (b * f - c * e) / det],
+            [(f * g - d * i) / det, (a * i - c * g) / det, (c * d - a * f) / det],
+            [(d * h - e * g) / det, (b * g - a * h) / det, (a * e - b * d) / det],
+        ]
+    }
+
+    /// Linear RGB of the given primaries to CIE XYZ, white at D65 with Y = 1.
+    fn to_xyz(primaries: &[[f64; 2]; 3]) -> M3 {
+        let xyz = |[x, y]: [f64; 2]| [x / y, 1.0, (1.0 - x - y) / y];
+        let columns = primaries.map(xyz);
+        let unscaled: M3 = std::array::from_fn(|r| std::array::from_fn(|c| columns[c][r]));
+        let white = xyz(XY_D65);
+        let inv = inverse(&unscaled);
+        let scale: [f64; 3] = std::array::from_fn(|r| (0..3).map(|c| inv[r][c] * white[c]).sum());
+        std::array::from_fn(|r| std::array::from_fn(|c| unscaled[r][c] * scale[c]))
+    }
+
+    #[test]
+    fn the_gamut_matrix_follows_from_the_primaries() {
+        let up = mul(&inverse(&to_xyz(&XY_2020)), &to_xyz(&XY_709));
+        for r in 0..3 {
+            for c in 0..3 {
+                assert!((up[r][c] - P709_TO_P2020[r][c]).abs() < 5e-7, "[{r}][{c}]");
+            }
+            assert!((P709_TO_P2020[r].iter().sum::<f64>() - 1.0).abs() < 1e-6, "white stays white");
+        }
+    }
+
+    /// The shaders carry the matrix's seven digits and the curve's constants.
+    #[test]
+    fn the_shaders_carry_the_same_numbers() {
+        let rows = P709_TO_P2020.map(|row| row.map(|v| format!("{v:.7}")).join(", "));
+        for (name, source) in [("compose", crate::compose::SOURCE), ("overlay", super::super::overlay::SOURCE)] {
+            for row in &rows {
+                assert!(source.contains(row.as_str()), "{name} lost the matrix row {row}");
+            }
+            for (constant, value) in [("PQ_M1", PQ_M1), ("PQ_M2", PQ_M2), ("PQ_C1", PQ_C1), ("PQ_C2", PQ_C2), ("PQ_C3", PQ_C3)] {
+                assert!(source.contains(&format!("{constant} = {value}")), "{name} lost {constant} = {value}");
+            }
+        }
+    }
+}
