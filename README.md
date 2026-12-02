@@ -1636,7 +1636,7 @@ For logs and tests:
 | `DARNER_WARP` | 1 | not set | Developer tests run on Microsoft's software renderer (WARP) instead of the graphics card. |
 | `DARNER_WINDOWS_BUILD` | a Windows build number, e.g. 19045 | off: the real Windows build | For tests: pretends to be that Windows build, to try the Windows 10 path (the Direct3D 12 runtime check and download). Works only as a variable present when darner.exe starts. |
 | `DARNER_WINDOW_OFFSCREEN` | 1 = on | off (not set) | For background test runs: the game window is kept off every screen, with no taskbar button, and never takes focus. |
-| `DARNER_WRITE_SITES` | a file path | off (not set) | Development tool: names a file of the game's code places that write to watched memory; places in it are patched, and new ones found are written to it. |
+| `DARNER_WRITE_SITES` | a file path, or auto | off (not set) | Development tool: names a file of the game's code places that write to watched memory; places in it are patched, and new ones found are written to it. Experimental: auto patches the two places known for the known game build (flags the game sets again at nearly every use) without a file; nothing for other builds. |
 | `DARNER_X` | none | not a setting | Not a setting: the placeholder in `--set DARNER_X=1`, the example of how to pass any setting on the command line. |
 | `DARNER_XMA_REFERENCE` | a folder path | not set | Reference audio files for a developer test of the audio decoder. |
 | `DARNER_XMA_STREAMS` | a folder path | not set | Saved audio streams for a developer test of the audio decoder. |

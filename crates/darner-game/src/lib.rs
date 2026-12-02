@@ -30,6 +30,9 @@ pub struct KnownBuild {
     /// The changes `DARNER_CBV_ALIGN` makes (`None`: not known for this
     /// build, the switch does nothing).
     pub cbv_align: Option<CbvAlign>,
+    /// Offsets in the mapped image of flag stores that `DARNER_WRITE_SITES=auto`
+    /// makes look first (`darner_loader::write_sites`).
+    pub write_sites: &'static [u32],
 }
 
 /// How the title asks for its graphics heap: one reservation below 4 GiB of
@@ -224,6 +227,9 @@ pub const KNOWN_BUILDS: &[KnownBuild] = &[KnownBuild {
             },
         ],
     }),
+    // `or byte [r9+9eh], 1` and `or byte [r9+31h], 80h`: "drawn this frame"
+    // flags raised again at nearly every use, in memory the card reads.
+    write_sites: &[0x4e9_d2ae, 0x4e9_d821],
 }];
 
 /// What is wrong with a package's required files: those not there, and
