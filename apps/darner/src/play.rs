@@ -220,6 +220,29 @@ const SETTINGS: &[(&str, &str)] = &[
 /// card the host device is made on. Cleared, the caches and saves went to
 /// `%LOCALAPPDATA%` with `DARNER_HOME` set (#472), and a named card was
 /// passed over for the one with the most memory.
+/// PCs with at most this much RAM get page buffers mode 3 (`DARNER_PAGE_BUFFERS=3`): the windows'
+/// CPU side is only reserved and their shader side held page by page, not one buffer each in the
+/// PC's memory shared with the card. City flights, RTX 5070, 2026-12-02: commit 2.7-2.9 GB and
+/// shared-with-card 2.3 GB lower, the same fps (15.8-15.9 against 16.0) and flicker counts. On
+/// 16 GB PCs Windows caps the shared segment near 8 GB and buffers there failed with 0x8007000E
+/// (#70, #111): textures went wrong, then the game crashed. Not on every PC while the rainbow
+/// textures of the 2026-12-01 test build (four switches on at once) are unexplained.
+const LOW_RAM_GB: u64 = 20;
+
+/// The PC's physical memory in GB (rounded up: a "16 GB" PC reports a little less).
+#[cfg(windows)]
+fn pc_ram_gb() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut status = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    // SAFETY: a sized structure of ours.
+    (unsafe { GlobalMemoryStatusEx(&mut status) } != 0).then(|| status.ullTotalPhys.div_ceil(1 << 30))
+}
+
+#[cfg(not(windows))]
+fn pc_ram_gb() -> Option<u64> {
+    None
+}
+
 const KEPT: &[&str] = &[
     "DARNER_HOME",
     "DARNER_ADAPTER",
@@ -876,6 +899,9 @@ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (
 
     let mut s: BTreeMap<String, String> = SETTINGS.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
     let mut set = |k: &str, v: &str| drop(s.insert(k.to_owned(), v.to_owned()));
+    if pc_ram_gb().is_some_and(|gb| gb <= LOW_RAM_GB) {
+        set("DARNER_PAGE_BUFFERS", "3");
+    }
     if !series_s {
         match res {
             "1440" => set("DARNER_NATIVE_1440P", "1"),
