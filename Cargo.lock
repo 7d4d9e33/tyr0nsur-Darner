@@ -170,6 +170,145 @@ dependencies = [
 ]
 
 [[package]]
+name = "darner"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "clap",
+ "darner-core",
+ "darner-formats",
+ "darner-game",
+ "darner-hle",
+ "darner-loader",
+ "darner-pe",
+ "darner-shader",
+ "memchr",
+ "tempfile",
+ "walkdir",
+ "windows-sys",
+]
+
+[[package]]
+name = "darner-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "tempfile",
+ "thiserror",
+ "toml",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "darner-formats"
+version = "0.1.0"
+
+[[package]]
+name = "darner-game"
+version = "0.1.0"
+dependencies = [
+ "darner-core",
+ "darner-formats",
+ "darner-loader",
+ "memchr",
+ "thiserror",
+ "tracing",
+ "windows-sys",
+ "zlib-rs",
+]
+
+[[package]]
+name = "darner-gpu"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "darner-formats",
+ "darner-pipeline",
+ "darner-shader",
+ "darner-simd",
+ "mimalloc",
+ "tempfile",
+ "tracing",
+ "windows",
+ "windows-sys",
+ "zlib-rs",
+]
+
+[[package]]
+name = "darner-hle"
+version = "0.1.0"
+dependencies = [
+ "darner-core",
+ "darner-formats",
+ "darner-gpu",
+ "darner-loader",
+ "darner-pe",
+ "darner-simd",
+ "opus-pure",
+ "tempfile",
+ "tracing",
+ "tracing-subscriber",
+ "windows",
+ "windows-core",
+ "windows-sys",
+ "zlib-rs",
+]
+
+[[package]]
+name = "darner-loader"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "darner-core",
+ "darner-pe",
+ "tempfile",
+ "thiserror",
+ "tracing",
+ "windows-sys",
+]
+
+[[package]]
+name = "darner-pe"
+version = "0.1.0"
+dependencies = [
+ "object",
+ "thiserror",
+]
+
+[[package]]
+name = "darner-pipeline"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "darner-core",
+ "tempfile",
+ "tracing",
+]
+
+[[package]]
+name = "darner-shader"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "thiserror",
+ "windows",
+ "windows-sys",
+ "zlib-rs",
+]
+
+[[package]]
+name = "darner-simd"
+version = "0.1.0"
+dependencies = [
+ "tracing",
+]
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -645,145 +784,6 @@ name = "valuable"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
-
-[[package]]
-name = "darner"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "blake3",
- "clap",
- "memchr",
- "tempfile",
- "darner-core",
- "darner-formats",
- "darner-game",
- "darner-hle",
- "darner-loader",
- "darner-pe",
- "darner-shader",
- "walkdir",
- "windows-sys",
-]
-
-[[package]]
-name = "darner-core"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "serde",
- "tempfile",
- "thiserror",
- "toml",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "darner-formats"
-version = "0.1.0"
-
-[[package]]
-name = "darner-game"
-version = "0.1.0"
-dependencies = [
- "memchr",
- "thiserror",
- "tracing",
- "darner-core",
- "darner-formats",
- "darner-loader",
- "windows-sys",
- "zlib-rs",
-]
-
-[[package]]
-name = "darner-gpu"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "blake3",
- "mimalloc",
- "tempfile",
- "tracing",
- "darner-formats",
- "darner-pipeline",
- "darner-shader",
- "darner-simd",
- "windows",
- "windows-sys",
- "zlib-rs",
-]
-
-[[package]]
-name = "darner-hle"
-version = "0.1.0"
-dependencies = [
- "opus-pure",
- "tempfile",
- "tracing",
- "tracing-subscriber",
- "darner-core",
- "darner-formats",
- "darner-gpu",
- "darner-loader",
- "darner-pe",
- "darner-simd",
- "windows",
- "windows-core",
- "windows-sys",
- "zlib-rs",
-]
-
-[[package]]
-name = "darner-loader"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "blake3",
- "tempfile",
- "thiserror",
- "tracing",
- "darner-core",
- "darner-pe",
- "windows-sys",
-]
-
-[[package]]
-name = "darner-pe"
-version = "0.1.0"
-dependencies = [
- "object",
- "thiserror",
-]
-
-[[package]]
-name = "darner-pipeline"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "blake3",
- "tempfile",
- "tracing",
- "darner-core",
-]
-
-[[package]]
-name = "darner-shader"
-version = "0.1.0"
-dependencies = [
- "blake3",
- "thiserror",
- "windows",
- "windows-sys",
- "zlib-rs",
-]
-
-[[package]]
-name = "darner-simd"
-version = "0.1.0"
-dependencies = [
- "tracing",
-]
 
 [[package]]
 name = "walkdir"

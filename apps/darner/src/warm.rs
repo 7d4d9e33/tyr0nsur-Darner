@@ -236,7 +236,8 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
                                 state.0.push(ms);
                                 state.1 += usize::from(!there);
                                 let count = state.0.len();
-                                if count.is_multiple_of(1000) {
+                                // (Every 200: the preload's window shows them as a bar.)
+                                if count.is_multiple_of(200) {
                                     println!("{count} of {}, {:.0} s", total, began.elapsed().as_secs_f64());
                                 }
                                 drop(state);

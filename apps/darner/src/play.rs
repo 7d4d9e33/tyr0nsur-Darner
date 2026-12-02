@@ -477,14 +477,22 @@ fn clear_shaders_in(cache: &Path) -> std::io::Result<u64> {
 pub(crate) fn preload(exe: &Path, warmup_mark: Option<&Path>) {
     let folder = exe.parent().map(Path::to_path_buf).unwrap_or_default();
     let began = std::time::Instant::now();
-    let done = std::env::current_exe().and_then(|program| {
-        std::process::Command::new(program)
-            .arg("preload")
-            .arg(&folder)
-            // Its own lines in this window; the start's log is the title's.
-            .env_remove("DARNER_LOG_FILE")
-            .status()
-    });
+    // In a window of its own (`preload_ui`): how far it is, and a button to play now.
+    let done = match std::env::current_exe().map(|program| crate::preload_ui::run(&program, &folder)) {
+        Ok(crate::preload_ui::Outcome::Finished(done)) => done,
+        Ok(crate::preload_ui::Outcome::PlayNow) => {
+            println!(
+                "The preload was stopped to play after {:.1} min; what it made is kept, and the next preload goes on from there. Starting the game.",
+                began.elapsed().as_secs_f64() / 60.0
+            );
+            return;
+        }
+        Ok(crate::preload_ui::Outcome::Quit) => {
+            println!("The preload was stopped; what it made is kept. Not starting the game.");
+            std::process::exit(0);
+        }
+        Err(e) => Err(e),
+    };
     finish_preload(done, warmup_mark, began.elapsed().as_secs_f64() / 60.0);
 }
 
@@ -884,6 +892,11 @@ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (
             // budget; ready but off, a little less is held back.
             set("DARNER_TEXTURE_ROOM_PERCENT", if framegen { "80" } else { "86" });
             set("DARNER_FRAMEGEN_ROOM_RESERVE", "1");
+            // On from the start: the textures placed while the world loads stop earlier
+            // still, for what comes onto the card after them (`pool::park_card_target`).
+            if framegen {
+                set("DARNER_TEX_PARK_PERCENT", "62");
+            }
         }
     }
     // AMD FSR 3 frame generation, made ready as DLSS frame generation is: auto, the layer uses

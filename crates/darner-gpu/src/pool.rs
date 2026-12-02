@@ -1049,7 +1049,15 @@ pub(crate) fn park_card_target() -> u64 {
     static SET: std::sync::OnceLock<(Option<u64>, Option<u64>, u64)> = std::sync::OnceLock::new();
     let &(limit, given, percent) = SET.get_or_init(|| {
         let mb = |name: &str| std::env::var(name).ok().and_then(|v| v.trim().parse::<u64>().ok()).filter(|mb| *mb > 0);
-        (mb("DARNER_VRAM_BUDGET_MB"), mb("DARNER_TEX_PARK_CARD_MB"), mb("DARNER_TEXTURE_ROOM_PERCENT").unwrap_or(90))
+        // `DARNER_TEX_PARK_PERCENT`: the park's own share, under the queue's
+        // (`DARNER_TEXTURE_ROOM_PERCENT`). Textures are placed while the world loads, before
+        // the render targets, the card's copies of title buffers and frame generation have
+        // taken their part (2.3 GB more on an RTX 5070 at 1440p), and a texture placed stays:
+        // with frame generation on from the start the launcher sets it lower, so that the
+        // card is not past its budget once they have (frame generation then answered "out
+        // of VRAM" and showed no frame).
+        let percent = mb("DARNER_TEX_PARK_PERCENT").or_else(|| mb("DARNER_TEXTURE_ROOM_PERCENT")).unwrap_or(90);
+        (mb("DARNER_VRAM_BUDGET_MB"), mb("DARNER_TEX_PARK_CARD_MB"), percent)
     });
     park_target_with(CARD_BUDGET.load(Ordering::Relaxed), limit, given, percent)
 }
