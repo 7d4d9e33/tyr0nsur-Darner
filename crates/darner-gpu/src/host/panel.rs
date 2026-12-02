@@ -217,7 +217,7 @@ fn smoothed(smooth: Option<[f64; TIMES]>, new: [f64; TIMES]) -> [f64; TIMES] {
     }
 }
 
-/// The CPU bar's parts from smoothed samples `t`: largest first, the small ones at the end.
+/// The SUBMIT bar's parts from smoothed samples `t`: largest first, the small ones at the end.
 fn time_pieces(t: &[f64; TIMES]) -> Vec<Piece> {
     let named = STAGES.iter().map(|&(name, full, color, _)| (name, full, color)).chain([AFTER, OUTSIDE]);
     let all = named.zip(t).map(|((name, full, color), &us)| Piece { name, full, amount: us.round() as u64, count: None, color }).collect();
@@ -535,8 +535,8 @@ struct Numbers {
     shared: u64,
     /// The card ledger's live bytes by kind (`crate::cardledger::on_card`).
     card: Option<Vec<(CardKind, u64, u64)>>,
-    /// The CPU bar's parts, smoothed ([`time_pieces`]); none before the first text.
-    cpu: Vec<Piece>,
+    /// The SUBMIT bar's parts, smoothed ([`time_pieces`]); none before the first text.
+    submit: Vec<Piece>,
     console: &'static str,
     build: String,
     /// The size the scene is drawn at under DLSS, and the size shown.
@@ -643,8 +643,8 @@ fn below(n: &Numbers, parts: Parts) -> Vec<StatRow> {
     if !parts.graphs {
         return out;
     }
-    if !n.cpu.is_empty() {
-        out.push(StatRow::Bar { name: "CPU", unit: Unit::Micros, pieces: n.cpu.clone(), whole: TARGET_US * 3 / 2, mark: TARGET_US, over: true, hover: None });
+    if !n.submit.is_empty() {
+        out.push(StatRow::Bar { name: "SUBMIT", unit: Unit::Micros, pieces: n.submit.clone(), whole: TARGET_US * 3 / 2, mark: TARGET_US, over: true, hover: None });
     }
     if let Some(kinds) = &n.card {
         let pieces = pieces(kinds, n.used);
@@ -684,7 +684,7 @@ fn numbers(c: [f64; COUNTERS], ms: f64, worst: f64, cost: f64, pc: Pc, output: (
         used,
         shared,
         card: crate::cardledger::on_card(),
-        cpu: Vec::new(),
+        submit: Vec::new(),
         console,
         build: env!("DARNER_BUILD").to_owned(),
         scene: dlss.map(|(_, scene, ..)| scene),
@@ -1243,7 +1243,7 @@ impl Panel {
         let mut numbers = numbers(c, ms, self.worst, cost, pc, self.output, host, parts);
         let times = smoothed(self.times, time_samples(&c, ms));
         self.times = Some(times);
-        numbers.cpu = time_pieces(&times);
+        numbers.submit = time_pieces(&times);
         self.rows = rows(&numbers, parts);
         self.below = below(&numbers, parts);
         self.graphs = parts.graphs;
@@ -1844,7 +1844,7 @@ mod tests {
                 (CardKind::TextureBlockSpare, 1 << 30, 99_999),
                 (CardKind::Indirect, 50 << 20, 99_999),
             ]),
-            cpu: time_pieces(&std::array::from_fn(|i| 9_000.0 * (i + 1) as f64)),
+            submit: time_pieces(&std::array::from_fn(|i| 9_000.0 * (i + 1) as f64)),
             console: "SERIES X",
             build: "v2026.11.30.01-123-and-more-than-fits".to_owned(),
             scene: Some([3840, 2160]),
@@ -1886,10 +1886,10 @@ mod tests {
             StatRow::Bar { name, .. } => *name,
             _ => "?",
         }).collect::<Vec<_>>();
-        assert_eq!(names(&below(&n, Parts { graphs: true, ..NONE })), ["CPU", "VRAM"]);
-        assert_eq!(names(&below(&Numbers { cpu: Vec::new(), ..fullest() }, ALL)), ["VRAM"]);
+        assert_eq!(names(&below(&n, Parts { graphs: true, ..NONE })), ["SUBMIT", "VRAM"]);
+        assert_eq!(names(&below(&Numbers { submit: Vec::new(), ..fullest() }, ALL)), ["VRAM"]);
         assert!(below(&n, Parts { graphs: false, ..ALL }).is_empty());
-        assert_eq!(names(&below(&Numbers { card: None, ..fullest() }, ALL)), ["CPU"]);
+        assert_eq!(names(&below(&Numbers { card: None, ..fullest() }, ALL)), ["SUBMIT"]);
         assert_eq!(labels(Parts { cpu: true, ..NONE }), ["CPU GAME", "CPU PC", "FREE RAM", "RAM + PAGE FILE LEFT", "SHADERS"]);
         assert_eq!(labels(Parts { specs: true, ..NONE }), ["LINE 40"; 4]);
         assert_eq!(labels(Parts { cost: true, ..NONE }), ["THIS PANEL"]);
@@ -1969,7 +1969,7 @@ mod tests {
     /// longer than that is cut at the bar's end and its name is in the warning colour.
     #[test]
     fn a_long_frame_runs_past_the_mark() {
-        let bar = |pieces| StatRow::Bar { name: "CPU", unit: Unit::Micros, pieces, whole: TARGET_US * 3 / 2, mark: TARGET_US, over: true, hover: None };
+        let bar = |pieces| StatRow::Bar { name: "SUBMIT", unit: Unit::Micros, pieces, whole: TARGET_US * 3 / 2, mark: TARGET_US, over: true, hover: None };
         let part = |us| vec![Piece { name: "STP", full: "LISTS' STEPS", amount: us, count: None, color: theme::CYAN }];
         for pct in SCALES {
             let m = stats_measures(pct);
