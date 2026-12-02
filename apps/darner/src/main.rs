@@ -637,7 +637,7 @@ fn main() -> Result<()> {
         let clear = std::env::var_os("DARNER_CLEAR_SHADERS").is_some_and(|v| v == "1");
         let named_cache = std::env::var_os("DARNER_CACHE_DIR").is_some();
         let own_console = play::console_is_ours();
-        let done = play::prepare(options).and_then(|ready| {
+        let done = play::prepare(options).inspect_err(play::record_startup_error).and_then(|ready| {
             // Shaders of an earlier translator are never read again: deleted (and the preload makes them).
             play::clear_stale_shaders(named_cache);
             // Not clearing is said and the start goes on: the game makes what it finds missing.
