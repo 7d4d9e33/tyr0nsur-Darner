@@ -3031,7 +3031,11 @@ fn hosted_with(
         };
         let (texture, aliased_rt) = match created {
             Ok(Some(texture)) => texture,
-            Err(error) if error.code() == windows::Win32::Foundation::E_OUTOFMEMORY => {
+            Err(TextureAllocError::ParkDeferred) => {
+                r.host.creation.store(CREATION_PRESSURED, Relaxed);
+                return Err(TextureDeferred);
+            }
+            Err(TextureAllocError::D3d(error)) if error.code() == windows::Win32::Foundation::E_OUTOFMEMORY => {
                 crate::residency::allocation_error(&error);
                 r.host.creation.store(CREATION_PRESSURED, Relaxed);
                 return Err(TextureDeferred);
@@ -5056,14 +5060,23 @@ const COMPACT_EVERY_MS: u64 = 5000;
 #[cfg(windows)]
 fn compact_plan(memory: Option<[u64; 4]>) -> Option<std::collections::HashSet<(usize, usize)>> {
     use std::sync::atomic::Ordering::Relaxed;
-    if !compact_on() || !crate::pool::on() || crate::pool::texture_room() < COMPACT_HOLES {
+    if !compact_on() || !crate::pool::on() {
+        return None;
+    }
+    let card_holes = crate::pool::texture_room() >= COMPACT_HOLES;
+    let park_holes = crate::pool::park_on() && crate::pool::parked_room() >= COMPACT_HOLES;
+    if !card_holes && !park_holes {
         return None;
     }
     let floor = compact_commit_floor();
     let short_of_commit =
         floor != 0 && crate::residency::memory_status().is_some_and(|status| status.ullAvailPageFile < floor);
     let card_over = memory.is_some_and(|[budget, used, ..]| used > budget);
-    if !short_of_commit && !card_over {
+    let park_tight = crate::pool::park_on()
+        && (!crate::pool::park_shared_room() || crate::residency::pressured() || crate::residency::host_room_low());
+    let do_card = card_holes && (short_of_commit || card_over);
+    let do_park = park_holes && (short_of_commit || park_tight);
+    if !do_card && !do_park {
         return None;
     }
     static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -5072,8 +5085,19 @@ fn compact_plan(memory: Option<[u64; 4]>) -> Option<std::collections::HashSet<(u
         return None;
     }
     LAST.store(now, Relaxed);
-    let per_mille = if card_over { COMPACT_SPARSE_PER_MILLE_CARD } else { COMPACT_SPARSE_PER_MILLE };
-    let sparse = crate::pool::sparse_texture_blocks(per_mille);
+    let mut sparse = std::collections::HashSet::new();
+    if do_card {
+        let per_mille = if card_over { COMPACT_SPARSE_PER_MILLE_CARD } else { COMPACT_SPARSE_PER_MILLE };
+        sparse.extend(crate::pool::sparse_texture_blocks(per_mille));
+    }
+    if do_park {
+        let per_mille = if !crate::pool::park_shared_room() {
+            COMPACT_SPARSE_PER_MILLE_CARD
+        } else {
+            COMPACT_SPARSE_PER_MILLE
+        };
+        sparse.extend(crate::pool::sparse_parked_blocks(per_mille));
+    }
     (!sparse.is_empty()).then_some(sparse)
 }
 
@@ -6545,16 +6569,30 @@ fn host_texture_as(
     alias: Option<(usize, u64)>,
 ) -> Option<(windows::Win32::Graphics::Direct3D12::ID3D12Resource, Option<(crate::alias_rt::AliasFootprint, crate::alias_rt::OverflowLease)>)> {
     try_host_texture(desc, state, clear, reserved, alias)
-        .inspect_err(crate::residency::allocation_error)
+        .inspect_err(|err| {
+            if let TextureAllocError::D3d(e) = err {
+                crate::residency::allocation_error(e);
+            }
+        })
         .ok()
         .flatten()
 }
 
 #[cfg(windows)]
-type TextureAllocation = windows::core::Result<Option<(
+enum TextureAllocError {
+    /// Intentional deferral by `DARNER_TEX_PARK` (shared GPU memory or host RAM
+    /// ceiling reached): defer this texture without triggering the global 500 ms
+    /// upload cooldown (`residency::allocation_error`).
+    ParkDeferred,
+    /// Actual D3D12 allocation or residency failure.
+    D3d(windows::core::Error),
+}
+
+#[cfg(windows)]
+type TextureAllocation = Result<Option<(
     windows::Win32::Graphics::Direct3D12::ID3D12Resource,
     Option<(crate::alias_rt::AliasFootprint, crate::alias_rt::OverflowLease)>,
-)>>;
+)>, TextureAllocError>;
 
 #[cfg(windows)]
 fn try_host_texture(
@@ -6625,19 +6663,26 @@ fn try_host_texture(
         && d.sample_count <= 1
         && clear_value.is_none()
         && texture_layout(desc).is_some_and(|t| !t.planes[0].layout.desc.swizzle.xor())
+    {
         // SAFETY: the description has the host layout, as below.
-        && let Some(t) = unsafe {
+        match unsafe {
             crate::pool::texture(
                 &host.device,
                 (&raw const d).cast(),
                 D3D12_RESOURCE_STATES(crate::host::legal_for(d.flags, crate::host::texture_state(state)) as i32),
             )
+        } {
+            crate::pool::Pooled::Made(t) => {
+                crate::host::name(&t, || {
+                    format!("texture {}x{} f{} flags {:#x} (in a block)", d.width, d.height, d.format, d.flags)
+                });
+                return Ok(Some((t, None)));
+            }
+            crate::pool::Pooled::Deferred => {
+                return Err(TextureAllocError::ParkDeferred);
+            }
+            crate::pool::Pooled::Unpooled => {}
         }
-    {
-        crate::host::name(&t, || {
-            format!("texture {}x{} f{} flags {:#x} (in a block)", d.width, d.height, d.format, d.flags)
-        });
-        return Ok(Some((t, None)));
     }
     // Physical-page transient RT/DS/UAV aliasing (`crate::alias_rt`): mirror
     // the title's XMemMapPhysicalPages aliasing onto shared Tier-2 heap tiles.
@@ -6744,14 +6789,14 @@ fn try_host_texture(
     };
     if let Err(e) = made {
         tracing::warn!(error = %e, desc = ?d, reserved, "no host texture");
-        return Err(e);
+        return Err(TextureAllocError::D3d(e));
     }
     if !reserved
         && let Some(t) = &texture
         && let Err(e) = crate::host::resident_soon(&host.device, t, true)
     {
         tracing::warn!(error = %e, desc = ?d, "a host texture is not resident");
-        return Err(e);
+        return Err(TextureAllocError::D3d(e));
     }
     if let Some(t) = &texture {
         if !reserved && crate::cardledger::counting() {
@@ -8878,9 +8923,22 @@ mod tests {
             );
             Held(image)
         };
+        let park_deferred = new_image();
+        let deferred = hosted_with(park_deferred.get(), true, |_, _, _, _, _| {
+            Err(TextureAllocError::ParkDeferred)
+        });
+        assert!(deferred.is_err());
+        assert!(
+            host_waits(park_deferred.get()),
+            "a park-deferred texture must stay retryable"
+        );
+        assert!(
+            !crate::residency::upload_refused(),
+            "park deferral must not trigger the global OOM upload cooldown"
+        );
         let image = new_image();
         let first = hosted_with(image.get(), true, |_, _, _, _, _| {
-            Err(Error::from_hresult(E_OUTOFMEMORY))
+            Err(TextureAllocError::D3d(Error::from_hresult(E_OUTOFMEMORY)))
         });
         assert!(
             host_waits(image.get()),
@@ -8908,7 +8966,7 @@ mod tests {
         }
         let invalid = new_image();
         let rejected = hosted_with(invalid.get(), true, |_, _, _, _, _| {
-            Err(Error::from_hresult(E_INVALIDARG))
+            Err(TextureAllocError::D3d(Error::from_hresult(E_INVALIDARG)))
         });
         assert!(matches!(rejected, Ok(None)));
         assert!(!host_waits(invalid.get()));
