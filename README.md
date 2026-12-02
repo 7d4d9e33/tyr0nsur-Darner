@@ -61,7 +61,7 @@ early development: one game runs so far, and compatibility with others varies.
 **The easy way: one file, nothing to build**
 
 1. Download `darner.exe` from the
-   [latest release](https://codefloe.com/TrustNo1/Darner/releases/latest).
+   [latest release](https://github.com/tyr0nsur/Darner/releases/latest).
 2. Put it into the folder of **your own dump** of the title's Xbox Series
    folder, next to `game_scarlett_master.exe`.
 3. Double-click it. Windows may say the publisher is unknown (the file is not
@@ -253,7 +253,7 @@ Install [Rust](https://rustup.rs) and the
 with "Desktop development with C++", then in PowerShell:
 
 ```powershell
-git clone https://codefloe.com/TrustNo1/Darner
+git clone https://github.com/tyr0nsur/Darner.git
 cd Darner
 .\Get-NVIDIA-DLSS.cmd
 powershell -ExecutionPolicy Bypass -File scripts\play-nvidia.ps1 -Exe 'D:\Games\MyDump\game_scarlett_master.exe'
@@ -407,7 +407,7 @@ some places unlit. They make up for what ray tracing would have provided.
 
 | Setting | Options | Default | What it does | Performance |
 | --- | --- | --- | --- | --- |
-| **VIDEO MEMORY LIMIT** | AUTO, 4 GB, 6 GB, 8 GB, 10 GB, 12 GB | **AUTO** | The most video memory (VRAM) the game aims to use. AUTO is what Windows says the card can give. A lower limit leaves room for other programs (browser, recording, Discord), but textures may load later. | Set it **below** your card's size if you get stutters or "out of memory" crashes with apps open. Setting it higher than the card has does not help. |
+| **VIDEO MEMORY LIMIT** | AUTO, 4 GB, 6 GB, 8 GB, 10 GB, 12 GB | **AUTO** | The most video memory (VRAM) the game aims to use. AUTO is what Windows says the card can give. A lower limit leaves room for other programs (browser, recording, voice chat), but textures may load later. | Set it **below** your card's size if you get stutters or "out of memory" crashes with apps open. Setting it higher than the card has does not help. |
 | **SOFT VIEWS (NO CUT FREEZES)** | ON, OFF | **ON** | Memory that the game maps at two addresses is kept as copies rather than as Windows views, which froze the game at cutscene cuts. | ON avoids freezes. It uses a little more RAM. |
 | **TEXTURE NO WAIT** | ON, OFF | **ON** | A texture that is still loading is shown with whatever has arrived instead of the game waiting for all of it. | ON gives **fewer stalls**. A texture may look blurry for a moment. |
 | **SKIP BIG COPY-BACKS** | ON, OFF | **ON** | What shaders write into big buffers stays on the card instead of being copied back to the PC every frame. | ON is **faster**. Turn it OFF only to test whether part of the picture is missing. |
@@ -663,7 +663,7 @@ For logs and tests:
 | Setting | Values | Default | What it does | Performance |
 | --- | --- | --- | --- | --- |
 | `DARNER_KEEP_RAM_GB` | a number of GB | off (not set) | Keeps at least that many GB of the game's memory in RAM, so Windows does not push it out to the page file when the PC runs low (which made the game run at half speed for minutes). Other programs are paged out instead; a number too large for the PC is refused and logged. | Avoids long slowdowns when RAM runs low; leaves less RAM for other programs. |
-| `DARNER_VRAM_BUDGET_MB` | a number of MB (2048 at least) | the budget Windows gives (not set) | The most video memory the game aims to use. A lower value leaves room on the card for other programs (browser, recording, Discord) and keeps a small card from overfilling; textures may load later. Also in F1: MEMORY > VIDEO MEMORY LIMIT. | Set below your card's size if you get stutters or out-of-memory crashes with other apps open; higher than the card does not help. |
+| `DARNER_VRAM_BUDGET_MB` | a number of MB (2048 at least) | the budget Windows gives (not set) | The most video memory the game aims to use. A lower value leaves room on the card for other programs (browser, recording, voice chat) and keeps a small card from overfilling; textures may load later. Also in F1: MEMORY > VIDEO MEMORY LIMIT. | Set below your card's size if you get stutters or out-of-memory crashes with other apps open; higher than the card does not help. |
 | `DARNER_ALIAS_TARGETS` | 1 = on | off (not set) | *Advanced.* Short-lived render targets share the same physical card memory. Off because it left block artifacts in the picture. | Uses less VRAM, but shows block artifacts. |
 | `DARNER_ALLOCATOR_TRIM` | 0, 1 | 1 (on) in darner.exe, off otherwise | *Advanced.* The memory the program records drawing commands into is renewed every so often, so memory one heavy loading frame took is given back. Without it about 2.3 GB of RAM stayed held in one measurement. | Uses less RAM. |
 | `DARNER_ALLOCATOR_TRIM_S` | seconds, 5 to 3600 | 30 seconds | *Advanced.* With DARNER_ALLOCATOR_TRIM on: how old that command memory gets before it is renewed, and how long idle lists are kept. | Not measured. |
@@ -2039,8 +2039,7 @@ need it.
 
 </details>
 
-801 pull requests from 261 contributors merged so far (as of 2026-11-30):
-[the full list](https://codefloe.com/TrustNo1/Darner/pulls?q=is%3Apr+is%3Amerged).
+801 pull requests from 261 contributors merged so far (as of 2026-11-30).
 
 ### The base since 2026-11-26: foxhound
 
@@ -2117,7 +2116,7 @@ and later have this feature. GeForce GTX 10 series cards lack it even with the
 Agility SDK installed.
 
 ```powershell
-git clone https://codefloe.com/TrustNo1/Darner
+git clone https://github.com/tyr0nsur/Darner.git
 cd Darner
 copy darner.example.toml darner.toml      # then set game_dir to your dump's folder, outside this one
 .\Get-NVIDIA-DLSS.cmd                        # once: NVIDIA's DLSS and frame generation files, about 70 MB
