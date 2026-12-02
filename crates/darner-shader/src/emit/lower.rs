@@ -1387,6 +1387,19 @@ pub(super) fn code_table_after() -> bool {
     *ON.get_or_init(|| std::env::var_os("DARNER_CODE_TABLE_AFTER").is_some_and(|v| v == "1"))
 }
 
+/// A loop closed by a plain jump can return from an individual lane at the iteration limit.
+pub(super) fn may_return_at_loop_limit(p: &Program, st: &Structured) -> bool {
+    let order = crate::ir::reverse_postorder(&p.blocks);
+    let mut place = vec![usize::MAX; p.blocks.len()];
+    for (n, &b) in order.iter().enumerate() {
+        place[b] = n;
+    }
+    let at = |b: usize| place.get(b).copied().unwrap_or(usize::MAX);
+    st.exits.iter().enumerate().any(|(b, e)| {
+        matches!(*e, LaneExit::Jump(t) if at(b) != usize::MAX && at(t) <= at(b))
+    })
+}
+
 impl<'a> Lower<'a> {
     #[cfg(test)]
     fn new(x: &'a Parts<'a>, bad: &'a HashMap<Value, Why>) -> Self {
@@ -1540,7 +1553,11 @@ impl<'a> Lower<'a> {
                         let mut lds_ok = !(s.lds_dwords > 0 && group > 32) || ok;
                         let mut lds_refusal: Option<super::lds::Refusal> = None;
                         if !lds_ok {
-                            match lds_analyze(p, x.st, x.io, x.res, cs, &all, &lds_no_meeting) {
+                            let schedule = super::lds::Scheduling {
+                                unordered: &lds_no_meeting,
+                                allow_isolated_add: !rq.is_active() && !LOCAL_WAVES.get(),
+                            };
+                            match lds_analyze(p, x.st, x.io, x.res, cs, &all, schedule) {
                                 Ok(meet) => {
                                     lds_meet = Some((all.clone(), meet));
                                     lds_ok = true;
@@ -1648,18 +1665,7 @@ impl<'a> Lower<'a> {
         // program there, `abort_block`).
         // A loop closed by a plain jump: a lane still in it at the iteration limit leaves the
         // program there (`abort_block`), so no block is sure to see every thread of the group.
-        let cut_short = {
-            let order = crate::ir::reverse_postorder(&p.blocks);
-            let mut place = vec![usize::MAX; p.blocks.len()];
-            for (n, &b) in order.iter().enumerate() {
-                place[b] = n;
-            }
-            let back = |from: usize, to: usize| {
-                let at = |b: usize| place.get(b).copied().unwrap_or(usize::MAX);
-                at(from) != usize::MAX && at(to) <= at(from)
-            };
-            x.st.exits.iter().enumerate().any(|(b, e)| matches!(*e, LaneExit::Jump(t) if back(b, t)))
-        };
+        let cut_short = may_return_at_loop_limit(p, x.st);
         // With console waves meeting on their own: the IR blocks every thread of the group runs
         // once, where a group barrier waits for no one who does not come (as the title's own
         // `s_barrier` there).
