@@ -1260,6 +1260,7 @@ For logs and tests:
 | `DARNER_DUALSENSE` | 0 = off, 1 = always, unset = auto | auto (not set) | Reading PlayStation controllers (DualSense and DualShock 4) directly. Auto reads them only while no Xbox-style controller is connected; 1 reads them alongside; 0 never. | None. |
 | `DARNER_GENERIC_PADS` | 0 = off | on (not set) | Reads generic USB and Bluetooth controllers that are neither Xbox nor PlayStation pads (no-name "USB Gamepad" pads, Logitech in DirectInput mode, Switch Pro Controller). 0 ignores them. | None. |
 | `DARNER_HID_PADS` | 0 = off | on (not set) | Reads a Stadia controller (USB or Bluetooth), which Windows does not show as an Xbox pad. 0 does not look for one. | None. |
+| `DARNER_TRAINER` | 1 = on | off (not set) | For a mod menu that runs inside the game (the Z-ROX trainer): it gets the controller's buttons through a shared page, so RB + D-pad left opens it, and while it is open the D-pad, A, B, LB and RB drive the menu, not the game. The page is Zettrox's (`cgbj-controller-hold.patch`, GPL-3.0). | None. |
 | `DARNER_IME_ENGLISH` | 0, 1 (1 = on) | off (not set) | Uses an English keyboard layout in the game window, so another language's input method does not take the keys. Also in F1: CONTROLS > ENGLISH KEYBOARD. | None. |
 | `DARNER_MAP_DRAG_INVERT` | 1 = on | off (not set) | Reverses the direction the map moves when you drag it with the mouse. | None. |
 | `DARNER_MAP_DRAG_SENS` | a number from 0.05 to 50 | 2.5 | How fast the map moves when you drag it with the mouse (with MOUSE AND KEYBOARD on). | None. |

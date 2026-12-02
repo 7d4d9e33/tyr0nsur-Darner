@@ -96,3 +96,10 @@ pub(crate) fn all() -> Vec<HleModule> {
     }
     all
 }
+
+/// `DARNER_TRAINER=1` (off by default): a trainer runs inside the title (the Z-ROX mod menu).
+/// Its controller page is mapped (`gameinput::menu_share`), so its menu opens from the pad.
+pub(crate) fn trainer() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("DARNER_TRAINER").is_some_and(|v| v == "1"))
+}
