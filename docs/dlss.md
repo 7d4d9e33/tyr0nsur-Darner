@@ -116,6 +116,11 @@ pairs them (2/3 each). Every patched instruction is checked against the stock
 bytes first (the test `patches_the_upscaler_path` does so with the retail
 executable). Image caches: `images\native-1440p-upscaler-<mode>-sdr` (with
 `DARNER_NATIVE_1440P=1`), `images\upscaler-<mode>` (otherwise).
+On Series S, `DARNER_NATIVE_1440P=1` with DLSS (experimental) keeps the scene
+at 1280x720 at most (`Mode::for_series_s_output`: performance at 2560x1440,
+ultra performance at 3840x2160 with `DARNER_NATIVE_SIZE=3840x2160`, where the
+start also gives the title the Series X's render-target heap and scene pool,
+`heap_budget`): `images\native-<W>x<H>-upscaler-<mode>-sdr-s`.
 
 **At the dispatch.** On the title's thread the dispatch's textures are checked
 (host copies, states a shader can read or write); then a step is put into the

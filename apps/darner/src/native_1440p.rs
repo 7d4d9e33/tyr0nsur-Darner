@@ -195,10 +195,27 @@ fn ui_surface_bytes(width: u32, height: u32) -> Result<u64> {
     Ok(texture.size.next_multiple_of(64 * 1024))
 }
 
+/// The UI memory pool: two legacy UI surfaces and two UI targets of
+/// `targets`' size, rounded to 2 MiB. Series S's stock pool is this with its
+/// 1920x1080 targets.
+fn ui_pool_bytes(targets: (u32, u32)) -> Result<u32> {
+    let bytes = ui_surface_bytes(LEGACY_UI_WIDTH, LEGACY_UI_HEIGHT)? * 2 + ui_surface_bytes(targets.0, targets.1)? * 2;
+    Ok(u32::try_from(bytes.next_multiple_of(2 << 20))?)
+}
+
+/// The Series S UI pool for `output`: the 2560x1440 targets' size (as on
+/// Series X), and at a 3840x2160 output (`DARNER_NATIVE_SIZE=3840x2160`,
+/// experimental, with DLSS) room for 3840x2160 targets, 0x8000000 (128 MiB),
+/// with which a Series S start reached the world (2026-12-02).
+fn ui_pool_s_bytes(output: (u32, u32)) -> Result<u32> {
+    ui_pool_bytes(if output == (3840, 2160) { output } else { DEFAULT })
+}
+
 /// Patches `image` for a 2560x1440 output; the scene is drawn at 2560x1440,
 /// or at 1920x1080 with `render_1080p`. Returns the scene's size. With
 /// `series_s` the Series S pool size is grown too: its stock 82 MiB holds
-/// two 3840x2160 legacy surfaces and two 1920x1080 targets, not 1440p ones.
+/// two 3840x2160 legacy surfaces and two 1920x1080 targets, not 1440p ones
+/// ([`ui_pool_s_bytes`]).
 pub(super) fn prepare(image: &mut PreparedImage, render_1080p: bool, series_s: bool) -> Result<(u32, u32)> {
     ensure!(
         allow_modded() || image.original_hash.to_hex().as_str() == RETAIL_BUILD,
@@ -218,17 +235,14 @@ pub(super) fn prepare(image: &mut PreparedImage, render_1080p: bool, series_s: b
     // `0x56A2AFD`). The UI targets stay 2560x1440 at every output size: sized
     // for a wider output (3440x1440: 12.25 MiB more), more than 0x1FFFFF was
     // left over and every start stopped at that assert (`int3` at `0x247AF2D`).
-    let pool_size = u32::try_from(
-        (ui_surface_bytes(LEGACY_UI_WIDTH, LEGACY_UI_HEIGHT)? * 2 + ui_surface_bytes(DEFAULT.0, DEFAULT.1)? * 2)
-            .next_multiple_of(2 << 20),
-    )?;
+    let pool_size = ui_pool_bytes(DEFAULT)?;
     let pool = field::<5>(image, UI_POOL)?;
     ensure!(*pool == [0xb9, 0, 0, 0, 4], "unexpected Series X UI pool size");
     pool[1..].copy_from_slice(&pool_size.to_le_bytes());
     if series_s {
         let pool_s = field::<5>(image, UI_POOL_S)?;
         ensure!(*pool_s == [0xb8, 0, 0, 0x20, 5], "unexpected Series S UI pool size");
-        pool_s[1..].copy_from_slice(&pool_size.to_le_bytes());
+        pool_s[1..].copy_from_slice(&ui_pool_s_bytes(size())?.to_le_bytes());
     }
 
     // The output settings as Series S's preset has them (legacy UI flag 1,
@@ -382,6 +396,17 @@ mod tests {
         assert_eq!(for_monitor((1920, 1200)), (2560, 1440));
         assert_eq!(for_monitor((2560, 1600)), (2560, 1440));
         assert_eq!(for_monitor((3840, 2400)), (2560, 1440));
+    }
+
+    /// The pool sizes by the formula: Series S's stock one (1920x1080
+    /// targets), the 1440p one, and Series S's at a 3840x2160 output.
+    #[test]
+    fn ui_pool_sizes() {
+        assert_eq!(ui_pool_bytes((1920, 1080)).unwrap(), 0x520_0000);
+        assert_eq!(ui_pool_bytes(DEFAULT).unwrap(), 0x5e0_0000);
+        assert_eq!(ui_pool_s_bytes(DEFAULT).unwrap(), 0x5e0_0000);
+        assert_eq!(ui_pool_s_bytes((3440, 1440)).unwrap(), 0x5e0_0000);
+        assert_eq!(ui_pool_s_bytes((3840, 2160)).unwrap(), 0x800_0000);
     }
 
     #[test]
