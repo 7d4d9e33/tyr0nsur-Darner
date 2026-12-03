@@ -1708,6 +1708,15 @@ fn window_mapped_fits_budget(video: [u64; 4], size: u64, queue_line: u64, explic
     used.saturating_add(size) <= limit
 }
 
+/// `DARNER_SHARED_PRESSURE=1` (off, #122): with the PC's memory shared with the card 70 %
+/// full or more, card windows may take up to 90 % of the card (not 80 %), and idle windows
+/// are let go sooner ([`shared_pressure_idle_ms`]). Measured only with an explicit
+/// `DARNER_WINDOWS_BAR_PERCENT`, not as a default.
+fn shared_pressure() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("DARNER_SHARED_PRESSURE").is_some_and(|v| v == "1"))
+}
+
 /// Tightens loose-window idle eviction as DXGI shared GPU memory fills on
 /// 16 GB hosts (5 s at >= 70%, 2 s at >= 80%, 500 ms at >= 88%).
 fn shared_pressure_idle_ms(video: Option<[u64; 4]>) -> Option<u64> {
@@ -1738,7 +1747,8 @@ fn window_mapped_for(size: u64) -> Option<(ID3D12Resource, *mut u8)> {
     if !host.mapped_card_memory() {
         return None;
     }
-    if let Some(video) = host.video_memory()
+    // (The shared-memory relaxing only with `DARNER_SHARED_PRESSURE=1`.)
+    if let Some(video) = host.video_memory().map(|[b, u, sb, su]| if shared_pressure() { [b, u, sb, su] } else { [b, u, 0, 0] })
         && !window_mapped_fits_budget(video, size, crate::resource::room_line(video[0]), window_mapped_percent_explicit())
     {
         return None;
@@ -7753,7 +7763,9 @@ pub(crate) fn let_go_idle() {
         // (Measured on the sweep's thread, `crate::host::sweeper`.)
         let held = std::time::Instant::now();
         let mut idle_ms = crate::host::ram_idle_ms(crate::host::available_physical_ram());
-        if let Some(shared_ms) = shared_pressure_idle_ms(host().and_then(|h| h.video_memory())) {
+        if shared_pressure()
+            && let Some(shared_ms) = shared_pressure_idle_ms(host().and_then(|h| h.video_memory()))
+        {
             idle_ms = idle_ms.min(shared_ms);
         }
         let card_ms = card_windows_idle_ms();
