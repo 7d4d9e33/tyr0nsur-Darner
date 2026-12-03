@@ -186,7 +186,7 @@ const S_OUT: &str = "DARNER_MENU_S_OUT";
 const S_OUT_4K_NOTE: &str = "menu.notice.series_s_4k";
 /// The top row: a whole set of the rows below it at once (`PRESETS`).
 const PRESET: &str = "DARNER_MENU_PRESET";
-/// Which top corner the frame-rate line and the stats panel are in ([`hud_right`]).
+/// Which corner the frame-rate line and the stats panel are in ([`hud_right`], [`hud_bottom`]).
 const HUD_SIDE: &str = "DARNER_HUD_SIDE";
 /// Said while a preset is shown that Enter has not applied.
 const PRESET_ASK: &str = "menu.notice.apply_preset";
@@ -525,7 +525,7 @@ const ITEMS: &[Item] = &[
     Item { var: FORCE_MFG, label: "menu.setting.force_mfg_rtx40", values: UNSET_ON, live: false },
     Item { var: "DARNER_MENU_FPS", label: "menu.setting.frame_rate_cap", values: &[("1000", "menu.value.none"), ("120", "120"), ("60", "60"), ("30", "menu.option.frame_rate_cap.30")], live: false },
     Item { var: "DARNER_FPS_LINE", label: "menu.setting.fps_hud", values: &[("1", "menu.value.on"), ("0", "menu.value.off")], live: true },
-    Item { var: HUD_SIDE, label: "menu.setting.hud_position", values: &[("left", "menu.option.hud_position.left"), ("right", "menu.option.hud_position.right")], live: true },
+    Item { var: HUD_SIDE, label: "menu.setting.hud_position", values: &[("left", "menu.option.hud_position.left"), ("right", "menu.option.hud_position.right"), ("bottom-left", "menu.option.hud_position.bottom_left"), ("bottom-right", "menu.option.hud_position.bottom_right")], live: true },
     Item { var: LANGUAGE, label: "menu.setting.interface_language", values: &[("auto", "menu.language.system")], live: false },
     Item { var: "DARNER_PANEL", label: "menu.setting.stats_panel", values: &[("0", "menu.value.off"), ("1", "menu.value.on")], live: true },
     // What the stats panel shows, and how much of the game shows through it (panel.rs).
@@ -1374,7 +1374,33 @@ fn live(item: &Item) -> bool {
 /// (asked for in the v2026.12.01.02 discussion).
 pub(super) fn hud_right() -> &'static AtomicBool {
     static ON: OnceLock<AtomicBool> = OnceLock::new();
-    ON.get_or_init(|| AtomicBool::new(std::env::var_os(HUD_SIDE).is_some_and(|v| v == "right")))
+    ON.get_or_init(|| AtomicBool::new(std::env::var(HUD_SIDE).is_ok_and(|v| hud_side_right(&v))))
+}
+
+/// `DARNER_HUD_SIDE=bottom-left` or `bottom-right`: the frame-rate line and the stats panel in a
+/// bottom corner. In the top corners they covered the title's health (left) and its cash and
+/// ammunition (right).
+pub(super) fn hud_bottom() -> &'static AtomicBool {
+    static ON: OnceLock<AtomicBool> = OnceLock::new();
+    ON.get_or_init(|| AtomicBool::new(std::env::var(HUD_SIDE).is_ok_and(|v| hud_side_bottom(&v))))
+}
+
+/// Whether a `DARNER_HUD_SIDE` value puts them on the right.
+fn hud_side_right(value: &str) -> bool {
+    matches!(value, "right" | "bottom-right")
+}
+
+/// Whether a `DARNER_HUD_SIDE` value puts them at the bottom.
+fn hud_side_bottom(value: &str) -> bool {
+    value.starts_with("bottom")
+}
+
+/// The top edge of a box `h` high in a picture `height` high, `margin` from the edge the
+/// frame-rate line and the panel are at ([`hud_bottom`]); at the picture's edge where it does
+/// not fit.
+pub(super) fn hud_y(bottom: bool, h: u32, height: u32, margin: u32) -> u32 {
+    let room = height.saturating_sub(h);
+    if bottom { room.saturating_sub(margin) } else { margin.min(room) }
 }
 
 /// The left edge of a box `w` wide in a picture `width` wide, `margin` from the side the
@@ -2878,7 +2904,10 @@ impl Menu {
             // Off (0) or the frames shown for each one rendered, from the next present on.
             "DARNER_MENU_FRAMEGEN" => crate::streamline::set_framegen(value.parse().unwrap_or(0)),
             "DARNER_FPS_LINE" => fps_line_on().store(value != "0", Ordering::Relaxed),
-            HUD_SIDE => hud_right().store(value == "right", Ordering::Relaxed),
+            HUD_SIDE => {
+                hud_right().store(hud_side_right(value), Ordering::Relaxed);
+                hud_bottom().store(hud_side_bottom(value), Ordering::Relaxed);
+            }
             "DARNER_PANEL" => super::panel::shown().store(value == "1", Ordering::Relaxed),
             "DARNER_ADVISOR" => super::panel::advisor_shown().store(value == "1", Ordering::Relaxed),
             "DARNER_KEY_STICK_MENU" => crate::set_key_stick_menu(value),
@@ -3754,7 +3783,7 @@ impl Menu {
         let (x, y, w, h) = if line.is_some() {
             let (w, h) = (drawn.0.min(width), drawn.1.min(height));
             let margin = layout.pill().2;
-            (hud_x(hud_right().load(Ordering::Relaxed), w, width, margin), margin.min(height - h), w, h)
+            (hud_x(hud_right().load(Ordering::Relaxed), w, width, margin), hud_y(hud_bottom().load(Ordering::Relaxed), h, height, margin), w, h)
         } else {
             layout.placed((width, height))
         };
