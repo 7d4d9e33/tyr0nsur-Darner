@@ -1013,12 +1013,12 @@ pub(crate) fn alias_share() -> bool {
 
 /// The first Windows build [`alias_share`] runs on (24H2).
 #[cfg(windows)]
-const SHARE_FROM_BUILD: u32 = 26100;
+pub(crate) const SHARE_FROM_BUILD: u32 = 26100;
 
 /// Windows' build number from `RtlGetVersion` (no compatibility shim changes it);
 /// `DARNER_WINDOWS_BUILD` stands in for it, as in the program's own check.
 #[cfg(windows)]
-fn windows_build() -> Option<u32> {
+pub(crate) fn windows_build() -> Option<u32> {
     if let Some(build) = std::env::var("DARNER_WINDOWS_BUILD").ok().and_then(|v| v.trim().parse().ok()) {
         return Some(build);
     }
@@ -1042,7 +1042,7 @@ fn windows_build() -> Option<u32> {
 
 /// Whether this runs under Wine (Proton included): its ntdll exports `wine_get_version`.
 #[cfg(windows)]
-fn on_wine() -> bool {
+pub(crate) fn on_wine() -> bool {
     use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
     // SAFETY: ntdll is always loaded; the names are NUL-terminated literals.
     unsafe {
