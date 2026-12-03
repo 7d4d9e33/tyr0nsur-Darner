@@ -1777,6 +1777,14 @@ pub(crate) fn prefer_hardware_rt_env() {
         // switch yet (`darner_gpu::hwrt::requested` reads it once, at the HLE module list).
         unsafe { std::env::set_var("DARNER_HW_RT", "1") };
         println!("Ray tracing runs on this card's ray tracing cores (DARNER_HW_RT=1; DARNER_RT_HARDWARE=0: in shaders).");
+        // In the play log too: its header names the switches as the menu set them (BVH_BUILDER,
+        // no HW_RT), so a shared log read as "software" ray tracing was hardware all along.
+        if let Some(log) = std::env::var_os("DARNER_LOG_FILE") {
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(log) {
+                let _ = writeln!(f, "# ray tracing: on the card's cores (DARNER_HW_RT=1 from F1 RAY TRACING; DARNER_RT_HARDWARE=0 keeps it in shaders)");
+            }
+        }
     }
 }
 
