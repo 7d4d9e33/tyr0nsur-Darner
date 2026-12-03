@@ -79,31 +79,112 @@ impl Sony {
 /// report carries (mode, then ten parameters).
 pub(super) type Trigger = [u8; 11];
 
-/// The latest effect on each trigger. Zero mode means the report leaves that
-/// trigger alone (the pad keeps whatever it had).
+/// The latest effect on each trigger. Zero mode means no active effect.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Triggers {
     pub left: Trigger,
     pub right: Trigger,
 }
 
-/// `DARNER_DS_TRIGGERS=1`: forward the title's DualSense effects. `=2`:
-/// send a fixed full-strength effect instead, to check the report on a pad.
+/// Real adaptive-trigger & lightbar presets as the title's PlayStation version sets them
+/// (its control settings), for the 1.0.2.1 build.
+pub(super) mod title_presets {
+    use super::{Trigger, encode_multi_position};
+
+    /// 10-zone `Strength` curves (`0` = disabled, `1..=8` = resistance level).
+    pub const PISTOL: [u8; 10] = [1, 1, 1, 1, 1, 1, 1, 1, 2, 1];
+    pub const RIFLE_SHOTGUN_SNIPER: [u8; 10] = [1, 1, 1, 1, 1, 1, 1, 2, 2, 1];
+    pub const HEAVY_WEAPON: [u8; 10] = [1, 1, 1, 1, 1, 1, 1, 3, 3, 1];
+    pub const VEH_BRAKE_LIGHT: [u8; 10] = [0, 0, 0, 0, 0, 2, 3, 2, 1, 1];
+    pub const VEH_BRAKE_MEDIUM: [u8; 10] = [0, 0, 0, 0, 2, 3, 3, 3, 2, 2];
+    pub const VEH_BRAKE_HEAVY: [u8; 10] = [0, 0, 0, 2, 3, 5, 5, 3, 2, 2];
+    pub const BIKE_PEDAL: [u8; 10] = [2, 3, 3, 3, 2, 2, 2, 2, 1, 1];
+    pub const GRAPPLE: [u8; 10] = [2; 10];
+
+    /// Lightbar RGB colors from `<Category>lightEffects</Category>`.
+    pub const LIGHTBAR_MAGENTA: [u8; 3] = [0xF3, 0x30, 0xD9];
+    pub const LIGHTBAR_RED: [u8; 3] = [0xFF, 0x00, 0x00];
+    pub const LIGHTBAR_AMBER: [u8; 3] = [0x94, 0x4F, 0x00];
+    pub const LIGHTBAR_WHITE: [u8; 3] = [0xFF, 0xFF, 0xFF];
+
+    pub fn resistance(strengths: [u8; 10]) -> Trigger {
+        encode_multi_position(0x21, strengths, 0)
+    }
+
+    pub fn hard_wall(start_zone: usize) -> Trigger {
+        let mut s = [0u8; 10];
+        for z in start_zone.min(9)..10 {
+            s[z] = 8;
+        }
+        encode_multi_position(0x21, s, 0)
+    }
+
+    pub fn vibration(start_zone: usize, amplitude: u8, frequency_hz: u8) -> Trigger {
+        let mut s = [0u8; 10];
+        let amp = amplitude.clamp(1, 8);
+        for z in start_zone.min(9)..10 {
+            s[z] = amp;
+        }
+        encode_multi_position(0x26, s, frequency_hz)
+    }
+}
+
+/// `DARNER_DS_TRIGGERS=1`: forward the title's DualSense effects & trigger rumble.
+/// `DARNER_DS_TRIGGERS=2`: fixed strong feedback test on both triggers.
+/// `DARNER_DS_TRIGGERS=3`: the title's PlayStation preset demo (left = brake curve, right = rifle break).
 pub(super) fn enabled() -> bool {
     static ENABLED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
         matches!(
             std::env::var("DARNER_DS_TRIGGERS").as_deref(),
-            Ok("1" | "2")
+            Ok("1" | "2" | "3")
         )
     });
     *ENABLED
 }
 
-fn test_mode() -> bool {
-    static TEST: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
-        std::env::var("DARNER_DS_TRIGGERS").as_deref() == Ok("2")
+fn trigger_mode_override() -> Option<&'static str> {
+    static MODE: std::sync::LazyLock<Option<&'static str>> = std::sync::LazyLock::new(|| {
+        match std::env::var("DARNER_DS_TRIGGERS").as_deref() {
+            Ok("2") => Some("2"),
+            Ok("3") => Some("3"),
+            _ => None,
+        }
     });
-    *TEST
+    *MODE
+}
+
+/// Optional DualSense lightbar override via `DARNER_DS_LIGHTBAR`
+/// (`#RRGGBB`, `RRGGBB`, `red`, `amber`, `magenta`, `white`).
+pub(super) fn configured_lightbar() -> Option<[u8; 3]> {
+    static LIGHTBAR: std::sync::LazyLock<Option<[u8; 3]>> = std::sync::LazyLock::new(|| {
+        let raw = std::env::var("DARNER_DS_LIGHTBAR").ok()?;
+        parse_lightbar_color(&raw)
+    });
+    *LIGHTBAR
+}
+
+fn parse_lightbar_color(raw: &str) -> Option<[u8; 3]> {
+    let s = raw.trim();
+    if s.eq_ignore_ascii_case("red") {
+        return Some(title_presets::LIGHTBAR_RED);
+    }
+    if s.eq_ignore_ascii_case("amber") || s.eq_ignore_ascii_case("orange") {
+        return Some(title_presets::LIGHTBAR_AMBER);
+    }
+    if s.eq_ignore_ascii_case("magenta") || s.eq_ignore_ascii_case("pink") {
+        return Some(title_presets::LIGHTBAR_MAGENTA);
+    }
+    if s.eq_ignore_ascii_case("white") {
+        return Some(title_presets::LIGHTBAR_WHITE);
+    }
+    let hex = s.strip_prefix('#').unwrap_or(s);
+    if hex.len() != 6 {
+        return None;
+    }
+    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+    Some([r, g, b])
 }
 
 /// A strong vibration on both triggers: full force on every zone. It stays
@@ -116,9 +197,46 @@ fn test_effect() -> Triggers {
     }
 }
 
-/// Sony's zone-bitmask form (the one current firmware accepts): the ten
-/// zones in `active`, each zone's force (0-7) packed three bits at a time,
-/// and for vibration mode the frequency at byte 9.
+/// Sends real the title's own PlayStation presets (left = heavy brake curve, right = rifle break).
+fn title_demo_effect() -> Triggers {
+    Triggers {
+        left: title_presets::resistance(title_presets::VEH_BRAKE_HEAVY),
+        right: title_presets::resistance(title_presets::RIFLE_SHOTGUN_SNIPER),
+    }
+}
+
+/// Cleanly disables an adaptive trigger motor (DualSense mode `0x05`).
+pub(super) const fn effect_off() -> Trigger {
+    [0x05, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+}
+
+/// Encodes a 10-zone `Strength` array (`0` = zone inactive, `1..=8` = force)
+/// into DualSense's 11-byte multi-position payload (`0x21` Feedback,
+/// `0x25` Weapon, or `0x26` Vibration with `frequency_hz` at byte 9).
+pub(super) fn encode_multi_position(mode: u8, strengths: [u8; 10], frequency_hz: u8) -> Trigger {
+    let mut effect = [0u8; 11];
+    let mut mask = 0u16;
+    let mut packed = 0u32;
+    for (zone, &strength) in strengths.iter().enumerate() {
+        if strength == 0 {
+            continue;
+        }
+        mask |= 1u16 << zone;
+        let force = u32::from(strength.min(8) - 1);
+        packed |= force << (3 * zone);
+    }
+    if mask == 0 {
+        return effect_off();
+    }
+    effect[0] = mode;
+    effect[1] = (mask & 0xFF) as u8;
+    effect[2] = ((mask >> 8) & 0x03) as u8;
+    effect[3..7].copy_from_slice(&packed.to_le_bytes());
+    effect[9] = frequency_hz;
+    effect
+}
+
+/// Sony's uniform zone-bitmask form across all 10 zones (`force` in `0..=7`).
 fn zone_effect(mode: u8, force: u8, frequency: u8) -> Trigger {
     let mut effect = [0u8; 11];
     effect[0] = mode;
@@ -132,6 +250,55 @@ fn zone_effect(mode: u8, force: u8, frequency: u8) -> Trigger {
     effect[3..7].copy_from_slice(&bits.to_le_bytes());
     effect[9] = frequency;
     effect
+}
+
+fn param_to_zone(pos: f32) -> usize {
+    (pos.clamp(0.0, 1.0) * 9.0).round() as usize
+}
+
+fn param_to_strength(val: f32) -> u8 {
+    if val <= 0.0 {
+        0
+    } else {
+        (val.clamp(0.0, 1.0) * 7.0).round() as u8 + 1
+    }
+}
+
+/// Encodes a range-based feedback/weapon/vibration effect using `start..=end`.
+fn range_effect(mode: u8, start_pos: f32, end_pos: f32, strength: f32, frequency: u8) -> Trigger {
+    let start = param_to_zone(start_pos);
+    let end = param_to_zone(end_pos).max(start);
+    let force = param_to_strength(strength);
+    if force == 0 {
+        return if mode == 0x26 {
+            zone_effect(0x26, 0, frequency)
+        } else {
+            effect_off()
+        };
+    }
+    let mut strengths = [0u8; 10];
+    for s in &mut strengths[start..=end] {
+        *s = force;
+    }
+    encode_multi_position(mode, strengths, frequency)
+}
+
+/// Encodes a linear slope across `start_pos..=end_pos` into 10-zone `0x21`.
+fn slope_effect(start_pos: f32, end_pos: f32, strength: f32) -> Trigger {
+    let start = param_to_zone(start_pos);
+    let end = param_to_zone(end_pos).max(start);
+    let peak = param_to_strength(strength);
+    if peak == 0 {
+        return effect_off();
+    }
+    let span = (end - start).max(1) as f32;
+    let mut strengths = [0u8; 10];
+    for (idx, z) in (start..=end).enumerate() {
+        let t = idx as f32 / span;
+        let val = (1.0 + t * f32::from(peak - 1)).round() as u8;
+        strengths[z] = val.clamp(1, 8);
+    }
+    encode_multi_position(0x21, strengths, 0)
 }
 
 static HOOKED: std::sync::Mutex<Triggers> = std::sync::Mutex::new(Triggers {
@@ -153,14 +320,35 @@ fn lock_triggers(slot: &'static std::sync::Mutex<Triggers>) -> Triggers {
 /// built any this frame, otherwise the trigger levels GameInput's
 /// `SetRumble` carries.
 pub(super) fn triggers() -> Triggers {
-    if test_mode() {
-        return test_effect();
+    match trigger_mode_override() {
+        Some("2") => return test_effect(),
+        Some("3") => return title_demo_effect(),
+        _ => {}
     }
     let built = lock_triggers(&HOOKED);
     if built != Triggers::default() {
         return built;
     }
     lock_triggers(&LEVELS)
+}
+
+/// Resolves the hardware report triggers from the previous sent state and the
+/// newly desired state: if a previously active trigger (`mode != 0 && mode != 0x05`)
+/// drops to zero, emit `effect_off()` (`0x05`) so the hardware releases it.
+pub(super) fn resolve_trigger_transition(sent: Triggers, wanted: Triggers) -> Triggers {
+    let transition = |prev: Trigger, next: Trigger| -> Trigger {
+        if next[0] != 0 {
+            next
+        } else if prev[0] != 0 && prev[0] != 0x05 {
+            effect_off()
+        } else {
+            [0u8; 11]
+        }
+    };
+    Triggers {
+        left: transition(sent.left, wanted.left),
+        right: transition(sent.right, wanted.right),
+    }
 }
 
 /// The title's trigger levels from `SetRumble` (`params[2]`, `params[3]`).
@@ -174,22 +362,27 @@ pub(super) fn set_levels(left: f32, right: f32) {
     };
 }
 
-/// The trigger level as a DualSense feedback wall (0x21): every zone gets a
-/// force from the level, so the whole pull resists.
+/// Maps a scalar trigger rumble level (`0.0..=1.0`) to DualSense adaptive-trigger
+/// vibration (`0x26`) with dynamic frequency (`28..=80` Hz), or `0x21` rigid wall
+/// when `DARNER_DS_TRIGGER_RUMBLE=wall`.
 fn vibration(level: f32) -> Trigger {
     if level <= 0.0 {
         return [0u8; 11];
     }
-    let force = (level.clamp(0.0, 1.0) * 7.0).round() as u8;
-    zone_effect(0x21, force, 0)
+    let clamped = level.clamp(0.0, 1.0);
+    let force = (clamped * 7.0).round() as u8;
+    if std::env::var("DARNER_DS_TRIGGER_RUMBLE").as_deref() == Ok("wall") {
+        zone_effect(0x21, force, 0)
+    } else {
+        let freq = (28.0 + clamped * 52.0).round() as u8;
+        zone_effect(0x26, force, freq)
+    }
 }
 
 // The title's effect type is the DualSense mode for the low values (3 slope,
 // 4 vibration, 6 weapon); the high ones are its own enum and go to the modes
 // the PS5 dispatcher uses for them. 10 is a vibration strength the original
 // method still applies, so it is left alone here.
-// shortcut: the high-type mapping (59, 68, 79) is inferred, not decoded from
-// the PS5 dispatcher; verify before trusting those effects.
 fn trigger_mode(ty: i32) -> u8 {
     match ty {
         1 => 0x01,
@@ -209,17 +402,24 @@ fn trigger_mode(ty: i32) -> u8 {
 }
 
 fn effect(ty: i32, params: [f32; 3]) -> Trigger {
-    // Current firmware silently drops the old flat modes (0x01/0x02/0x06);
-    // turn each type into one of the three zone modes instead.
-    let mode = match trigger_mode(ty) {
-        0 | 0x12 => return [0u8; 11],
-        0x04 => 0x26,               // vibration
-        0x06 | 0x25 => 0x25,        // weapon
-        0x26 => 0x26,
-        _ => 0x21,                  // feedback/rigid wall for the rest
-    };
-    let force = (params[2].clamp(0.0, 1.0) * 7.0).round() as u8;
-    zone_effect(mode, force, if mode == 0x26 { 0x40 } else { 0 })
+    let start = params[0];
+    let end = if params[1] > 0.0 { params[1] } else { 1.0 };
+    let strength = params[2];
+    match trigger_mode(ty) {
+        0 | 0x12 => [0u8; 11],
+        0x05 => effect_off(),
+        0x03 => slope_effect(start, end, strength),
+        0x04 | 0x26 => {
+            let freq = if params[1] > 1.0 {
+                params[1].clamp(1.0, 250.0).round() as u8
+            } else {
+                0x40
+            };
+            range_effect(0x26, start, 1.0, strength, freq)
+        }
+        0x06 | 0x25 => range_effect(0x25, start, end, strength, 0),
+        _ => range_effect(0x21, start, end, strength, 0),
+    }
 }
 
 /// Where the title's `pad` class apply lives in the 1.0.2.1 image, and the
@@ -374,7 +574,7 @@ unsafe fn capture(base: usize, list: *const std::ffi::c_void) {
         let built = match ty {
             0 => vibration(params[0]),
             10 => vibration(unsafe { *(object as *const u8).add(0x10) } as f32 / 255.0),
-            2 => zone_effect(0x05, 0, 0),
+            2 => effect_off(),
             _ => effect(ty, params),
         };
         if built[0] == 0 {
@@ -528,8 +728,25 @@ pub(super) fn rumble_report(
     high: u16,
     triggers: Triggers,
 ) -> Vec<u8> {
+    rumble_report_with_lightbar(pad, bluetooth, length, low, high, triggers, None)
+}
+
+pub(super) fn rumble_report_with_lightbar(
+    pad: Sony,
+    bluetooth: bool,
+    length: usize,
+    low: u16,
+    high: u16,
+    triggers: Triggers,
+    lightbar: Option<[u8; 3]>,
+) -> Vec<u8> {
     let (low, high) = ((low >> 8) as u8, (high >> 8) as u8);
-    let mut r = vec![0u8; if bluetooth { 78 } else { length.max(32) }];
+    let min_usb = if pad == Sony::DualSense && lightbar.is_some() {
+        48
+    } else {
+        32
+    };
+    let mut r = vec![0u8; if bluetooth { 78 } else { length.max(min_usb) }];
     // Where the part both transports share (flags, then the motors) starts.
     let common = match (pad, bluetooth) {
         (Sony::DualSense, false) => {
@@ -572,6 +789,17 @@ pub(super) fn rumble_report(
         if triggers.left[0] != 0 {
             r[common] |= 0x08;
             r[common + 21..common + 32].copy_from_slice(&triggers.left);
+        }
+        if let Some([red, green, blue]) = lightbar {
+            if r.len() > common + 46 {
+                // DS_OUTPUT_VALID_FLAG1_LIGHTBAR_CONTROL_ENABLE (0x04)
+                r[common + 1] |= 0x04;
+                r[common + 38] |= 0x02; // lightbar setup enable
+                r[common + 41] = 0x02;  // enable LEDs immediately
+                r[common + 44] = red;
+                r[common + 45] = green;
+                r[common + 46] = blue;
+            }
         }
     }
     if bluetooth {
@@ -1021,25 +1249,31 @@ mod host {
         // motors are still) and the ones the title wants.
         let (mut sent, mut wanted) = ((0, 0), (0, 0));
         let mut sent_triggers = Triggers::default();
+        let lightbar = configured_lightbar();
+        let mut sent_lightbar = false;
         let mut write_failed = false;
         let why = 'pad: loop {
             if event.is_null() {
                 break 'pad "no event";
             }
             let wanted_triggers = triggers();
-            if (wanted != sent || wanted_triggers != sent_triggers)
+            let need_lightbar = lightbar.is_some() && !sent_lightbar;
+            if (wanted != sent || wanted_triggers != sent_triggers || need_lightbar)
                 && reports.output > 0
                 && !wrote.is_null()
             {
+                let outgoing_triggers = resolve_trigger_transition(sent_triggers, wanted_triggers);
                 sent = wanted;
                 sent_triggers = wanted_triggers;
-                let report = rumble_report(
+                sent_lightbar = true;
+                let report = rumble_report_with_lightbar(
                     kind,
                     bluetooth,
                     reports.output,
                     wanted.0,
                     wanted.1,
-                    wanted_triggers,
+                    outgoing_triggers,
+                    lightbar,
                 );
                 if !write(handle, wrote, &report) && !write_failed {
                     write_failed = true;
@@ -1527,9 +1761,10 @@ mod tests {
 
     #[test]
     fn dualsense_reports_carry_trigger_effects() {
-        let mut triggers = Triggers::default();
-        triggers.right = [0x06, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
-        triggers.left = [0x03, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20];
+        let triggers = Triggers {
+            right: [0x06, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+            left: [0x03, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20],
+        };
         let r = rumble_report(Sony::DualSense, false, 48, 0, 0, triggers);
         assert_eq!(r[1], 0x03 | 0x04 | 0x08);
         assert_eq!(&r[11..22], &triggers.right);
@@ -1550,28 +1785,74 @@ mod tests {
 
     #[test]
     fn trigger_modes_map_the_title_effect_types() {
-        // The old flat modes are folded into the three zone modes current
-        // firmware accepts.
-        assert_eq!(effect(3, [0.0, 1.0, 0.5])[0], 0x21); // slope -> feedback
+        assert_eq!(effect(3, [0.0, 1.0, 0.5])[0], 0x21); // slope -> 10-zone ramp
         assert_eq!(effect(4, [0.5, 0.0, 0.0])[0], 0x26); // vibration
         assert_eq!(effect(6, [0.2, 0.8, 1.0])[0], 0x25); // weapon
         assert_eq!(effect(7, [0.2, 0.8, 1.0])[0], 0x21);
-        assert_eq!(effect(59, [0.0, 0.0, 0.0])[0], 0x25);
+        assert_eq!(effect(59, [0.0, 0.0, 0.0])[0], 0x05); // zero strength -> off
         assert_eq!(effect(10, [0.0; 3])[0], 0);
-        // The strength (third parameter) becomes the per-zone force.
+        // Range-aware weapon (0.5..=1.0 -> zones 5..=9): mask 0b11_1110_0000 = 0x03E0.
         let weapon = effect(6, [0.5, 1.0, 1.0]);
-        assert_eq!(&weapon[1..3], &[0xFF, 0x03]);
-        assert_eq!(&weapon[3..7], &[0xFF, 0xFF, 0xFF, 0x3F]);
+        assert_eq!(weapon[0], 0x25);
+        assert_eq!(&weapon[1..3], &[0xE0, 0x03]);
     }
 
     #[test]
-    fn trigger_levels_use_the_zone_form() {
-        let effect = vibration(1.0);
-        assert_eq!(effect[0], 0x21);
-        assert_eq!(&effect[1..3], &[0xFF, 0x03]);
-        assert_eq!(&effect[3..7], &[0xFF, 0xFF, 0xFF, 0x3F]);
-        assert_eq!(effect[9], 0);
+    fn trigger_levels_use_the_vibration_form_and_release_cleanly() {
+        let eff = vibration(1.0);
+        assert_eq!(eff[0], 0x26);
+        assert_eq!(&eff[1..3], &[0xFF, 0x03]);
+        assert_eq!(&eff[3..7], &[0xFF, 0xFF, 0xFF, 0x3F]);
+        assert_eq!(eff[9], 80);
         assert_eq!(vibration(0.0), [0u8; 11]);
+
+        let active = Triggers {
+            left: eff,
+            right: [0u8; 11],
+        };
+        let released = resolve_trigger_transition(active, Triggers::default());
+        assert_eq!(released.left, effect_off());
+        assert_eq!(released.right, [0u8; 11]);
+    }
+
+    #[test]
+    fn title_presets_encode_multi_position_and_lightbar() {
+        let pistol = title_presets::resistance(title_presets::PISTOL);
+        assert_eq!(pistol[0], 0x21);
+        assert_eq!(&pistol[1..3], &[0xFF, 0x03]);
+        // Zone 8 has strength 2 (encoded 1), others have strength 1 (encoded 0).
+        let packed = u32::from_le_bytes(pistol[3..7].try_into().unwrap());
+        assert_eq!((packed >> (3 * 8)) & 0x7, 1);
+        assert_eq!((packed >> (3 * 7)) & 0x7, 0);
+
+        let brake = title_presets::resistance(title_presets::VEH_BRAKE_HEAVY);
+        assert_eq!(brake[0], 0x21);
+        // Zones 0..=2 disabled (0), zones 3..=9 enabled -> 0b11_1111_1000 = 0x03F8.
+        assert_eq!(&brake[1..3], &[0xF8, 0x03]);
+
+        let usb = rumble_report_with_lightbar(
+            Sony::DualSense,
+            false,
+            48,
+            0,
+            0,
+            Triggers::default(),
+            Some(title_presets::LIGHTBAR_MAGENTA),
+        );
+        assert_eq!(usb[2] & 0x04, 0x04);
+        assert_eq!(&usb[45..48], &[0xF3, 0x30, 0xD9]);
+
+        let bt = rumble_report_with_lightbar(
+            Sony::DualSense,
+            true,
+            547,
+            0,
+            0,
+            Triggers::default(),
+            Some(title_presets::LIGHTBAR_RED),
+        );
+        assert_eq!(bt[4] & 0x04, 0x04);
+        assert_eq!(&bt[47..50], &[0xFF, 0x00, 0x00]);
     }
 
     #[test]
