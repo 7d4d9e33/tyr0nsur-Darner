@@ -1548,6 +1548,12 @@ fn older_rtx(name: &str) -> bool {
     darner_hle::streamline::rtx_generation(name).is_some_and(|(series, workstation)| !workstation && matches!(series, 20 | 30))
 }
 
+/// An AMD Radeon card, by its adapter name ("AMD Radeon RX 9070 XT", "Radeon RX 6600 XT").
+fn amd_card(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.contains("radeon") || n.starts_with("amd ")
+}
+
 /// Runs the fetcher: MFG Unlocker from its author's GitHub release into `to`.
 fn fetch_mfg(to: &Path) -> Result<()> {
     std::fs::create_dir_all(to).with_context(|| format!("creating {}", to.display()))?;
@@ -2190,6 +2196,15 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
         if let Some(dir) = fidelityfx_dir(&here) {
             s.insert("DARNER_FIDELITYFX_DIR".to_owned(), dir.to_string_lossy().into_owned());
         }
+    }
+    // #167's structured view starts (DARNER_VIEW_START_REMAINDER) off on AMD cards unless set:
+    // AMD's shader compiler crashed building pipelines with it (amdxc64.dll+0x861b9f, RX 9070 XT
+    // driver 26.11.2; the same player started with it off). The switch is in the shader cache key.
+    if !s.contains_key("DARNER_VIEW_START_REMAINDER")
+        && std::env::var_os("DARNER_VIEW_START_REMAINDER").is_none()
+        && darner_hle::streamline::adapter_name().is_some_and(|c| amd_card(&c))
+    {
+        s.insert("DARNER_VIEW_START_REMAINDER".to_owned(), "0".to_owned());
     }
     // MFG Unlocker (F1, MFG UNLOCKER): DLSS frame generation on RTX 20 and 30 cards. Asked once
     // on such a card with DLSS on, where the choice was never made and no mod DLL is beside us.
@@ -3231,6 +3246,12 @@ DARNER_MENU_S_RES=360
         assert!(fg("NVIDIA RTX PRO 4000 Blackwell SFF Edition") && fg("NVIDIA RTX PRO 6000 Blackwell Workstation Edition"));
         assert!(fg("NVIDIA RTX 2000 Ada Generation") && fg("NVIDIA RTX 6000 Ada Generation") && fg("NVIDIA RTX 3500 Ada Generation Laptop GPU"));
         assert!(!fg("Quadro RTX 5000") && !fg("NVIDIA Quadro RTX 4000") && !fg("NVIDIA RTX A4500") && !fg("NVIDIA RTX A500 Laptop GPU"));
+    }
+
+    #[test]
+    fn amd_cards_from_names() {
+        assert!(amd_card("AMD Radeon RX 9070 XT") && amd_card("AMD Radeon(TM) RX 6600 XT") && amd_card("Radeon RX 7900 XTX"));
+        assert!(!amd_card("NVIDIA GeForce RTX 4090") && !amd_card("Intel(R) Arc(TM) A770 Graphics") && !amd_card(""));
     }
 
     #[test]
