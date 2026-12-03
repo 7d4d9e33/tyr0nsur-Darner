@@ -520,6 +520,23 @@ fn placed_read_on_cpu(does: &[Does], written: &[(usize, usize)]) -> bool {
     })
 }
 
+/// Why [`Host::take_steps`] refuses for [`placed_source_written`].
+const PLACED_SOURCE: &str = "a copy at its place takes its source on the CPU where flights may write";
+
+/// Whether a copy at its place in `runs` takes its source's bytes on the CPU (into its
+/// list's upload memory, `place::Placed::prepare`) where flights may write (`written`):
+/// [`place::Waits::Yes`], what `late_blocked` waits for. Steps on the card leave copies at
+/// their place to the CPU, so without the wait the card copies what was there before and the
+/// landing puts it into title memory as the card's.
+fn placed_source_written(written: &[(usize, usize)], runs: &[&HostList]) -> bool {
+    runs.iter().any(|list| {
+        list.deferred()
+            .copies
+            .iter()
+            .any(|step| matches!(step, Step::Placed(p) if matches!(p.waits(written), place::Waits::Yes)))
+    })
+}
+
 /// Why [`plan`] refuses for [`place`].
 const BEHIND_PLACED: &str = "a copy at its place in a list writes what it reads, or reads or writes what it writes";
 
@@ -1968,9 +1985,16 @@ impl Host {
     ) -> Result<Option<Taken>, &'static str> {
         let mut spent = crate::timeline::span("steps on the card: chosen");
         let (mut does, steps) = does_of(written, runs);
+        // Taken steps skip the submission's other waits (`Host::submit` asks `late_blocked`
+        // only when none are), and a copy at its place is never asked for: refused here when
+        // it would take its source on the CPU under a flight's writes, or leave title memory
+        // without its bytes for a step that reads them there. The old wait covers both.
+        if stage2 && placed_source_written(written, runs) {
+            return Err(PLACED_SOURCE);
+        }
         let serve = placed_fills();
         let by_source = stage2 && !serve && placed_reads() && read_behind_placed(&mut does, written) > 0;
-        if by_source && placed_read_on_cpu(&does, written) {
+        if (by_source || stage2 && !serve) && placed_read_on_cpu(&does, written) {
             return Err(PLACED_READER);
         }
         let mut served = Vec::new();
