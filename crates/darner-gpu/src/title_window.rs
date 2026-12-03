@@ -1,4 +1,4 @@
-//! `DARNER_DLSS_WINDOW_HOLD=1` (off, under test, CodeFloe #238): the title's address window kept
+//! `DARNER_DLSS_WINDOW_HOLD=1` (on in play mode, CodeFloe #238, #291): the title's address window kept
 //! whole while NVIDIA's libraries load.
 //!
 //! The title reserves its memory in [4 GiB, 128 GiB) (`darner_hle::modules::xmem`), the window
@@ -89,7 +89,7 @@ fn reserve_free_runs() -> (Vec<usize>, usize) {
         let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
         // SAFETY: a query of our own address space into a structure of ours.
         let n = unsafe { VirtualQuery(at as *const c_void, &mut info, size_of::<MEMORY_BASIC_INFORMATION>()) };
-        (n != 0).then(|| (info.BaseAddress as usize, info.RegionSize, info.State == MEM_FREE))
+        (n != 0).then_some((info.BaseAddress as usize, info.RegionSize, info.State == MEM_FREE))
     };
     let (mut runs, mut bytes) = (Vec::new(), 0);
     for (start, len) in free_runs(query) {
