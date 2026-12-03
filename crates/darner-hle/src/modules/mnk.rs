@@ -335,6 +335,13 @@ pub(crate) fn bound_buttons() -> Option<Vec<(u8, u32)>> {
     config().map(|b| b.buttons.clone())
 }
 
+/// The keys `bindings.ini` binds to the triggers and the left stick, in `AXES`' order (LT, RT,
+/// MoveLeft, MoveRight, MoveDown, MoveUp), for the native mouse path with
+/// `DARNER_BINDINGS_ONLY=1`; `None` while mouse and keyboard is off.
+pub(crate) fn bound_axes() -> Option<[Vec<u8>; 6]> {
+    config().map(|b| b.axes.clone())
+}
+
 pub(crate) fn enabled() -> bool {
     config().is_some()
 }

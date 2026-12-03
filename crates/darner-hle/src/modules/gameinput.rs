@@ -513,6 +513,27 @@ fn same_key(bound: u8, held: u8) -> bool {
     bound == held || matches!((bound, held), (0x10, 0xA0 | 0xA1) | (0x11, 0xA2 | 0xA3) | (0x12, 0xA4 | 0xA5))
 }
 
+/// Whether `bindings.ini` replaces the stand-in pad's own keys instead of adding to them
+/// (`DARNER_BINDINGS_ONLY=1`; off by default: players used to the table's extra keys keep them).
+fn bindings_only() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("DARNER_BINDINGS_ONLY").is_some_and(|v| v == "1"))
+}
+
+/// The stand-in pad from `bindings.ini` alone: `bound` its buttons, `axes` its trigger and
+/// left-stick keys in `mnk::AXES`' order (LT, RT, MoveLeft, MoveRight, MoveDown, MoveUp). Driving,
+/// MoveUp and MoveDown also press the right and left triggers, as the table's W and S do.
+fn bound_only_pad(keys: &[KeyState], bound: &[(u8, u32)], axes: &[Vec<u8>; 6], driving: bool) -> PadState {
+    // A bound letter counts by its place, as the table's do ([`pad_key`]); other keys by
+    // their virtual key.
+    let held = |vk: u8| keys.iter().any(|k| pad_key(k) == vk || same_key(vk, k.virtual_key));
+    let axis = |i: usize| -> f32 { if axes[i].iter().any(|&vk| held(vk)) { 1.0 } else { 0.0 } };
+    let buttons = bound.iter().fold(0, |all, &(vk, bit)| if held(vk) { all | bit } else { all });
+    let (lt, rt, left_x, up, down) = (axis(0), axis(1), axis(3) - axis(2), axis(5), axis(4));
+    let (left_trigger, right_trigger, left_y) = if driving { (lt.max(down), rt.max(up), 0.0) } else { (lt, rt, up - down) };
+    PadState { buttons, left_trigger, right_trigger, left_x, left_y, ..Default::default() }
+}
+
 fn fallback_for_seat(keys: &[KeyState], seat: VehicleSeat) -> PadState {
     // The legacy sampler recenters the cursor; raw-input aiming owns it in native mode.
     #[cfg(windows)]
@@ -536,6 +557,13 @@ fn fallback_for_seat(keys: &[KeyState], seat: VehicleSeat) -> PadState {
     #[cfg(not(windows))]
     let bound: Option<Vec<(u8, u32)>> = None;
     let rebound = |vk: u8| bound.as_ref().is_some_and(|b| b.iter().any(|&(key, _)| same_key(key, vk)));
+    // `DARNER_BINDINGS_ONLY=1`: the file's keys replace the table's, buttons, triggers and the
+    // left stick alike, and the table's look keys (I/J/K/L) are off (the mouse looks); a key the
+    // file does not list does nothing (codeberg #312: View = M still fired on Tab).
+    #[cfg(windows)]
+    if bindings_only() && let (Some(bound), Some(axes)) = (bound.as_ref(), mnk::bound_axes()) {
+        return scale_key_sticks_live(bound_only_pad(keys, bound, &axes, driving), true);
+    }
     let buttons = FALLBACK_BUTTONS
         .iter()
         .filter(|&&(vk, _)| {
