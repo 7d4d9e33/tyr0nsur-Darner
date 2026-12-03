@@ -3632,6 +3632,10 @@ impl State {
         // shortcut: what the title writes into such buffers between lists
         // of one frame is seen a frame late.
         let frame = crate::frame::current();
+        // (`DARNER_THIN_HEAP_ORDER`: opened before the frame's pass is
+        // marked done, held until what it finds is queued for the next
+        // submission, `crate::host::heap_order`.)
+        let ordered = crate::host::heap_order::on().then(crate::host::heap_order::open);
         if host.buffer_frame.swap(frame, Ordering::Relaxed) == frame {
             return Some(gpu);
         }
@@ -3640,16 +3644,24 @@ impl State {
         if crate::host::aside::on() {
             let at = std::ptr::from_ref(heap) as usize;
             list.refreshes_coming(move || {
-                crate::descriptor::with_heap(at, |heap| {
+                let found = crate::descriptor::with_heap(at, |heap| {
                     // The list retains the original stride buffer. A newly
                     // allocated heap at the same CPU address has another one.
                     heap.host().filter(|h| h.strides_gpu() == Some(gpu)).map(|h| heap_buffer_pass(heap, h, frame))
                 })
                     .flatten()
-                    .unwrap_or_default()
+                    .unwrap_or_default();
+                if let Some(open) = ordered {
+                    crate::host::heap_order::push(open, &found);
+                }
+                found
             });
         } else {
-            for (shadow, from, to) in heap_buffer_pass(heap, host, frame) {
+            let found = heap_buffer_pass(heap, host, frame);
+            if let Some(open) = ordered {
+                crate::host::heap_order::push(open, &found);
+            }
+            for (shadow, from, to) in found {
                 // (`crate::winreads` counted the pass's views, one by one.)
                 shadow.refresh_counted(list, from, to - from);
             }
@@ -4359,6 +4371,16 @@ impl State {
         let frame_pass = !required && !baking && sync.is_none();
         static CATCHUP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let catchup = *CATCHUP.get_or_init(|| std::env::var_os("DARNER_TEXTURE_CATCHUP").is_none_or(|v| v != "0"));
+        // `DARNER_TEXTURE_CATCHUP_FULL=1` (off, under test): the catch-up also
+        // while the card is past its line. Driving fast on a 12 GB card (#300),
+        // the card stayed past it for minutes, so every pass kept the plain
+        // 8 ms a frame and stopped at its time (170 of 172 passes in 5 s) with
+        // 11,000 slots due, the oldest 8,700 frames late: roads not drawn,
+        // trees white. Most of those slots bring textures already on the card
+        // up to date, which needs no room.
+        static CATCHUP_FULL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let catchup_full =
+            *CATCHUP_FULL.get_or_init(|| std::env::var_os("DARNER_TEXTURE_CATCHUP_FULL").is_some_and(|v| v == "1"));
         let pressured = crate::residency::pressured();
         let vram_budget = memory.map(|[budget, ..]| budget);
         // With `DARNER_DUE_INDEX=1` and `DARNER_TEXSPK_PASS_MS` set, skip the
@@ -4370,7 +4392,8 @@ impl State {
             && let Some(cap) = texspk_pass_ms()
             && PASS_FRAME.load(Ordering::Relaxed) == frame
         {
-            let max_cap = texspk_cap_ms(cap, vram_budget, room, pressured, catchup && room && !pressured);
+            let catching = catchup && (room || catchup_full) && !pressured;
+            let max_cap = texspk_cap_ms(cap, vram_budget, room || catching, pressured, catching);
             if PASS_FRAME_NANOS.load(Ordering::Relaxed) >= max_cap.saturating_mul(1_000_000) {
                 before(1, || {
                     host.texture_views_remade();
@@ -4431,9 +4454,17 @@ impl State {
         if room {
             before(0, || host.texture_slots_waiting(frame));
         }
+        // With thin lists and `DARNER_THIN_UPLOAD_ORDER`: open from before
+        // slots are taken out of the queue until the pass ends, so that a
+        // submission claims the uploads it records ahead of a list that
+        // reads a slot it took out (`crate::texture::hoist`).
+        let mut hoisting = (!baking && crate::texture::hoist::on()).then(crate::texture::hoist::open);
         // (And what the queue knew of each, `known`: see `Tells`.)
         let (mut due, mut known, census) =
             before(2, || host.texture_slots_due_known(frame, if baking { 1 << 16 } else { 4096 }));
+        if due.is_empty() {
+            drop(hoisting.take());
+        }
         // (Those that are due later after all that are due.)
         let on_time = due.len();
         if baking {
@@ -4541,7 +4572,7 @@ impl State {
         // A backlog (a scene's first minutes: 22,000 slots due, 2-3 minutes of black
         // surfaces at 192 MB a frame) gets three times the bytes and the time until it
         // drains; `DARNER_TEXTURE_CATCHUP=0` keeps the plain budget.
-        let catchup_active = catchup && on_time >= 1024 && room && !pressured;
+        let catchup_active = catchup && on_time >= 1024 && (room || catchup_full) && !pressured;
         let (per_frame, span) = if catchup_active { (per_frame * 3, span * 3) } else { (per_frame, span) };
         // A run made early (`State::early_textures`) has a budget of its
         // own: its bytes on top of what the frame has spent so far.
@@ -4574,7 +4605,9 @@ impl State {
                 if PASS_FRAME.swap(frame, Ordering::Relaxed) != frame {
                     PASS_FRAME_NANOS.store(0, Ordering::Relaxed);
                 }
-                let cap = texspk_cap_ms(cap, vram_budget, room, pressured, catchup_active);
+                // (Past the line only with `DARNER_TEXTURE_CATCHUP_FULL=1`: the
+                // catch-up's cap then, not the plain one.)
+                let cap = texspk_cap_ms(cap, vram_budget, room || catchup_active, pressured, catchup_active);
                 pass_span_left(span, cap, PASS_FRAME_NANOS.load(Ordering::Relaxed))
             }
             _ => span,
