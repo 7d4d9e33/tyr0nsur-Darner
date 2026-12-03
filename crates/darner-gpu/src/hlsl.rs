@@ -219,17 +219,30 @@ fn dxc_library() -> windows::core::Result<windows::Win32::Foundation::HMODULE> {
     {
         paths.push(dir.join("dxcompiler.dll"));
     }
-    for path in paths.iter().filter(|p| p.is_file()) {
+    // What became of each path tried, said once: the error returned is the last fallback's
+    // ("module not found"), which hid that DARNER_DXC named no file (a Linux path under Wine,
+    // where the Z: drive form is needed) or a DLL that would not load (yep, 2026-12-03).
+    static SAID: std::sync::Once = std::sync::Once::new();
+    let mut tried = Vec::new();
+    for path in &paths {
+        if !path.is_file() {
+            tried.push(format!("{}: no such file", path.display()));
+            continue;
+        }
         // SAFETY: a NUL-terminated path; its folder (dxil.dll) is searched first.
-        if let Ok(m) = unsafe {
+        match unsafe {
             LoadLibraryExW(
                 &HSTRING::from(path.as_path()),
                 None,
                 LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS,
             )
         } {
-            return Ok(m);
+            Ok(m) => return Ok(m),
+            Err(e) => tried.push(format!("{}: {e} (dxil.dll and the DLLs it needs must be in the same folder)", path.display())),
         }
+    }
+    if !tried.is_empty() {
+        SAID.call_once(|| tracing::warn!("dxcompiler.dll: {}; trying the program's folder and System32", tried.join("; ")));
     }
     // SAFETY: a bare name, searched only in the executable's folder and System32.
     unsafe {

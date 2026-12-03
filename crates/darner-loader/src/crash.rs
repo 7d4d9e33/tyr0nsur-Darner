@@ -36,6 +36,16 @@ pub(crate) const MAX_FRAMES: usize = 40;
 static SAVE: std::sync::OnceLock<Vec<(usize, usize, std::path::PathBuf)>> =
     std::sync::OnceLock::new();
 
+/// A line the crash report adds after the stack, from a part of the program the loader
+/// does not know (the pipelines being made: a driver's compiler that faults while making
+/// one is named only by its offset otherwise).
+static NOTE: std::sync::OnceLock<fn() -> String> = std::sync::OnceLock::new();
+
+/// Sets [`NOTE`]'s source, once.
+pub fn note_at_crash(note: fn() -> String) {
+    let _ = NOTE.set(note);
+}
+
 /// Debugging aid: on a reported crash, also write each `[address, address
 /// + len)` (readable title memory, e.g. an engine table) to its file.
 #[cfg(feature = "diagnostics")]
@@ -732,6 +742,9 @@ unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
     ));
     for (i, pc) in unwind(*context).into_iter().enumerate() {
         line(format!("  #{i:<2} {}", locate(pc as usize)));
+    }
+    if let Some(note) = NOTE.get().map(|f| f()).filter(|n| !n.is_empty()) {
+        line(format!("  at the crash: {note}"));
     }
     if to_file {
         let said = title_output();
