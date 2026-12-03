@@ -7392,7 +7392,7 @@ impl State {
         // that shader. The title's meshlet culling runs three indirect dispatches with no wait
         // between them, the last reading arguments the first two write; clamped in their batch,
         // it read stale ones, and an Arc A770 lost its device there, about 110 s in, in both
-        // fast runs, but not with each dispatch clamped on its own (docs/arc-a770.md).)
+        // fast runs, but not with each dispatch clamped on its own (VIctory-NVIDIA's docs/arc-a770.md).)
         if batches() >= 2 && self.batch.is_some() && list.batch_written(arguments, len) {
             self.batch = None;
             #[cfg(feature = "diagnostics")]
