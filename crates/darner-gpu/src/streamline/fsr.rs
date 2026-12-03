@@ -556,8 +556,8 @@ pub(crate) fn swap_chain(
                 tracing::warn!("FSR 4 frame generation: the adapter does not expose both the 4.0.2 generator and 4.0.0 swap chain; AMD's default frame generation instead");
                 None
             }
-            Some(_) if desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM => {
-                tracing::warn!(format = desc.Format.0, "FSR 4 frame generation: only the donor's SDR swap-chain format is supported; using ordinary presents");
+            Some(_) if !matches!(desc.Format, DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_R10G10B10A2_UNORM) => {
+                tracing::warn!(format = desc.Format.0, "FSR 4 frame generation: only the SDR (R8G8B8A8) and HDR10 (R10G10B10A2) swap-chain formats are supported; using ordinary presents");
                 return None;
             }
             selected => selected,
