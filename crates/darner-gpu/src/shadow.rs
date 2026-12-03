@@ -13042,15 +13042,32 @@ fn chained<T>(before: &[std::sync::Weak<T>], old: &Arc<T>) -> Vec<std::sync::Wea
 /// Where an ask ending at `end` in `cell` reads to. An ask without a length
 /// reads from its address to its cell's end and `reach` bytes past it, as
 /// its window does without [`grow`] ([`unsized_window`]).
-fn grow_reach(cell: u64, end: u64, unsized_ask: bool, reach: u64) -> u64 {
-    if unsized_ask { end.max(cell + WINDOW + reach) } else { end }
+/// Held to the end of `buffer` (start, bytes: the title
+/// buffer the ask lies in) when that ends sooner: a view without a length
+/// reads no further than its buffer. `DARNER_WINDOW_BUFFER_END=1` (off, a
+/// test: about 3.7 GB of an 8 GB card's shared memory were such windows,
+/// each its cell and the reach past it).
+fn grow_reach_in(cell: u64, end: u64, unsized_ask: bool, reach: u64, buffer: Option<(u64, u64)>) -> u64 {
+    if !unsized_ask {
+        return end;
+    }
+    let full = cell + WINDOW + reach;
+    let to = buffer.map_or(full, |(start, bytes)| start.saturating_add(bytes).min(full));
+    end.max(to)
+}
+
+/// `DARNER_WINDOW_BUFFER_END=1`, with [`grow`]: [`grow_reach_in`].
+fn buffer_end() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("DARNER_WINDOW_BUFFER_END").is_some_and(|v| v == "1"))
 }
 
 /// [`loose`] with [`grow`]: the window of the ask's cell, grown first if it
 /// does not hold the ask.
 fn grown(address: u64, end: u64, unsized_ask: bool, note: &dyn Fn(&Shadow)) -> Option<Arc<Shadow>> {
     let (cell, _) = window_of(address, end, WINDOW);
-    let reach = grow_reach(cell, end, unsized_ask, reach());
+    let buffer = (unsized_ask && buffer_end()).then(|| in_buffer(address, 1)).flatten();
+    let reach = grow_reach_in(cell, end, unsized_ask, reach(), buffer);
     // The window that begins in the cell, if it holds the ask. Not one of
     // the cell below that reaches this far: `find` would give that one until
     // the cell has a window of its own and this one from then on, and a slot
@@ -13805,7 +13822,7 @@ mod gpu_readonly_tests {
 #[cfg(test)]
 mod window_tests {
     use super::{
-        GROW_STEP, WINDOW, chained, cover, default_card_limits_mb, grid, grow_reach, grown_extent, holder, holding_in,
+        GROW_STEP, WINDOW, chained, cover, default_card_limits_mb, grid, grow_reach_in, grown_extent, holder, holding_in,
         longest_tail, named_window, overlap, reach_of, resolve_card_limits, tail_of, trim, unsized_window,
         window_of,
     };
@@ -13888,15 +13905,22 @@ mod window_tests {
         let cell = 0xd_1200_0000u64;
         let reach = 2 << 20;
         let ask = cell + 0x3e_0000;
-        let to = grow_reach(cell, ask + 1, true, reach);
+        let to = grow_reach_in(cell, ask + 1, true, reach, None);
         assert_eq!(to, cell + WINDOW + reach);
         let (from, end) = grown_extent(ask, to, None);
         let (start, bytes) = unsized_window(ask, reach);
         assert!(from >= start && end == start + bytes, "{from:#x}..{end:#x}");
         // Reach 0: to the cell's end, as before the reach.
-        assert_eq!(grow_reach(cell, ask + 1, true, 0), cell + WINDOW);
+        assert_eq!(grow_reach_in(cell, ask + 1, true, 0, None), cell + WINDOW);
         // An ask with a length reads what it asked for.
-        assert_eq!(grow_reach(cell, ask + 0x100, false, reach), ask + 0x100);
+        assert_eq!(grow_reach_in(cell, ask + 0x100, false, reach, None), ask + 0x100);
+        // DARNER_WINDOW_BUFFER_END: an ask without a length in a buffer that ends
+        // inside the cell reads to the buffer's end, never past the cell's reach,
+        // and never short of what the ask itself named.
+        assert_eq!(grow_reach_in(cell, ask + 1, true, reach, Some((ask - 0x100, 0x1_0000))), ask - 0x100 + 0x1_0000);
+        assert_eq!(grow_reach_in(cell, ask + 1, true, reach, Some((cell, 64 << 20))), cell + WINDOW + reach);
+        assert_eq!(grow_reach_in(cell, ask + 0x2_0000, true, reach, Some((ask, 0x1000))), ask + 0x2_0000);
+        assert_eq!(grow_reach_in(cell, ask + 1, true, reach, None), cell + WINDOW + reach);
     }
 
     #[test]
