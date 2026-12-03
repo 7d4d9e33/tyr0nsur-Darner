@@ -95,6 +95,8 @@ $clearShaders = $env:DARNER_CLEAR_SHADERS -eq '1'
 # switches go over the settings below. An empty value unsets a switch.
 $homeDir = if ($env:DARNER_HOME) { $env:DARNER_HOME } else { Join-Path $env:LOCALAPPDATA 'darner' }
 $homeDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($homeDir)
+# The child starts from the repository folder. Keep the profile relative to this invocation.
+if ($env:DARNER_HOME) { $env:DARNER_HOME = $homeDir }
 $menuDir = if ($env:DARNER_HOME) { $homeDir } else { $repo }
 $menuFile = Join-Path $menuDir 'darner-settings.txt'
 $env:DARNER_MENU_FILE = $menuFile
