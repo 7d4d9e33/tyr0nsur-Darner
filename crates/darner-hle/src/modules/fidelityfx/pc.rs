@@ -101,6 +101,11 @@ static CONTEXTS: Mutex<Option<HashMap<usize, Arc<Context>>>> = Mutex::new(None);
 pub(super) fn init(dir: &Path) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
     let path = std::path::absolute(dir.join(UPSCALER_DLL)).map_err(|e| e.to_string())?;
+    // Missing, the signature check reads it as "not validly signed" (0x80092003), which sent
+    // players after a damaged download; builds before 2026-12-03 never fetched this file.
+    if !path.is_file() {
+        return Err(format!("{} is missing: run `darner get-fsr` to fetch AMD's files", path.display()));
+    }
     streamline::verify_signature(&path)?;
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
     // SAFETY: a signed DLL, named by absolute path and resolved from its directory and System32.
