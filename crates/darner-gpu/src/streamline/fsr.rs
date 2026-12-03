@@ -495,10 +495,6 @@ fn provider(query: Query, device: &ID3D12Device, effect: u64, wanted: &[u8]) -> 
     })
 }
 
-fn active_provider(query: Query, context: &mut Context, id: u64, version: &[u8]) -> bool {
-    provider_of(query, context).is_some_and(|(active, name)| active == id && name.as_bytes() == version)
-}
-
 /// The provider behind a live context: its ID and AMD's name for it.
 fn provider_of(query: Query, context: &mut Context) -> Option<(u64, String)> {
     let mut asked = ProviderVersion {
@@ -649,9 +645,15 @@ fn make_swap_chain(
         }
     };
     if let Some(ml) = ml {
-        let valid = ffx.query.is_some_and(|query| active_provider(query, &mut context, ml.swap_chain, b"4.0.0"));
+        let active = ffx.query.and_then(|query| provider_of(query, &mut context));
+        let valid = active.as_ref().is_some_and(|(id, version)| *id == ml.swap_chain && version.as_bytes() == b"4.0.0");
         if !valid {
-            tracing::warn!("FSR 4 frame generation: the created proxy did not confirm provider 4.0.0; using ordinary presents");
+            // What answered instead (another provider, such as a driver's override, or none).
+            let (id, version) = active.map_or((None, None), |(id, version)| (Some(id), Some(version)));
+            tracing::warn!(
+                expected_id = ml.swap_chain, ?id, ?version,
+                "FSR 4 frame generation: the created proxy did not confirm provider 4.0.0; using ordinary presents"
+            );
             // SAFETY: the just-created proxy has no presents or callbacks queued.
             unsafe { (ffx.destroy)(&mut *context, std::ptr::null()) };
             return None;
@@ -1084,9 +1086,15 @@ fn create_context(
         return None;
     }
     if let Some(ml) = ml {
-        let valid = ffx.query.is_some_and(|query| active_provider(query, &mut context, ml.generator, b"4.0.2"));
+        let active = ffx.query.and_then(|query| provider_of(query, &mut context));
+        let valid = active.as_ref().is_some_and(|(id, version)| *id == ml.generator && version.as_bytes() == b"4.0.2");
         if !valid {
-            tracing::warn!("FSR 4 frame generation: the created generator did not confirm provider 4.0.2; using ordinary presents");
+            // What answered instead (another provider, such as a driver's override, or none).
+            let (id, version) = active.map_or((None, None), |(id, version)| (Some(id), Some(version)));
+            tracing::warn!(
+                expected_id = ml.generator, ?id, ?version,
+                "FSR 4 frame generation: the created generator did not confirm provider 4.0.2; using ordinary presents"
+            );
             // SAFETY: no callback has been registered for this new context.
             unsafe { (ffx.destroy)(&mut *context, std::ptr::null()) };
             return None;
