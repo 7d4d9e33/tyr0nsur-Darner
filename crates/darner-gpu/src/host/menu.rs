@@ -1008,6 +1008,7 @@ impl AutoDone {
 
     /// The list after `done` wrote `rec`'s picks; `values` and `started` are the menu's before.
     fn new(rec: &crate::rig::Recommendation, done: &crate::rig::Written, values: Vec<String>, started: Vec<String>) -> AutoDone {
+        let done = only_shown_changes(done.clone());
         let mut done = AutoDone {
             changes: done.changes.clone(),
             summary: drawn_text(&crate::rig::short_summary(rec)).chars().take(COLUMNS as usize - 2).collect(),
@@ -1062,12 +1063,33 @@ impl AutoDone {
     }
 }
 
-/// A change as one line: `DLSS: QUALITY (YOURS) -> PERFORMANCE`. When too long, the old value is
-/// cut first, then the label: never the new value.
+/// `value` of row `key` as F1 shows it (an empty value: the row's own name for it, or NOT SET).
+fn shown_for(key: &str, value: &str) -> String {
+    let item = ITEMS.iter().find(|i| i.var == key);
+    drawn_text(&item.map_or_else(|| value.to_ascii_uppercase(), |i| shown_value(i, value)))
+}
+
+/// `text` without its last word, or `None` when it is one word (or less).
+fn without_last_word(text: &str) -> Option<&str> {
+    text.trim_end().rsplit_once(' ').map(|(head, _)| head.trim_end())
+}
+
+/// `text` without a trailing ` (...)`, or `None` when it has none.
+fn without_parenthetical(text: &str) -> Option<&str> {
+    let text = text.trim_end();
+    if !text.ends_with(')') {
+        return None;
+    }
+    text.rfind(" (").map(|i| text[..i].trim_end())
+}
+
+/// A change as one line: `DLSS: QUALITY (YOURS) -> PERFORMANCE`. When too long, the old value
+/// loses its trailing parenthetical (`(THE GAME)`) as a whole, then the label is shortened,
+/// then the old value loses whole words: never part of a word, never the new value.
 fn change_line(change: &crate::rig::Change) -> String {
     let width = COLUMNS as usize - 2;
     let item = ITEMS.iter().find(|i| i.var == change.key);
-    let shown = |v: &str| drawn_text(&item.map_or_else(|| v.to_ascii_uppercase(), |i| shown_value(i, v)));
+    let shown = |v: &str| shown_for(change.key, v);
     // Both resolution rows are called RESOLUTION in the list: say which console's.
     let label = match change.key {
         X_RES => "RESOLUTION (SERIES X)",
@@ -1082,12 +1104,42 @@ fn change_line(change: &crate::rig::Change) -> String {
         crate::rig::Origin::Unset => "",
     };
     let new = format!(" -> {}", shown(change.new));
-    // What is left for "LABEL: OLD (WHOSE)" once the new value has its place.
-    let head = width.saturating_sub(new.chars().count());
-    let cut = |s: &str, n: usize| s.chars().take(n).collect::<String>();
-    let old = cut(&old, head.saturating_sub(label.chars().count() + 2 + was.len()));
-    let line = format!("{}{new}", cut(&format!("{label}: {old}{was}"), head));
-    cut(&line, width)
+    let line = |label: &str, old: &str| format!("{label}: {old}{was}{new}");
+    let fits = |s: &str| s.chars().count() <= width;
+    let (mut label, mut old) = (label.as_str(), old.as_str());
+    if !fits(&line(label, old))
+        && let Some(short) = without_parenthetical(old)
+    {
+        old = short;
+    }
+    while !fits(&line(label, old)) {
+        match without_parenthetical(label).or_else(|| without_last_word(label)) {
+            Some(short) => label = short,
+            None => break,
+        }
+    }
+    while !fits(&line(label, old)) {
+        match without_last_word(old) {
+            Some(short) => old = short,
+            None => break,
+        }
+    }
+    let out = line(label, old);
+    // Still too long (one very long word): the front stays, the new value is kept whole.
+    let over = out.chars().count().saturating_sub(width);
+    if over == 0 {
+        return out;
+    }
+    let keep = out.chars().count() - new.chars().count();
+    let front: String = out.chars().take(keep.saturating_sub(over)).collect();
+    format!("{front}{new}")
+}
+
+/// `done` without the changes that show the same value before and after (an unset row and an
+/// empty pick both read OFF, say): they are not listed, counted or undone.
+fn only_shown_changes(mut done: crate::rig::Written) -> crate::rig::Written {
+    done.changes.retain(|c| shown_for(c.key, c.old.as_deref().unwrap_or("")) != shown_for(c.key, c.new));
+    done
 }
 
 /// `text` in the box's letters: upper case, `;` as `,`, and anything the font lacks as a space.
@@ -2671,12 +2723,13 @@ impl Menu {
                 return;
             }
         };
-        tracing::info!(tier = rec.tier.number(), preset = rec.preset, changed = done.changes.len(), "settings menu: auto-detect saved its picks");
+        let list = AutoDone::new(rec, &done, values, started);
+        tracing::info!(tier = rec.tier.number(), preset = rec.preset, changed = list.changes.len(), "settings menu: auto-detect saved its picks");
         let restart = self.set_values(done.written.iter().map(|(k, v)| (*k, *v)));
         self.preset_pick = None;
         self.refresh_auto_status(path);
         self.note = if restart { "SAVED. SOME APPLY AFTER SAVE AND RESTART NOW" } else { "SAVED. ON NOW" }.to_owned();
-        self.auto.done = Some(AutoDone::new(rec, &done, values, started));
+        self.auto.done = Some(list);
     }
 
     /// Sets the rows `pairs` names in the menu as saved, the live ones at once. Whether one that
@@ -3651,13 +3704,16 @@ mod tests {
         use crate::rig::{Change, Origin};
         let long = Change { key: X_RES, old: Some("1080to1440".to_owned()), was: Origin::Player, new: "4k" };
         let line = change_line(&long);
-        assert!(line.starts_with("RESOLUTION (SERIES X): "), "{line}");
+        assert_eq!(line, "RESOLUTION: 1920X1080 TO 2560X1440 (YOURS) -> 3840X2160");
         assert!(line.ends_with(" -> 3840X2160"), "{line}");
         let s = change_line(&Change { key: S_RES, old: Some("626".to_owned()), was: Origin::Auto, new: "540" });
         assert_eq!(s, "RESOLUTION (SERIES S): 1113X626 (AUTO) -> 960X540");
         let cut = change_line(&Change { key: S_RES, old: Some("360".to_owned()), was: Origin::Player, new: "720" });
         assert!(cut.chars().count() <= COLUMNS as usize - 2 && cut.ends_with(" -> 1280X720 (THE GAME)"), "{cut}");
         assert!(cut.contains("(YOURS)"), "{cut}");
+        // The old value's trailing parenthetical goes whole, nothing is cut inside a word.
+        let s = change_line(&Change { key: S_RES, old: Some("720".to_owned()), was: Origin::Player, new: "540" });
+        assert_eq!(s, "RESOLUTION (SERIES S): 1280X720 (YOURS) -> 960X540");
     }
 
     #[test]
@@ -4356,6 +4412,65 @@ mod tests {
         shot("menu-saves", &render(&menu.view(), &layout).expect("a picture"), (layout.width, layout.height));
         let (pill, size) = render_pill("FPS: 27.5  FG: 55.0", &layout).expect("a picture");
         shot("fps-line", &pill, size);
+    }
+
+    /// `DARNER_MENU_SHOT=<folder>`: the TOOLS page with AUTO-DETECT: RUN AGAIN picked, then the
+    /// list of changes after running it over a settings file of the player's own picks (the
+    /// rows that apply at once are left out of the picks, as in `auto_picks`).
+    #[test]
+    #[ignore = "writes pictures; run with DARNER_MENU_SHOT"]
+    fn auto_detect_pictures() {
+        let Some(dir) = std::env::var_os("DARNER_MENU_SHOT") else { return };
+        let dir = std::path::Path::new(&dir);
+        let height = std::env::var("DARNER_MENU_SHOT_HEIGHT").ok().and_then(|v| v.parse().ok()).unwrap_or(1080);
+        let layout = Layout::new(ui_scale(height));
+        let shot = |name: &str, menu: &Menu| {
+            let canvas = render(&menu.view(), &layout).expect("a picture");
+            let (w, h) = (layout.width, layout.height);
+            let pitch = canvas.width as usize * 4;
+            let picture = canvas.pack(DXGI_FORMAT_R8G8B8A8_UNORM, pitch).expect("packed");
+            let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
+            for y in 0..h as usize {
+                for x in 0..w as usize {
+                    ppm.extend_from_slice(&picture[y * pitch + x * 4..y * pitch + x * 4 + 3]);
+                }
+            }
+            std::fs::write(dir.join(format!("{name}.ppm")), ppm).unwrap();
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("darner-settings.txt");
+        let text = format!("{DLSS}=quality\r\n{RT}=software\r\n{S_RES}=720\r\n");
+        std::fs::write(&file, text).unwrap();
+        let mut menu = blank_menu();
+        for (var, value) in [(DLSS, "quality"), (RT, "software"), (S_RES, "720")] {
+            let i = ITEMS.iter().position(|i| i.var == var).unwrap();
+            value.clone_into(&mut menu.values[i]);
+            value.clone_into(&mut menu.started[i]);
+        }
+        turn_to(&mut menu, "tools");
+        menu.at = ITEMS.len() + AUTO;
+        shot("auto-0-tools", &menu);
+        menu.run_auto_at(&file, &auto_picks());
+        shot("auto-1-changes", &menu);
+        let done = menu.auto.done.as_ref().expect("the list");
+        for row in 0..done.len() {
+            eprintln!("{}", done.line(row).0);
+        }
+    }
+
+    /// A pick that shows the same value as the row has now (unset and the empty pick both read
+    /// OFF) is not a change: not listed, counted or undone.
+    #[test]
+    fn a_pick_that_shows_the_same_is_not_a_change() {
+        use crate::rig::{Change, Origin, Written};
+        assert!(crate::rig::changes(&[], &[("DARNER_PAINTED_EVERY", "")]).is_empty());
+        let painted = Change { key: "DARNER_PAINTED_EVERY", old: None, was: Origin::Unset, new: "" };
+        let dlss = Change { key: DLSS, old: Some("quality".to_owned()), was: Origin::Player, new: "performance" };
+        let written = Written { written: Vec::new(), kept: Vec::new(), changes: vec![painted, dlss.clone()], mark_before: None };
+        let done = AutoDone::new(&auto_picks(), &written, Vec::new(), Vec::new());
+        assert_eq!(done.changes, vec![dlss]);
+        assert_eq!(done.undo.file, vec![(DLSS, "quality".to_owned()), (crate::rig::AUTO_KEY, String::new())]);
+        assert_eq!(done.len(), 4);
     }
 
     #[test]

@@ -730,7 +730,8 @@ pub struct Change {
 pub fn changes(lines: &[(String, String)], write: &[(&'static str, &'static str)]) -> Vec<Change> {
     write
         .iter()
-        .filter(|(k, v)| settings::saved(lines, k) != Some(*v))
+        // (An empty value is how F1 saves NOT SET: the line goes, so unset and empty are the same.)
+        .filter(|(k, v)| settings::saved(lines, k).unwrap_or("") != *v)
         .map(|&(key, new)| Change {
             key,
             old: settings::saved(lines, key).map(str::to_owned),
