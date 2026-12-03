@@ -98,7 +98,7 @@ param(
     # They go to `darner play --set`, after the options below (they win).
     [object]$Switches = @{},
     # The title's own ray tracing (DARNER_BVH_BUILDER=1/0); default: as
-    # `play` has it (on).
+    # `play` has it (off, unless the F1 menu's file or -Switches turns it on).
     [ValidateSet('default', 'on', 'off')][string]$RayTracing = 'default',
     # DLSS in place of the title's upscaling (`play --dlss`); off or quality
     # for the baseline. Needs NVIDIA's files (`darner get-dlss`) unless off.
@@ -819,7 +819,7 @@ if ($FrameGen -eq 'off') { $playArgs += '--no-framegen-ready' }
 elseif ($FrameGen -ne 'ready') { $playArgs += @('--framegen', $FrameGen) }
 foreach ($k in $playSet.Keys) { $playArgs += @('--set', "`"$k=$($playSet[$k])`"") }
 $config = [ordered]@{
-    ray_tracing      = $(if ($RayTracing -eq 'default') { 'default (on)' } else { $RayTracing })
+    ray_tracing      = $RayTracing
     dlss             = $Dlss
     frame_generation = $FrameGen
     pipeline_book    = $PipelineBook
