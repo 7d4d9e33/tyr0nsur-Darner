@@ -2842,10 +2842,10 @@ static HELD_BITS: Bits = Bits::new();
 
 /// Whether `publish_range` uses lock-free `CLEAN_BITS`/`HELD_BITS` + skips
 /// already-published words and `guard()` uses word-level `absent & !held`
-/// (`DARNER_FAST_PUBLISH=0` disables).
+/// (`DARNER_FAST_PUBLISH=1`; off until a run checks that no title write is missed).
 fn fast_publish() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("DARNER_FAST_PUBLISH").is_none_or(|v| v != "0"))
+    *ON.get_or_init(|| crate::switch::on("DARNER_FAST_PUBLISH"))
 }
 
 /// The blocks read-only by our hand, or about to be: set under the guards'
