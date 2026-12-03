@@ -75,6 +75,7 @@ when CONTROLS is KEYBOARD or MOUSE AND KEYBOARD is on, PlayStation buttons when
 CONTROLS is DUALSENSE or `DARNER_PROMPTS=playstation` is set, or with
 `DARNER_PROMPTS=auto` when a PlayStation pad is connected at the start
 ([docs/playstation-prompts.md](docs/playstation-prompts.md)).
+`DARNER_PROMPTS=xbox` keeps the Xbox pictures with mouse and keyboard on.
 Animated hold prompts keep their original icons. A custom mouse-and-keyboard
 bindings file keeps the gamepad pictures.
 
@@ -474,7 +475,7 @@ None of these change performance.
 
 | Action | What it does |
 | --- | --- |
-| **PRELOAD SHADERS (RESTARTS THE GAME)** | Saves, closes the game and builds every shader it knows of before starting again. That can take a while, but afterwards there are far fewer stutters while you play. Press Enter twice to confirm. Shaders are **not** preloaded unless you choose this. |
+| **PRELOAD SHADERS (RESTARTS THE GAME)** | Saves, closes the game and builds every shader it knows of before starting again. That can take a while, but afterwards there are far fewer stutters while you play. Press Enter twice to confirm. Until one preload has finished for your darner.exe, every start opens the preload window first (**Play now** skips it for that start; `DARNER_FIRST_START_PRELOAD=0` turns this off). |
 | **CLEAR SHADER CACHE (RESTARTS THE GAME)** | Deletes the built shaders and starts again. Use it if the picture is broken after an update. Expect stutters until the shaders are built again (or preload them). |
 | **RESET ALL TO PLAY DEFAULTS** | Deletes your saved settings: the defaults return at the next start. Your game saves are kept. |
 | **EXPORT SAVE** | Copies your game save into the `Saves` folder next to the game, as a zip you can share. Your settings are never included. |
@@ -778,7 +779,7 @@ For logs and tests:
 | `DARNER_UPDATE_CHECK` | 0 = off | on | At each start, asks codefloe.com once for the newest release's name (one small request with Windows' curl.exe, 5 s at most; nothing is downloaded and nothing about you is sent). When it is newer than this build, the console and the top of the picture say so and where to get it (fluxer.gg/tvbi7U5D). | None. |
 | `DARNER_CLEAR_SHADERS` | 1 = clear at this start | off (not set) | Deletes the translated shaders and built pipelines before the game starts, so they are made again (settings, saves, logs and the patched game images are kept). Use it if the picture is broken after an update. The F1 menu's restart sets it; it works only as a variable present when darner.exe starts, not from darner-settings.txt. Also in F1: TOOLS > CLEAR SHADER CACHE. | Stutters until shaders are built again (or preloaded). |
 | `DARNER_EARLY_ALL` | 1 = on | off (not set) | Every shader the game creates is built at once, asked for before or not, so the driver's cache holds it for later runs. | Longer start; fewer shader stutters in later runs. |
-| `DARNER_PRELOAD` | 1 = preload at this start | off (not set); the first start of a new darner.exe preloads anyway | Builds every shader and known pipeline before the game starts, so it stutters far less while you play; it can take a long time. The F1 menu's restart sets it; it works only as a variable present when darner.exe starts (or use `darner play --preload`). Also in F1: TOOLS > PRELOAD SHADERS. | Fewer stutters afterwards; a long wait first. |
+| `DARNER_PRELOAD` | 1 = preload at this start | off (not set); a start also preloads, in its window, until one preload of this darner.exe has finished (`DARNER_FIRST_START_PRELOAD=0`: only when asked) | Builds every shader and known pipeline before the game starts, so it stutters far less while you play; it can take a long time. The F1 menu's restart sets it; it works only as a variable present when darner.exe starts (or use `darner play --preload`). Also in F1: TOOLS > PRELOAD SHADERS. | Fewer stutters afterwards; a long wait first. |
 | `DARNER_PRELOAD_JOBS` | a number of threads | not set: all CPU threads for translating, about two thirds of them for building pipelines | How many threads (and pipeline-building processes) a shader preload uses at once. Lower it if the preload makes the PC run out of memory or unusable. | More threads finish the preload sooner but use more RAM and CPU. |
 | `DARNER_AMBIENT_ASIDE` | 1 = on | off (not set) | *Advanced.* The light estimate's shaders are built on a thread of their own and the estimate is left out until they are ready. For first starts with an empty shader cache, where building them held the game long enough to trip its 30-second watchdog. | Not measured. |
 | `DARNER_CHARACTER_WAIT` | 1 = on | off (not set) | *Advanced.* Draws of characters wait for their shader to be built, as full-screen passes do, instead of being skipped once the frame's time is spent. With an empty shader cache a character's body could be missing for seconds. | Frames can be held longer while shaders build. |
@@ -1323,7 +1324,7 @@ For logs and tests:
 | Setting | Values | Default | What it does |
 | --- | --- | --- | --- |
 | `DARNER_MENU_KEY_BINDINGS` | none (not a setting) | not set | The internal name of the KEY BINDINGS button in the F1 menu. It stores nothing; the keys are saved in bindings.ini. |
-| `DARNER_PROMPTS` | playstation, auto | Xbox pictures (not set) | `playstation`: PlayStation button prompts (cross, circle, square, triangle, L1/R1/L2/R2, touchpad) whatever pad is in use, for a PlayStation pad through a remapper. `auto`: PlayStation prompts when a DualSense, DualSense Edge or DualShock 4 is connected at the start (read from the HID device list; nothing is opened). Keyboard prompts (CONTROLS KEYBOARD, MOUSE AND KEYBOARD) come first. CONTROLS DUALSENSE gives PlayStation prompts too. | None. |
+| `DARNER_PROMPTS` | playstation, auto, xbox | Xbox pictures (not set) | `xbox`: the Xbox button pictures even with MOUSE AND KEYBOARD on or CONTROLS KEYBOARD (keys still work). `playstation`: PlayStation button prompts (cross, circle, square, triangle, L1/R1/L2/R2, touchpad) whatever pad is in use, for a PlayStation pad through a remapper. `auto`: PlayStation prompts when a DualSense, DualSense Edge or DualShock 4 is connected at the start (read from the HID device list; nothing is opened). Keyboard prompts (CONTROLS KEYBOARD, MOUSE AND KEYBOARD) come first. CONTROLS DUALSENSE gives PlayStation prompts too. | None. |
 
 </details>
 
