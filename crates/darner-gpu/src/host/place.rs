@@ -893,11 +893,11 @@ impl HostList {
 /// is written again (`HostHeap::keep_ref`): such a one is not given to
 /// another list while the slot may still be read.
 pub(super) fn placed_back(done: Vec<(ID3D12Resource, u64)>) {
-    placed_back_with(done, placed_reuse());
+    placed_back_with(done, placed_reuse(), uav_pool::retire_uavs);
 }
 
 /// [`placed_back`], with [`placed_reuse`] given.
-fn placed_back_with(done: Vec<(ID3D12Resource, u64)>, reuse: bool) {
+fn placed_back_with(done: Vec<(ID3D12Resource, u64)>, reuse: bool, retire: impl FnOnce(Vec<(ID3D12Resource, u64)>)) {
     if done.is_empty() {
         return;
     }
@@ -905,7 +905,7 @@ fn placed_back_with(done: Vec<(ID3D12Resource, u64)>, reuse: bool) {
     PLACED_POOL[0].fetch_add(free.len() as u64, Ordering::Relaxed);
     PLACED_POOL[1].fetch_add(held.len() as u64, Ordering::Relaxed);
     if !reuse {
-        uav_pool::retire_uavs(free);
+        retire(free);
         drop(held);
         return;
     }
@@ -923,7 +923,7 @@ fn placed_back_with(done: Vec<(ID3D12Resource, u64)>, reuse: bool) {
     PLACED_POOL[2].fetch_add(later.len() as u64, Ordering::Relaxed);
     let mut back = free;
     back.extend(later);
-    uav_pool::retire_uavs(back);
+    retire(back);
     drop(overflow);
 }
 
@@ -1037,23 +1037,26 @@ mod tests {
     /// to the pool once the slot lets it go; one no slot shows goes at once.
     #[test]
     fn a_placed_buffer_a_slot_showed_goes_back_once_the_slot_lets_go() {
-        use crate::host::uav_pool::spare_holds;
         use windows::core::Interface;
         let Some(host) = super::host() else {
             return;
         };
+        // What goes back is collected here, not looked for in the shared pool:
+        // other tests take from that pool meanwhile.
         const SIZE: u64 = 64 << 10;
         let shown = host.uav_buffer(SIZE).expect("a buffer");
         let slot = shown.clone();
         let raw = shown.as_raw() as usize;
-        super::placed_back_with(vec![(shown, SIZE)], true);
-        assert!(!spare_holds(raw, SIZE), "kept aside while the slot shows it");
+        let mut first = Vec::new();
+        super::placed_back_with(vec![(shown, SIZE)], true, |out| first.extend(out.iter().map(|(b, _)| b.as_raw() as usize)));
+        assert!(!first.contains(&raw), "kept aside while the slot shows it");
         drop(slot);
         let other = host.uav_buffer(SIZE).expect("a buffer");
         let other_raw = other.as_raw() as usize;
-        super::placed_back_with(vec![(other, SIZE)], true);
-        assert!(spare_holds(other_raw, SIZE), "one no slot shows goes back at once");
-        assert!(spare_holds(raw, SIZE), "the slot let it go: back to the pool");
+        let mut second = Vec::new();
+        super::placed_back_with(vec![(other, SIZE)], true, |out| second.extend(out.iter().map(|(b, _)| b.as_raw() as usize)));
+        assert!(second.contains(&other_raw), "one no slot shows goes back at once");
+        assert!(second.contains(&raw), "the slot let it go: back to the pool");
     }
 
     #[test]
