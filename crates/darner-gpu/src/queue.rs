@@ -554,10 +554,25 @@ fn release_where(force: &dyn Fn(usize) -> bool) {
 /// blocking fence wait that nothing else moves (`crate::fence`). With the
 /// line of [`behind`], its thread runs what the line holds as a present
 /// would have it run.
+/// `DARNER_LINE_FORCE=1`: [`force_held`] has the submission line run what it holds as a
+/// present would (#148: a blocking fence wait nobody meets, with no present to come). Off: not
+/// yet tied to a report, and a forced run can go before a wait that would have been met.
+#[cfg(windows)]
+fn line_force() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("DARNER_LINE_FORCE").is_some_and(|v| v == "1"))
+}
+
 #[cfg(windows)]
 pub(crate) fn force_held() {
     if behind::on() {
-        behind::force();
+        // `DARNER_LINE_FORCE=1` (off, #148): what the line holds goes as before a present.
+        // Otherwise the thread is only woken, as before.
+        if line_force() {
+            behind::force();
+        } else {
+            behind::wake();
+        }
     } else if forces() {
         release_held(true);
     }
