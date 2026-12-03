@@ -359,9 +359,62 @@ const KEPT: &[&str] = &[
     "DARNER_VIEW_START_REMAINDER",
 ];
 
-/// The switch that turns [`auto_switches`] off (`DARNER_AUTO_SWITCHES=0`, in the settings file or
-/// `--set`; a variable in the environment is cleared like any other, [`KEPT`]).
+/// The switch that turns [`auto_switches`] on (`DARNER_AUTO_SWITCHES=1`, in the settings file or
+/// `--set`; a variable in the environment is cleared like any other, [`KEPT`]). Off by default:
+/// the owner's rule (2026-12-03) is that the recommended settings are offered once at the first
+/// start ([`offer_auto_detect`]) and not applied again behind the player's back.
 const AUTO_SWITCHES: &str = "DARNER_AUTO_SWITCHES";
+
+/// The settings-file line that records the one-time offer of auto-detect's picks was made
+/// (answered either way), so it is never asked again.
+const AUTO_OFFERED: &str = "DARNER_MENU_AUTO_OFFERED";
+
+/// Whether the first-start offer is still due: auto-detect never wrote to this file (no
+/// `DARNER_MENU_AUTO` mark) and the offer was not made before.
+fn auto_offer_due(lines: &[(String, String)]) -> bool {
+    darner_hle::rig::auto_mark(lines).is_none() && darner_hle::settings::saved(lines, AUTO_OFFERED).is_none()
+}
+
+/// Offers auto-detect's picks for this PC once, at the first start in `home` from a console
+/// ([`crate::rig::base_once`]: only rows the player has not set). Either answer is recorded
+/// ([`AUTO_OFFERED`]) and the question never comes back; `darner rig --write` or F1's
+/// "run auto-detect again" apply the picks later.
+#[cfg(windows)]
+fn offer_auto_detect(home: &Path) {
+    let file = darner_hle::settings::file_in(home);
+    let lines = darner_hle::settings::read(&file).unwrap_or_default();
+    if !auto_offer_due(&lines) || !std::io::stdin().is_terminal() {
+        return;
+    }
+    let rec = darner_hle::rig::recommend(&darner_hle::rig::detect());
+    println!(
+        "Recommended settings for this PC: preset {} ({}).",
+        rec.preset.to_uppercase(),
+        rec.reasons.join("; ")
+    );
+    print!("Apply them now? Only settings you have not changed are set; this is asked once. [Y/n] ");
+    let _ = std::io::stdout().flush();
+    let mut answer = String::new();
+    let _ = std::io::stdin().read_line(&mut answer);
+    if answer.trim().to_ascii_lowercase().starts_with('n') {
+        println!("Not applied. `darner rig --write` applies them later; F1 changes any setting.");
+    } else {
+        match crate::rig::base_once(home, &rec) {
+            Ok(Some(_)) => println!("{}", darner_hle::rig::summary(&rec)),
+            Ok(None) => {}
+            Err(e) => println!("{e:#}"),
+        }
+    }
+    // A file made here gets this build's settings version, like auto-detect's own write, so the
+    // next start does not ask its one-time question about it.
+    let mut note = vec![(AUTO_OFFERED, "1")];
+    if !file.exists() {
+        note.push(settings_version());
+    }
+    if let Err(e) = darner_hle::settings::write(&file, &note) {
+        println!("could not note the answer in {}: {e}", file.display());
+    }
+}
 
 /// Puts the per-start picks of `darner_gpu::rig::per_start` (play-rig's two rules: the texture
 /// room with frame generation, the pipeline workers by free commit) into `s`, as the lowest layer
@@ -370,14 +423,13 @@ const AUTO_SWITCHES: &str = "DARNER_AUTO_SWITCHES";
 /// settings-version question ([`players_own`]) never sees them. The lines to print: one for each
 /// switch set with its reason, one for each left to the player.
 fn auto_switches(s: &mut BTreeMap<String, String>, menu: &[(String, String)], o: &Play) -> Vec<String> {
-    let off = menu.iter().rev().find(|(k, _)| k == AUTO_SWITCHES).map(|(_, v)| v.as_str());
-    let mut off = s.remove(AUTO_SWITCHES).is_some_and(|v| v.trim() == "0") || off == Some("0");
     let more: Vec<String> = o.more.iter().map(|m| darner_core::renamed::new_names(m)).collect();
-    if more.iter().filter_map(|m| m.split_once('=')).any(|(k, v)| k.trim() == AUTO_SWITCHES && v.trim() == "0") {
-        off = true;
-    }
-    if off {
-        return vec![format!("auto switches off ({AUTO_SWITCHES}=0).")];
+    // The last word wins: --set over the settings file (which `s` already holds).
+    let file = menu.iter().rev().find(|(k, _)| k == AUTO_SWITCHES).map(|(_, v)| v.trim().to_owned());
+    let set = more.iter().rev().filter_map(|m| m.split_once('=')).find(|(k, _)| k.trim() == AUTO_SWITCHES).map(|(_, v)| v.trim().to_owned());
+    let in_s = s.remove(AUTO_SWITCHES).map(|v| v.trim().to_owned());
+    if set.or(in_s).or(file).as_deref() != Some("1") {
+        return Vec::new();
     }
     #[cfg(windows)]
     {
@@ -2273,6 +2325,8 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
     for line in migrate_settings(&menu_file) {
         println!("{line}");
     }
+    #[cfg(windows)]
+    offer_auto_detect(&home);
     let mut menu = parse_menu(&std::fs::read_to_string(&menu_file).unwrap_or_default());
     // Safe start: Shift held while starting leaves the saved picture choices out of this
     // start (the file is not changed), so a choice the PC cannot run (4K with hardware
@@ -3611,32 +3665,44 @@ DARNER_MENU_S_RES=360
         assert!(!s.contains_key("DARNER_PIPELINE_WORKERS") && s.contains_key("DARNER_TEXTURE_ROOM_PERCENT"));
     }
 
-    /// `DARNER_AUTO_SWITCHES=0` (file or `--set`) turns them off and is not passed on; nothing
-    /// here touches the settings file.
+    /// Off unless `DARNER_AUTO_SWITCHES=1` (file or `--set`); the switch is not passed on and
+    /// nothing here touches the settings file.
     #[test]
-    fn auto_switches_opt_out_and_write_nothing() {
+    fn auto_switches_off_by_default_and_write_nothing() {
         let dir = std::env::temp_dir().join(format!("darner-auto-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("darner-settings.txt");
-        let text = "DARNER_AUTO_SWITCHES=0
-DARNER_MENU_DLSS=quality
-";
+        let text = "DARNER_AUTO_SWITCHES=0\r\nDARNER_MENU_DLSS=quality\r\n";
         std::fs::write(&file, text).unwrap();
         let menu = parse_menu(text);
         let (mut s, _) = settings(&options(), &menu, Some(Path::new("x")));
-        assert_eq!(s.get(AUTO_SWITCHES).map(String::as_str), Some("0"));
-        let lines = auto_switches(&mut s, &menu, &options());
+        assert!(auto_switches(&mut s, &menu, &options()).is_empty());
         assert!(!s.contains_key(AUTO_SWITCHES) && !s.contains_key("DARNER_PIPELINE_WORKERS"));
-        assert_eq!(lines.len(), 1, "{lines:?}");
+        // Nothing set: off too.
+        let (mut s, _) = settings(&options(), &[], Some(Path::new("x")));
+        assert!(auto_switches(&mut s, &[], &options()).is_empty());
+        assert!(!s.contains_key("DARNER_PIPELINE_WORKERS") && !s.contains_key("DARNER_TEXTURE_ROOM_PERCENT"));
+        // --set 0 beats a file's 1.
         let mut o = options();
         o.more = vec![format!("{AUTO_SWITCHES}=0")];
-        let (mut s, _) = settings(&o, &[], Some(Path::new("x")));
-        assert_eq!(auto_switches(&mut s, &[], &o).len(), 1);
+        let on = parse_menu("DARNER_AUTO_SWITCHES=1\r\n");
+        let (mut s, _) = settings(&o, &on, Some(Path::new("x")));
+        assert!(auto_switches(&mut s, &on, &o).is_empty());
         assert!(!s.contains_key(AUTO_SWITCHES));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
         let _ = std::fs::remove_dir_all(&dir);
-        // The opt-out is the player's own line for the settings-version question; the picks never are.
+        // The switch is the player's own line for the settings-version question; the picks never are.
         assert!(players_own(AUTO_SWITCHES));
         assert!(!players_own("DARNER_PIPELINE_WORKERS") && !players_own("DARNER_TEXTURE_ROOM_PERCENT"));
+    }
+
+    /// The first-start offer is due once: not after auto-detect wrote, not after it was answered.
+    #[test]
+    fn auto_offer_is_asked_once() {
+        assert!(auto_offer_due(&parse_menu("DARNER_MENU_DLSS=quality\r\n")));
+        assert!(auto_offer_due(&[]));
+        assert!(!auto_offer_due(&parse_menu("DARNER_MENU_AUTO_OFFERED=1\r\n")));
+        assert!(!auto_offer_due(&parse_menu("DARNER_MENU_AUTO=tier=2;DARNER_MENU_PRESET=low\r\n")));
+        assert!(players_own(AUTO_OFFERED));
     }
 }

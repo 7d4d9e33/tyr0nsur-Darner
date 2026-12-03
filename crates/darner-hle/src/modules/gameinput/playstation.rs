@@ -92,14 +92,8 @@ pub(super) mod title_presets {
     use super::{Trigger, encode_multi_position};
 
     /// 10-zone `Strength` curves (`0` = disabled, `1..=8` = resistance level).
-    pub const PISTOL: [u8; 10] = [1, 1, 1, 1, 1, 1, 1, 1, 2, 1];
     pub const RIFLE_SHOTGUN_SNIPER: [u8; 10] = [1, 1, 1, 1, 1, 1, 1, 2, 2, 1];
-    pub const HEAVY_WEAPON: [u8; 10] = [1, 1, 1, 1, 1, 1, 1, 3, 3, 1];
-    pub const VEH_BRAKE_LIGHT: [u8; 10] = [0, 0, 0, 0, 0, 2, 3, 2, 1, 1];
-    pub const VEH_BRAKE_MEDIUM: [u8; 10] = [0, 0, 0, 0, 2, 3, 3, 3, 2, 2];
     pub const VEH_BRAKE_HEAVY: [u8; 10] = [0, 0, 0, 2, 3, 5, 5, 3, 2, 2];
-    pub const BIKE_PEDAL: [u8; 10] = [2, 3, 3, 3, 2, 2, 2, 2, 1, 1];
-    pub const GRAPPLE: [u8; 10] = [2; 10];
 
     /// Lightbar RGB colors from `<Category>lightEffects</Category>`.
     pub const LIGHTBAR_MAGENTA: [u8; 3] = [0xF3, 0x30, 0xD9];
@@ -109,23 +103,6 @@ pub(super) mod title_presets {
 
     pub fn resistance(strengths: [u8; 10]) -> Trigger {
         encode_multi_position(0x21, strengths, 0)
-    }
-
-    pub fn hard_wall(start_zone: usize) -> Trigger {
-        let mut s = [0u8; 10];
-        for z in start_zone.min(9)..10 {
-            s[z] = 8;
-        }
-        encode_multi_position(0x21, s, 0)
-    }
-
-    pub fn vibration(start_zone: usize, amplitude: u8, frequency_hz: u8) -> Trigger {
-        let mut s = [0u8; 10];
-        let amp = amplitude.clamp(1, 8);
-        for z in start_zone.min(9)..10 {
-            s[z] = amp;
-        }
-        encode_multi_position(0x26, s, frequency_hz)
     }
 }
 
@@ -720,6 +697,7 @@ fn crc32(parts: &[&[u8]]) -> u32 {
 /// as long as the device's longest output report (`length`, 547 bytes for
 /// these pads over Bluetooth), so the report is padded with zeros to that
 /// after the CRC, which stays at 74.
+#[cfg(test)]
 pub(super) fn rumble_report(
     pad: Sony,
     bluetooth: bool,
@@ -790,16 +768,16 @@ pub(super) fn rumble_report_with_lightbar(
             r[common] |= 0x08;
             r[common + 21..common + 32].copy_from_slice(&triggers.left);
         }
-        if let Some([red, green, blue]) = lightbar {
-            if r.len() > common + 46 {
-                // DS_OUTPUT_VALID_FLAG1_LIGHTBAR_CONTROL_ENABLE (0x04)
-                r[common + 1] |= 0x04;
-                r[common + 38] |= 0x02; // lightbar setup enable
-                r[common + 41] = 0x02;  // enable LEDs immediately
-                r[common + 44] = red;
-                r[common + 45] = green;
-                r[common + 46] = blue;
-            }
+        if let Some([red, green, blue]) = lightbar
+            && r.len() > common + 46
+        {
+            // DS_OUTPUT_VALID_FLAG1_LIGHTBAR_CONTROL_ENABLE (0x04)
+            r[common + 1] |= 0x04;
+            r[common + 38] |= 0x02; // lightbar setup enable
+            r[common + 41] = 0x02; // enable LEDs immediately
+            r[common + 44] = red;
+            r[common + 45] = green;
+            r[common + 46] = blue;
         }
     }
     if bluetooth {
@@ -923,8 +901,8 @@ mod host {
     use windows_sys::Win32::System::Threading::CreateEventW;
 
     use super::{
-        DONGLE, PadState, SONY, Sony, Triggers, dongle_empty, mac, parse, rumble_report, serial_mac,
-        triggers,
+        DONGLE, PadState, SONY, Sony, Triggers, configured_lightbar, dongle_empty, mac, parse,
+        resolve_trigger_transition, rumble_report_with_lightbar, serial_mac, triggers,
     };
 
     /// How often to look for newly connected pads.
@@ -1818,7 +1796,7 @@ mod tests {
 
     #[test]
     fn title_presets_encode_multi_position_and_lightbar() {
-        let pistol = title_presets::resistance(title_presets::PISTOL);
+        let pistol = title_presets::resistance([1, 1, 1, 1, 1, 1, 1, 1, 2, 1]);
         assert_eq!(pistol[0], 0x21);
         assert_eq!(&pistol[1..3], &[0xFF, 0x03]);
         // Zone 8 has strength 2 (encoded 1), others have strength 1 (encoded 0).
