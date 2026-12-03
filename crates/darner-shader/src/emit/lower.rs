@@ -1403,6 +1403,13 @@ pub(super) fn code_table_after() -> bool {
     *ON.get_or_init(|| std::env::var_os("DARNER_CODE_TABLE_AFTER").is_some_and(|v| v == "1"))
 }
 
+/// Whether an isolated, non-returning LDS add in one console wave may run on host waves of 32
+/// (`DARNER_LDS_ISOLATED_ADD=1`; off by default until a run checks the picture, #187).
+pub(super) fn lds_isolated_add() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("DARNER_LDS_ISOLATED_ADD").is_some_and(|v| v == "1"))
+}
+
 /// A loop closed by a plain jump can return from an individual lane at the iteration limit.
 pub(super) fn may_return_at_loop_limit(p: &Program, st: &Structured) -> bool {
     let order = crate::ir::reverse_postorder(&p.blocks);
@@ -1571,7 +1578,7 @@ impl<'a> Lower<'a> {
                         if !lds_ok {
                             let schedule = super::lds::Scheduling {
                                 unordered: &lds_no_meeting,
-                                allow_isolated_add: !rq.is_active() && !LOCAL_WAVES.get(),
+                                allow_isolated_add: lds_isolated_add() && !rq.is_active() && !LOCAL_WAVES.get(),
                             };
                             match lds_analyze(p, x.st, x.io, x.res, cs, &all, schedule) {
                                 Ok(meet) => {
