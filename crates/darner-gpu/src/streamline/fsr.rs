@@ -15,8 +15,10 @@
 //! Anything missing (the folder, a signature, the swap chain) leaves our plain
 //! present as it was, with a warning in the log. Like DLSS Frame Generation,
 //! it needs the line of submissions (`DARNER_THIN=1` or
-//! `DARNER_ASYNC_SUBMIT=1`), and the title's upscaling has to run (its own
-//! FidelityFX at the Series S sizes, or DLSS).
+//! `DARNER_ASYNC_SUBMIT=1`), except with the PC FidelityFX upscaler, which
+//! copies depth and motion vectors at the upscaling without the line; and
+//! the title's upscaling has to run (its own FidelityFX at the Series S
+//! sizes, DLSS, or the PC FidelityFX upscaler).
 
 use std::ffi::{CStr, c_void};
 use std::path::{Path, PathBuf};
@@ -766,7 +768,7 @@ unsafe extern "C" fn generate(params: *mut Header, user: *mut c_void) -> u32 {
     code
 }
 
-/// Into `list` (the last list before our Present, on the same queue): with a
+/// Into `host_list` (the last list before our Present, on the same queue): with a
 /// fresh upscaling, the frame's prepare dispatch from its depth and motion
 /// vectors, and the frame's configuration (frame generation on or off), for
 /// the back buffer of `size` and `format`.
@@ -784,13 +786,14 @@ unsafe extern "C" fn generate(params: *mut Header, user: *mut c_void) -> u32 {
 pub(crate) fn before_present(
     device: &ID3D12Device,
     swap_chain: &IDXGISwapChain3,
-    list: &ID3D12GraphicsCommandList,
+    host_list: &crate::host::HostList,
     size: [u32; 2],
     format: DXGI_FORMAT,
     base: (&ID3D12Resource, u32),
     two_planes: bool,
     _video: bool,
 ) {
+    let list = &host_list.list;
     // Always generate: no movie retire, no held-off presents.
     let video = false;
     if !SWAP_CHAIN.load(Acquire) {
@@ -832,18 +835,19 @@ pub(crate) fn before_present(
         }
     }
     // The textures' states are those the submissions before this present
-    // left: only the line of submissions orders the two.
+    // left: only the line of submissions orders the two. Without it, the
+    // copies made at the upscaling are read instead (their state is ours).
     let line = crate::queue::line_on() || super::CHECKING.load(Relaxed);
     if !line {
-        once!(warn, "FSR 3 frame generation: the line of submissions did not start; frame generation stays off");
+        once!(info, "FSR 3 frame generation: no line of submissions; it reads copies of depth and motion vectors made at the upscaling");
     }
-    if video && line && super::framegen_wanted() != 0 {
+    if video && super::framegen_wanted() != 0 {
         once!(info, "FSR 3 frame generation: held off for a movie plane letterbox");
     }
-    let wanted = super::framegen_wanted() != 0 && line && !video && !crate::frame::pause_idle_active();
+    let wanted = super::framegen_wanted() != 0 && !video && !crate::frame::pause_idle_active();
     // Take the newest inputs even while held off: leaving them queued would
     // let the first present after the movie generate from stale movie frames.
-    let mut fresh = super::fresh_inputs().filter(|_| wanted);
+    let mut fresh = super::fresh_inputs().filter(|inputs| wanted && (line || inputs.snapshot.is_some()));
     if live.ml.is_some() {
         if let Some(inputs) = &fresh {
             once!(info, pose = inputs.pose.is_some(), view_space_to_meters = inputs.view_space_to_meters,
@@ -946,6 +950,9 @@ pub(crate) fn before_present(
         let code = unsafe { (ffx.dispatch)(&mut **context, (&raw mut prepare).cast()) };
         if code == OK {
             prepared = true;
+            if let Some(snapshot) = &inputs.snapshot {
+                host_list.keep_fg_snapshot(snapshot.clone());
+            }
             once!(
                 info,
                 render = ?camera.render,
