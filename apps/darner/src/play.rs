@@ -383,6 +383,16 @@ const AUTO_SWITCHES: &str = "DARNER_AUTO_SWITCHES";
 /// (answered either way), so it is never asked again.
 const AUTO_OFFERED: &str = "DARNER_MENU_AUTO_OFFERED";
 
+/// Whether the player can be asked a question here: what they type comes from a console, and
+/// what we print goes straight to one. A launcher that reads our output line by line
+/// (`Play-MyRig.cmd`, `scripts\play-rig.ps1`) shows a question that ends without a new line
+/// only when something else ends the line, so the start waited, unseen, for an answer (the
+/// first-start offer of auto-detect's picks, 2026-12-03). Not asked, each question's own
+/// no-console path runs.
+fn can_ask() -> bool {
+    std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
+}
+
 /// Whether the first-start offer is still due: auto-detect never wrote to this file (no
 /// `DARNER_MENU_AUTO` mark) and the offer was not made before.
 fn auto_offer_due(lines: &[(String, String)]) -> bool {
@@ -397,7 +407,7 @@ fn auto_offer_due(lines: &[(String, String)]) -> bool {
 fn offer_auto_detect(home: &Path) {
     let file = darner_hle::settings::file_in(home);
     let lines = darner_hle::settings::read(&file).unwrap_or_default();
-    if !auto_offer_due(&lines) || !std::io::stdin().is_terminal() {
+    if !auto_offer_due(&lines) || !can_ask() {
         return;
     }
     let rec = darner_hle::rig::recommend(&darner_hle::rig::detect());
@@ -1624,7 +1634,7 @@ fn offer_dlss(picked: bool) {
         return;
     }
     let declined = to.join("declined");
-    if declined.exists() || !std::io::stdin().is_terminal() {
+    if declined.exists() || !can_ask() {
         println!("{}", tr("play.dlss.missing"));
         return;
     }
@@ -1668,7 +1678,7 @@ pub(crate) fn get_fsr() -> Result<()> {
 fn offer_fsr(card: &str) {
     let Ok(to) = amd_home() else { return };
     let declined = to.join("declined");
-    if declined.exists() || !std::io::stdin().is_terminal() {
+    if declined.exists() || !can_ask() {
         println!("{}", tr("play.fsr.missing"));
         return;
     }
@@ -1823,7 +1833,7 @@ pub(crate) fn get_mfg() -> Result<()> {
 fn offer_mfg(card: &str, menu_file: &Path) -> bool {
     let Ok(to) = mfg_home() else { return false };
     let declined = to.join("declined");
-    if declined.exists() || !std::io::stdin().is_terminal() {
+    if declined.exists() || !can_ask() {
         return false;
     }
     println!("This card ({card}) runs DLSS, but NVIDIA's DLSS frame generation only on RTX 40 and later.");
@@ -2113,7 +2123,7 @@ fn check_shader_model() -> Result<()> {
         }
         println!("It is Microsoft's own, under Microsoft's licence, from nuget.org (about 22 MB, once),");
         println!("and goes into {}.", to.display());
-        let yes = if std::io::stdin().is_terminal() {
+        let yes = if can_ask() {
             print!("{}", tr("play.download_single"));
             let _ = std::io::stdout().flush();
             let mut answer = String::new();
