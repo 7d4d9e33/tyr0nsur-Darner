@@ -1344,15 +1344,19 @@ pub(crate) fn log_removal_context() {
 /// making: `(faulting address, breadcrumbs)`. The faulting address in every
 /// build (it costs next to nothing); breadcrumbs (which list stopped, at
 /// which command) with the diagnostics switches, and with hardware ray
-/// tracing (`DARNER_HW_RT=1`), whose device losses name nothing otherwise.
+/// tracing (`DARNER_HW_RT=1`, whose device losses name nothing otherwise)
+/// when asked for with `DARNER_D3D12_DRED=1` or `light`, in any build: on
+/// an RTX 2080 Ti they took the card from 49 to 134 ms a frame.
 /// `DARNER_D3D12_DRED=0`: none.
 pub(crate) fn dred_kept() -> (bool, bool) {
     static KEPT: OnceLock<(bool, bool)> = OnceLock::new();
     *KEPT.get_or_init(|| {
-        if std::env::var_os("DARNER_D3D12_DRED").is_some_and(|v| v == "0") {
+        let asked = std::env::var_os("DARNER_D3D12_DRED");
+        if asked.as_ref().is_some_and(|v| v == "0") {
             return (false, false);
         }
-        (true, dred_on() || dred_light() || crate::hwrt::requested())
+        let rt_crumbs = asked.is_some_and(|v| v == "1" || v == "light") && crate::hwrt::requested();
+        (true, dred_on() || dred_light() || rt_crumbs)
     })
 }
 
