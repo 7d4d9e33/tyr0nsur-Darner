@@ -117,6 +117,34 @@ pub(crate) fn active() -> bool {
     requested() && manager().is_some()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mode {
+    Off,
+    Software,
+    Hardware,
+}
+
+impl Mode {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Off => "OFF",
+            Self::Software => "SOFTWARE",
+            Self::Hardware => "HARDWARE",
+        }
+    }
+}
+
+/// The running mode for the F1 and F3 overlays, once the host device exists.
+pub(crate) fn active_mode() -> Mode {
+    if active() {
+        Mode::Hardware
+    } else if std::env::var_os("DARNER_BVH_BUILDER").is_some_and(|v| v == "1") {
+        Mode::Software
+    } else {
+        Mode::Off
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Xbox GDK / D3D12 DXR ABI structs (verified against XboxBvhBuilder.dll)
 // ---------------------------------------------------------------------------

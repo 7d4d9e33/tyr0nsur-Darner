@@ -1896,7 +1896,7 @@ impl Menu {
 
     /// What the box shows now ([`View`]).
     fn view(&self) -> View {
-        self.view_with_streamline(std::env::var_os("DARNER_STREAMLINE_DIR").is_some())
+        self.view_with(std::env::var_os("DARNER_STREAMLINE_DIR").is_some(), crate::hwrt::active_mode)
     }
 
     #[cfg(test)]
@@ -1906,10 +1906,10 @@ impl Menu {
 
     #[cfg(test)]
     fn lines_with_streamline(&self, streamline_configured: bool) -> Vec<String> {
-        self.view_with_streamline(streamline_configured).lines()
+        self.view_with(streamline_configured, crate::hwrt::active_mode).lines()
     }
 
-    fn view_with_streamline(&self, streamline_configured: bool) -> View {
+    fn view_with(&self, streamline_configured: bool, ray_mode: impl Fn() -> crate::hwrt::Mode) -> View {
         if self.picking {
             return self.pick_view();
         }
@@ -1930,10 +1930,18 @@ impl Menu {
                 if let Some(item) = ITEMS.get(row) {
                     let value = &self.values[row];
                     let pick = self.preset_pick.as_ref().filter(|_| item.var == PRESET);
-                    let shown = match pick {
+                    let mut shown = match pick {
                         Some(pick) => format!("{} (ENTER)", shown_value(item, pick)),
                         None => shown_value(item, value),
                     };
+                    if item.var == RT {
+                        // Keep the editable choice for the next start. The launcher can
+                        // promote SOFTWARE to DXR, and a pending edit can differ as well.
+                        let running = ray_mode().label();
+                        if shown != running {
+                            shown = format!("{shown} (NOW: {running})");
+                        }
+                    }
                     let mark = if item.var == PAGE {
                         ""
                     } else if *value != self.started[row] { if live(item) { "*LIVE" } else { "*" } } else if live(item) { "LIVE" } else { "" };
@@ -3998,6 +4006,37 @@ mod tests {
             binds: None,
             backbuffer: (1920, 1080),
             last_cursor: None, preset_pick: None,
+        }
+    }
+
+    #[test]
+    fn ray_tracing_row_shows_the_running_mode_alongside_the_saved_or_pending_choice() {
+        use crate::hwrt::Mode;
+
+        let mut menu = blank_menu();
+        let row = ITEMS.iter().position(|item| item.var == RT).unwrap();
+        menu.at = row;
+        "software".clone_into(&mut menu.started[row]);
+        "software".clone_into(&mut menu.launched[row]);
+        let mut measure = Measure::new();
+        for (choice, running, expected, mark) in [
+            ("software", Mode::Hardware, "SOFTWARE (NOW: HARDWARE)", ""),
+            ("software", Mode::Software, "SOFTWARE", ""),
+            ("off", Mode::Hardware, "OFF (NOW: HARDWARE)", "*"),
+            ("hardware", Mode::Off, "HARDWARE (NOW: OFF)", "*"),
+            ("hardware", Mode::Software, "HARDWARE (NOW: SOFTWARE)", "*"),
+        ] {
+            choice.clone_into(&mut menu.values[row]);
+            let view = menu.view_with(false, || running);
+            assert!(matches!(
+                &view.rows[view.picked.unwrap()],
+                Row::Setting { label: "RAY TRACING", value, mark: shown_mark, .. }
+                    if value == expected && *shown_mark == mark
+            ));
+            assert_eq!(menu.value(RT), choice);
+            for scale in SCALES {
+                assert_fits(&view, &Layout::new(scale), &mut measure);
+            }
         }
     }
 
