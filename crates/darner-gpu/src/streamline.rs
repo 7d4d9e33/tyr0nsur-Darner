@@ -2882,7 +2882,7 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>, video: bool) -> Opt
         set_reflex(functions, wanted != 0);
         calls.reflex_on = wanted != 0;
     }
-    let on = on && wanted != 0;
+    let on = on && wanted != 0 && !crate::frame::pause_idle_active();
     let times = if on { wanted } else { 0 };
     if on != calls.framegen_on || times != calls.framegen_times {
         let mut options = abi::DlssgOptions::new(if on { abi::DLSSG_ON } else { abi::DLSSG_OFF });

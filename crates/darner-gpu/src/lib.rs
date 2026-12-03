@@ -290,6 +290,8 @@ pub mod memcalls;
 #[cfg(windows)]
 mod pairmiss;
 #[cfg(windows)]
+pub mod stream_retire;
+#[cfg(windows)]
 mod shadow;
 #[cfg(windows)]
 mod tiles;

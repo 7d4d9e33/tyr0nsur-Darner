@@ -204,15 +204,21 @@ pub(super) fn own_wait(mapped: bool, started: Instant) -> bool {
 }
 
 /// The lane of a scratch chunk a list asks for: `size` bytes, write-back with `wb`, in shared
-/// memory with `shared`. `None` where none is made ahead: off, another size, or not the kind
-/// the lane makes (an upload that asks for write-combined memory where scratch is write-back).
-pub(super) fn chunk_lane(host: &Host, size: u64, wb: bool, shared: bool) -> Option<usize> {
+/// memory with `shared`, or CPU-mapped card memory (`GPU_UPLOAD`) with `card_ok`. `None` where
+/// none is made ahead: off, another size, or not the kind the lane makes (an upload that asks
+/// for write-combined PC memory where scratch is write-back or BAR card memory).
+pub(super) fn chunk_lane(host: &Host, size: u64, wb: bool, shared: bool, card_ok: bool) -> Option<usize> {
     if !on() {
         return None;
     }
     let kind = if shared {
         Kind::Shared
-    } else if wb == scratch_wb(host) {
+    } else if card_ok {
+        if !scratch_card(host) {
+            return None;
+        }
+        Kind::Scratch
+    } else if !scratch_card(host) && wb == scratch_wb(host) {
         Kind::Scratch
     } else {
         return None;
@@ -375,8 +381,9 @@ fn step(host: &Host, retry: &mut [Option<Instant>; LANES.len()]) -> bool {
                 back.is_none()
             }),
             Kind::Scratch | Kind::Shared => {
+                let card = kind == Kind::Scratch && scratch_card(host);
                 let wb = kind == Kind::Scratch && scratch_wb(host);
-                new_chunk(host, size, wb, kind == Kind::Shared).map(|chunk| {
+                new_chunk(host, size, wb, kind == Kind::Shared, card).map(|chunk| {
                     let back = CHUNKS.lock().unwrap_or_else(|e| e.into_inner())[i].give(chunk);
                     back.is_none()
                 })
@@ -534,7 +541,7 @@ mod tests {
     fn off_no_lane_serves() {
         assert!(!card_lane(crate::ahead::SIZE));
         if let Some(host) = host() {
-            assert_eq!(chunk_lane(host, SCRATCH_CHUNK, scratch_wb(host), false), None);
+            assert_eq!(chunk_lane(host, SCRATCH_CHUNK, scratch_wb(host), false, scratch_card(host)), None);
         }
     }
 
