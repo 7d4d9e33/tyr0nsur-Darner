@@ -780,11 +780,14 @@ pub(super) use analysis::wave64_why_reasons;
 /// `DARNER_LEGACY_FINITE`: the values a legacy multiply takes as numbers and no infinities
 /// ([`super::bitcode::opt`]'s `assumed_finite`): 1 constant buffer reads, 2 texture reads, 4 buffer
 /// reads, 8 sums, products, selects, minima and maxima of such values, 16 a loop's phi of them.
-/// Default 31 (all of them); `0` proves each one. On an RTX 2080 Ti (boat scene, 2026-12-02) 31
-/// took 1.5 ms of the 3.9 ms the zero guards cost a frame, picture unchanged.
+/// Default 0: each one is proved. 31 (all of them) took 1.5 ms of the 3.9 ms the zero guards cost
+/// a frame on an RTX 2080 Ti (boat scene, 2026-12-02), but a test of PR #76 on an RTX 5090 showed
+/// dark speckled blotches on roads at sunset with 31 that were gone with 0, so 31 stays opt-in
+/// until the value that is not finite is found. It only acts where the legacy products are
+/// guarded (`host_rdna`: AMD RDNA cards, or `DARNER_HOST_RDNA=1`).
 fn legacy_finite() -> u32 {
     static BITS: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *BITS.get_or_init(|| std::env::var("DARNER_LEGACY_FINITE").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(31) & 31)
+    *BITS.get_or_init(|| std::env::var("DARNER_LEGACY_FINITE").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0) & 31)
 }
 use analysis::{
     UavOrder, all_lane_blocks_of, every_thread_blocks, lane_constant_masks, lane_uniform,
