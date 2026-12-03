@@ -479,7 +479,7 @@ None of these change performance.
 | **RESET ALL TO PLAY DEFAULTS** | Deletes your saved settings: the defaults return at the next start. Your game saves are kept. |
 | **EXPORT SAVE** | Copies your game save into the `Saves` folder next to the game, as a zip you can share. Your settings are never included. |
 | **IMPORT SAVE** | Loads a save from that `Saves` folder. |
-| **AUTO-DETECT: RUN AGAIN** | Picks settings for this PC again (from its video memory, card, memory and monitor) and saves them at once, then lists each change, old -> new, marking which old values were yours. **UNDO** in that list puts your old settings back, until you leave the list or close F1. Most changes apply at the next start (SAVE AND RESTART NOW). It runs only when you pick it, so no switch turns it on. While this row is picked, the note under the box says whether your settings are still as auto-detect set them. |
+| **AUTO-DETECT: RUN AGAIN** | Picks settings for this PC again (from its video memory, card, memory and monitor) and saves them at once, then lists **UNDO** first, then each change, old -> new (amber: your own value was replaced), a one-line summary of what it found and BACK last. **UNDO** puts your old settings back, until you leave the list or close F1. Most changes apply at the next start (SAVE AND RESTART NOW). It runs only when you pick it, so no switch turns it on. While this row is picked, the note under the box says whether your settings are still as auto-detect set them. |
 
 These rows are on every page:
 

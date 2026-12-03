@@ -297,6 +297,8 @@ pub struct Recommendation {
     /// The budget, in MB, and whether Windows gave it (else estimated).
     pub budget_mb: u64,
     pub budget_known: bool,
+    /// The card's RTX generation (20, 30, 40, 50), when it is an RTX card.
+    pub rtx_series: Option<u32>,
     /// The F1 preset the tier starts from.
     pub base: &'static str,
     /// What F1's PRESETS shows: `base`, or `custom` when a row of it was changed.
@@ -590,6 +592,7 @@ pub fn recommend(hw: &Hardware) -> Recommendation {
         budget_tier,
         budget_mb,
         budget_known,
+        rtx_series: rtx.map(|(series, _)| series),
         base,
         preset,
         settings: all,
@@ -746,6 +749,13 @@ pub fn summary(rec: &Recommendation) -> String {
         rec.preset.to_uppercase(),
         rec.reasons.join("; ")
     )
+}
+
+/// The same as one short line for F1's box, without the reasons (`darner rig` has those):
+/// "Preset low for 7.2 GB video memory, RTX 20 series".
+pub fn short_summary(rec: &Recommendation) -> String {
+    let card = rec.rtx_series.map_or_else(String::new, |s| format!(", RTX {s} series"));
+    format!("Preset {} for {} video memory{card}", rec.preset, gb(rec.budget_mb))
 }
 
 /// What [`apply`] did.
@@ -1538,6 +1548,8 @@ DARNER_PANEL=1
         ));
         assert!(summary(&rec).starts_with("Auto-detected base settings for your PC: tier 1"));
         assert!(summary(&rec).ends_with("You can change any of them, or run auto-detect again."));
+        // F1's one line: no tier, no reasons, no jargon.
+        assert_eq!(short_summary(&rec), format!("Preset {} for 7.2 GB video memory, RTX 20 series", rec.preset));
     }
 
     /// Resizable BAR from Vulkan's memory types: a CPU-writable video memory heap over 256 MB
