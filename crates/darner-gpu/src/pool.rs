@@ -2105,9 +2105,19 @@ fn where_the_card_reads(heap: &ID3D12Heap, texture: &ID3D12Resource, piece: Piec
     let Some(base) = crate::book::address(texture) else { return };
     let Some(seen) = base.checked_sub(piece.start) else { return };
     let raw = heap.as_raw() as usize;
+    // SAFETY: plain query of a live heap.
+    let heap_len = unsafe { heap.GetDesc() }.SizeInBytes;
     let block = {
         let mut blocks = BLOCKS.lock().unwrap_or_else(|e| e.into_inner());
         match blocks.iter_mut().find(|b| b.0 == raw) {
+            // A block's estimate can only lie within the heap's length of what
+            // this texture shows: further off, it is an earlier heap's that had
+            // the same address (released, and a new one made there; #31 read
+            // a texture 93 GB into its 1.4 MB piece). Started over from this one.
+            Some(b) if seen.saturating_sub(b.1) >= heap_len => {
+                b.1 = seen;
+                b.1
+            }
             Some(b) => {
                 b.1 = b.1.min(seen);
                 b.1
