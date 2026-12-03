@@ -1055,7 +1055,10 @@ fn ask_reset(gone: &[String]) -> bool {
 fn parse_menu(text: &str) -> Vec<(String, String)> {
     text.lines()
         .filter_map(|l| l.split_once('='))
-        .map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()))
+        // Quote marks around a value, or one left at its end, are not part of it: lines copied
+        // from a chat came as `DARNER_X="1"`, and `DARNER_HEAP_TWIN=0'` turned the switch to
+        // an unknown value with nothing said (linze07, 2026-12-03).
+        .map(|(k, v)| (k.trim().to_owned(), v.trim().trim_matches(['"', '\'', '`']).trim().to_owned()))
         .filter(|(k, _)| {
             k.starts_with("DARNER_") && k.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
         })
@@ -3079,6 +3082,16 @@ DARNER_MENU_ULTRA=1
         o.framegen_ready = true;
         let (s, _) = settings(&o, &[], None);
         assert!(!s.contains_key("DARNER_FSR_FRAMEGEN") && !s.contains_key("DARNER_FRAMEGEN_X"));
+    }
+
+    #[test]
+    fn quote_marks_around_a_settings_value_are_not_part_of_it() {
+        let quoted = parse_menu("DARNER_HEAP_TWIN=0'\nDARNER_A=\"1\"\nDARNER_B=`x y`\nDARNER_C=C:\\a b\n");
+        assert_eq!(
+            quoted,
+            [("DARNER_HEAP_TWIN", "0"), ("DARNER_A", "1"), ("DARNER_B", "x y"), ("DARNER_C", "C:\\a b")]
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        );
     }
 
     #[test]
