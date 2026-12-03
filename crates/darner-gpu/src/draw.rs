@@ -2934,8 +2934,7 @@ impl State {
     /// What draws and dispatches share: heaps, our root signature, the
     /// pipeline, and per stage the user data, root views and the
     /// descriptors its tables hold.
-    /// False if the draw or dispatch must not run: a root SRV it reads
-    /// could not be given a view.
+    /// False if a required heap or root SRV is unavailable.
     pub(crate) fn bind(&mut self, list: &HostList, p: &HostPipeline, compute: bool) -> bool {
         #[cfg(feature = "diagnostics")]
         let _face = crate::facewatch::binding(p);
@@ -3000,22 +2999,15 @@ impl State {
             if sampler_heap.is_none() {
                 sampler_heap = crate::host::host().and_then(|h| h.fallback_sampler_heap().cloned());
             }
-            let mut heaps: [Option<ID3D12DescriptorHeap>; 2] = [None, None];
-            let mut n_heaps = 0;
-            if let Some(h) = view_heap {
-                list.keep(&h);
-                heaps[n_heaps] = Some(h);
-                n_heaps += 1;
-            }
-            if let Some(h) = sampler_heap {
-                list.keep(&h);
-                heaps[n_heaps] = Some(h);
-                n_heaps += 1;
-            }
-            if n_heaps > 0 {
-                // SAFETY: an open list and shader-visible heaps.
-                unsafe { l.SetDescriptorHeaps(&heaps[..n_heaps]) };
-            }
+            let (Some(view), Some(sampler)) = (view_heap, sampler_heap) else {
+                self.host_heaps_set = false;
+                once!("descriptor heap unavailable; skipping draw or dispatch until both heaps can be bound");
+                return false;
+            };
+            list.keep(&view);
+            list.keep(&sampler);
+            // SAFETY: an open list, with both shader-visible heaps ready.
+            unsafe { l.SetDescriptorHeaps(&[Some(view), Some(sampler)]) };
             self.host_heaps = self.heaps;
             self.host_heaps_set = true;
             self.host_roots = [0; 2];
@@ -5487,19 +5479,26 @@ impl State {
             .unwrap_or(u32::MAX)
     }
 
-    /// Whether this dispatch of `p` is the reflections' miss program for opaque surfaces, which
-    /// is left out (`DARNER_RAYMISS_KEEP=1`: run, as before). Without the ray-tracing structures
-    /// nearly every ray the screen-space march does not resolve reaches it, and it gives each the
-    /// sky's light: on floors seen at a grazing angle, a white grain the title's denoiser cannot
-    /// smooth (play session 2026-11-27, the house's parquet). Left out, those rays keep what the
-    /// screen-space passes found. The transparent layer's runs: left out too, glass reflections
-    /// formed in squares and slow shapes (RTX 5060 Ti, 2026-12-01). Water's are kept: without
-    /// them its reflections hold earlier frames' bytes.
+    /// Whether this dispatch of `p` is the reflections' miss program for opaque surfaces, left
+    /// out when the title's rays find nothing to hit: ray tracing off (no structure builder, no
+    /// hardware ray tracing, [`crate::pipeline::rays_found`]). Then nearly every ray the
+    /// screen-space march does not resolve reaches it, and it gives each the sky's light: on
+    /// floors seen at a grazing angle, a white grain the title's denoiser cannot smooth (play
+    /// session 2026-11-27, the house's parquet), and tunnels lit as if open to the sky (#113).
+    /// Left out, those rays keep what the screen-space passes found. The transparent layer's
+    /// runs: left out too, glass reflections formed in squares and slow shapes (RTX 5060 Ti,
+    /// 2026-12-01). Water's are kept: without them its reflections hold earlier frames' bytes.
+    ///
+    /// With ray tracing on (software or hardware), a ray that reaches it missed for real: it
+    /// runs, so windows and glass that face the sky show the sky, not black (RTX 2080 Ti,
+    /// 2026-12-02). `DARNER_RAYMISS_KEEP=1` runs it always, `0` never.
     fn sky_miss_left_out(&self, p: &HostPipeline) -> bool {
-        static KEEP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        !*KEEP.get_or_init(|| crate::switch::on("DARNER_RAYMISS_KEEP"))
-            && p.stages.first().and_then(|s| s.shader.ambient) == Some(crate::ambient::Role::Miss)
+        static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+        p.stages.first().and_then(|s| s.shader.ambient) == Some(crate::ambient::Role::Miss)
             && self.miss_layer(p) == crate::ambient::MISS_OPAQUE
+            && !ASKED
+                .get_or_init(|| std::env::var_os("DARNER_RAYMISS_KEEP").map(|v| v != "0"))
+                .unwrap_or_else(crate::pipeline::rays_found)
     }
 
     /// The stand-in for the indirect light after a dispatch of `p`
@@ -7355,7 +7354,7 @@ impl State {
             return false;
         };
         if kind == DISPATCH && self.sky_miss_left_out(p) {
-            once!("reflections' miss program left out for opaque surfaces (DARNER_RAYMISS_KEEP=1 runs it)");
+            once!("reflections' miss program left out for opaque surfaces: ray tracing off or DARNER_RAYMISS_KEEP=0 (=1 runs it)");
             return false;
         }
         // Indirect rectangles (the title's tiled lighting, 256
