@@ -3178,10 +3178,8 @@ pub(crate) fn framegen_reading() -> FramegenReading {
     if fsr::shown_per_frame().is_some() {
         return FramegenReading::Fsr(fsr::generator_version());
     }
-    if fsr::hdr_refused() {
-        return FramegenReading::FsrOffHdr;
-    }
     match FG_PER.load(Relaxed) {
+        FG_DISABLED if fsr::hdr_refused() => FramegenReading::FsrOffHdr,
         FG_DISABLED => FramegenReading::Off,
         FG_AWAITING_SAMPLE => FramegenReading::Dlss(None),
         count => FramegenReading::Dlss(Some(count as u32)),
