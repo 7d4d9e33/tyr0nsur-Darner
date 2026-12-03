@@ -4550,6 +4550,22 @@ pub fn build_single(
 }
 
 /// `XboxBvhBuilder::RehydrateRaytracingAccelerationStructureBatched2X` (and `BatchedX`).
+/// Whether the title's rehydrated (console-built, static) BLASes are built
+/// (`DARNER_HW_RT_REHYDRATE=0`: left out, their instances masked, so static
+/// geometry is missing from ray-traced reflections and shadows). A test: a
+/// 4090 hung within 1-2 min with hardware RT in four runs, frame generation
+/// and BLAS refits off too, each time right after rehydrates and TLAS builds.
+fn rehydrate_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("DARNER_HW_RT_REHYDRATE").is_none_or(|v| v != "0");
+        if !on {
+            tracing::warn!("hardware RT: the title's rehydrated BLASes are left out (DARNER_HW_RT_REHYDRATE=0); static geometry is missing from RT");
+        }
+        on
+    })
+}
+
 pub fn rehydrate_batched2(
     list: This,
     num_descs: u32,
@@ -4560,6 +4576,11 @@ pub fn rehydrate_batched2(
         return E_INVALIDARG;
     }
     if num_descs == 0 {
+        return S_OK;
+    }
+    if !rehydrate_on() {
+        // Never built: the TLAS masks their instances (a BLAS not in the map).
+        STATS[3].fetch_add(u64::from(num_descs), Ordering::Relaxed);
         return S_OK;
     }
     let mut builds = Vec::with_capacity(num_descs as usize);
