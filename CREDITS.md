@@ -130,6 +130,7 @@ The name Darner was suggested by [u/Virtual_Spare_3037](https://www.reddit.com/u
 - duckey-dev
 - DueTonight
 - Duff
+- DuskyProjects
 - dys
 - dyshay
 - EatCodeSleep2
