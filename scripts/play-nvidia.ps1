@@ -326,6 +326,20 @@ $console = if ($SeriesS) { 'series-s' } else { 'series-x' }
 $settings.DARNER_MENU_CONSOLE = $console
 $settings.DARNER_MENU_RES = $Res
 $settings.DARNER_MENU_DLSS = if ($hasSavedDlss -or $settings.DARNER_DLSS -eq '1') { $Dlss } else { 'off' }
+# F1's Series S PICTURE SIZE, as darner.exe play does it (play.rs `s_output_switches`): a larger output only
+# with DLSS on, and the saved choice handed back to F1. Left out here, it never reached the game and F1
+# showed 1920x1080 again after a restart (#22). A switch the settings file or -More names wins.
+$sOut = $menu['DARNER_MENU_S_OUT']
+if ($SeriesS -and $sOut -in '1440', '4k') {
+    if ($settings.DARNER_DLSS -eq '1') {
+        if (-not $asked.Contains('DARNER_NATIVE_1440P')) { $settings.DARNER_NATIVE_1440P = '1' }
+        if ($sOut -eq '4k' -and -not $asked.Contains('DARNER_NATIVE_SIZE')) { $settings.DARNER_NATIVE_SIZE = '3840x2160' }
+        $settings.DARNER_MENU_S_OUT = $sOut
+    } else {
+        Write-Host "PICTURE SIZE $sOut needs DLSS on: the game's 1920x1080 this start"
+        $settings.DARNER_MENU_S_OUT = ''
+    }
+}
 if ($ForceMfg -and $settings.DARNER_DLSS -eq '1') {
     $mfgDir = Join-Path $env:LOCALAPPDATA 'darner\mfg-unlocker'
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'get-mfg-unlocker.ps1') -To $mfgDir
