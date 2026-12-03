@@ -1047,6 +1047,9 @@ pub(crate) fn pipeline(
             return Err(crate::memguard::refusal());
         };
         MADE.fetch_add(1, Ordering::Relaxed);
+        // Named for a crash report too: a driver's compiler that faults here (AMD's amdxc64,
+        // the same offsets on several PCs) was otherwise named by its offset alone.
+        let _call = call("make", name);
         return create();
     };
     let began = std::time::Instant::now();
