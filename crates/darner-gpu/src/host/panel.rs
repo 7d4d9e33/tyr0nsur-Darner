@@ -512,7 +512,13 @@ fn generated(fps: f64, reading: crate::streamline::FramegenReading) -> StatRow {
             tr_format("panel.frame_generation.shown_fps", &[&format_args!("{:.1}", fps * f64::from(per))]),
             theme::MINT,
         ),
-        FramegenReading::Fsr => (tr("panel.metric.fsr3_frame_generation").to_owned(), tr("panel.frame_generation.fsr_target").to_owned(), theme::MINT),
+        FramegenReading::Fsr(version) => {
+            let label = match version {
+                Some(version) => tr_format("panel.metric.fsr_frame_generation_version", &[&version]),
+                None => tr("panel.metric.fsr_frame_generation").to_owned(),
+            };
+            (label, tr("panel.frame_generation.fsr_target").to_owned(), theme::MINT)
+        }
     };
     StatRow::Metric { label, value, color, bold: true, small: false }
 }
@@ -1892,8 +1898,9 @@ mod tests {
         assert_eq!(told(27.5, Dlss(Some(0))), "FRAME GEN 0X: SHOWN 0.0 FPS");
         assert_eq!(told(27.5, Dlss(Some(1))), "FRAME GEN 1X: SHOWN 27.5 FPS");
         assert_eq!(told(27.5, Dlss(Some(2))), "FRAME GEN 2X: SHOWN 55.0 FPS");
-        assert_eq!(told(27.5, Fsr), "FSR 3 FRAME GEN: TARGET 2X");
-        rows_fit(&[generated(999.9, Dlss(Some(6))), generated(27.5, Dlss(None)), generated(27.5, Fsr)]);
+        assert_eq!(told(27.5, Fsr(Some("4.0.2".to_owned()))), "FSR 4.0.2 FRAME GEN: TARGET 2X");
+        assert_eq!(told(27.5, Fsr(None)), "FSR FRAME GEN: TARGET 2X");
+        rows_fit(&[generated(999.9, Dlss(Some(6))), generated(27.5, Dlss(None)), generated(27.5, Fsr(Some("3.1.6".to_owned())))]);
     }
 
     /// The upscaling row names DLSS's mode and preset, and fits the box.

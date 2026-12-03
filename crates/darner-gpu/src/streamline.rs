@@ -3149,7 +3149,7 @@ pub(crate) fn set_framegen(times: u32) {
 pub(crate) fn shown_per_frame() -> u32 {
     match framegen_reading() {
         FramegenReading::Dlss(Some(per)) => per.max(1),
-        FramegenReading::Fsr => 2,
+        FramegenReading::Fsr(_) => 2,
         _ => 1,
     }
 }
@@ -3158,13 +3158,14 @@ pub(crate) enum FramegenReading {
     Off,
     /// The latest count reported by Streamline after presenting.
     Dlss(Option<u32>),
-    /// The FSR backend enables 2x but exposes no presented-frame counter.
-    Fsr,
+    /// The FSR backend enables 2x but exposes no presented-frame counter: the
+    /// version of AMD's frame generation provider, where AMD said which.
+    Fsr(Option<String>),
 }
 
 pub(crate) fn framegen_reading() -> FramegenReading {
     if fsr::shown_per_frame().is_some() {
-        return FramegenReading::Fsr;
+        return FramegenReading::Fsr(fsr::generator_version());
     }
     match FG_PER.load(Relaxed) {
         FG_DISABLED => FramegenReading::Off,

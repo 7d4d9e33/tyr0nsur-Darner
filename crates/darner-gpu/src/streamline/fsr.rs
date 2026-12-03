@@ -307,6 +307,9 @@ static FFX: OnceLock<Ffx> = OnceLock::new();
 /// Our swap chain is FidelityFX's frame interpolation swap chain.
 static SWAP_CHAIN: AtomicBool = AtomicBool::new(false);
 static ML_ACTIVE: AtomicBool = AtomicBool::new(false);
+/// AMD's name for the frame generation provider behind the last context made
+/// (such as "4.0.2" or "3.1.6"), for the F3 panel.
+static GENERATOR: Mutex<Option<String>> = Mutex::new(None);
 static GENERATED_DISPATCHES: AtomicU64 = AtomicU64::new(0);
 /// Frame generation ran on the last present.
 static ON: AtomicBool = AtomicBool::new(false);
@@ -373,6 +376,11 @@ pub(crate) fn loaded() -> bool {
 
 pub(crate) fn ml_active() -> bool {
     ML_ACTIVE.load(Acquire)
+}
+
+/// The frame generation provider's version, where AMD said which.
+pub(crate) fn generator_version() -> Option<String> {
+    GENERATOR.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 /// `DARNER_FIDELITYFX_DIR`, or a `fidelityfx` folder beside our exe.
@@ -481,15 +489,20 @@ fn provider(query: Query, device: &ID3D12Device, effect: u64, wanted: &[u8]) -> 
 }
 
 fn active_provider(query: Query, context: &mut Context, id: u64, version: &[u8]) -> bool {
+    provider_of(query, context).is_some_and(|(active, name)| active == id && name.as_bytes() == version)
+}
+
+/// The provider behind a live context: its ID and AMD's name for it.
+fn provider_of(query: Query, context: &mut Context) -> Option<(u64, String)> {
     let mut asked = ProviderVersion {
         header: Header::new(GET_PROVIDER_VERSION), id: 0, name: std::ptr::null(),
     };
     // SAFETY: a live context slot and a writable version descriptor.
-    if unsafe { query(context, &mut asked.header) } != OK || asked.id != id || asked.name.is_null() {
-        return false;
+    if unsafe { query(context, &mut asked.header) } != OK || asked.name.is_null() {
+        return None;
     }
     // SAFETY: the query returned a static, nul-terminated name.
-    unsafe { CStr::from_ptr(asked.name) }.to_bytes() == version
+    Some((asked.id, unsafe { CStr::from_ptr(asked.name) }.to_string_lossy().into_owned()))
 }
 
 /// Whether the title's upscalings are to be noted for us: the DLLs are in,
@@ -1071,6 +1084,7 @@ fn create_context(
         }
         tracing::info!("FSR 4 frame generation: FidelityFX confirmed generator provider 4.0.2");
     }
+    *GENERATOR.lock().unwrap_or_else(|e| e.into_inner()) = ffx.query.and_then(|query| provider_of(query, &mut context)).map(|(_, name)| name);
     Some(context)
 }
 
