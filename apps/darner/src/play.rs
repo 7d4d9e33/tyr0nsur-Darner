@@ -1344,13 +1344,13 @@ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (
             s.insert("DARNER_FRAMEGEN_ROOM_RESERVE".to_owned(), "1".to_owned());
         }
     }
-    let mut set = |k: &str, v: &str| drop(s.insert(k.to_owned(), v.to_owned()));
     if reflex != "off"
         && let Some(dir) = streamline
     {
-        set("DARNER_REFLEX", reflex);
+        s.insert("DARNER_REFLEX".to_owned(), reflex.to_owned());
         s.entry("DARNER_STREAMLINE_DIR".to_owned()).or_insert_with(|| dir.to_string_lossy().into_owned());
     }
+    let mut set = |k: &str, v: &str| drop(s.insert(k.to_owned(), v.to_owned()));
     set("DARNER_FRAME_INTERVAL_US", &(1_000_000.0 / f64::from(fps)).round().to_string());
     for (k, v) in menu.iter().filter(|(k, _)| !k.starts_with("DARNER_MENU_") && k != "DARNER_REFLEX") {
         if k == "DARNER_TEXTURE_ROOM_PERCENT" {
