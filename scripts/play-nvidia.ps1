@@ -361,6 +361,13 @@ if (-not (Test-Path -LiteralPath $Exe)) { Write-Host "No $Exe."; exit 1 }
 # Absolute before the folder changes below: the title is started from the repository's folder, where a
 # relative path would not be found (the check above looks from the folder the launcher was started in).
 $Exe = (Resolve-Path -LiteralPath $Exe).ProviderPath
+# If the dump's folder is provided, append the real exe to it, so it is used later (eg, with preloading
+# shaders)
+if (Test-Path -LiteralPath $Exe -PathType Container) {
+    $inside = Join-Path $Exe 'game_scarlett_master.exe'
+    if (-not (Test-Path -LiteralPath $inside -PathType Leaf)) { Write-Host "No game_scarlett_master.exe in $Exe."; exit 1 }
+    $Exe = $inside
+}
 # Every translated shader is SM 6.6. Windows 10's own Direct3D 12 stops at 6.5, and with no D3D12\D3D12Core.dll
 # beside darner.exe it makes no device at all ("none"); `darner get-d3d12` fetches Microsoft's newer runtime
 # there, as `darner play` does. Asked only while that folder is missing; nothing is fetched at 6.6 or above.
