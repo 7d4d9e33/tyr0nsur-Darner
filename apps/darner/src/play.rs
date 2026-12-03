@@ -1231,6 +1231,13 @@ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (
             s.entry((*k).to_owned()).or_insert_with(|| (*v).to_owned());
         }
     }
+    // DLSS frame generation presents from the line of submissions: a settings file that
+    // blanks DARNER_THIN (an empty line unsets it) left it off with only a WARN to say why
+    // (a player's file of 2026-12-03 had DARNER_THIN= from old test advice). Asked, it wins.
+    let line = |k: &str| s.get(k).is_some_and(|v| v == "1");
+    if line("DARNER_FRAMEGEN") && !line("DARNER_THIN") && !line("DARNER_ASYNC_SUBMIT") {
+        s.insert("DARNER_THIN".to_owned(), "1".to_owned());
+    }
     // For the menu: what it shows as the current choices.
     let mut set = |k: &str, v: &str| drop(s.insert(k.to_owned(), v.to_owned()));
     set(ULTRA, if ultra { "1" } else { "0" });
@@ -3108,6 +3115,25 @@ DARNER_MENU_ULTRA=1
         assert!(!s.contains_key("DARNER_FSR_FRAMEGEN"));
         // DLSS frame generation itself is fine with DLAA
         assert_eq!(get("DARNER_FRAMEGEN"), Some("1"));
+    }
+
+    /// A blanked DARNER_THIN does not turn DLSS frame generation off: it needs the line.
+    #[test]
+    fn frame_gen_keeps_the_line_of_submissions() {
+        let menu = parse_menu("DARNER_MENU_FRAMEGEN=2
+DARNER_MENU_FG_TYPE=dlss
+DARNER_MENU_DLSS=performance
+DARNER_THIN=
+");
+        let (s, _) = settings(&options(), &menu, Some(Path::new("x")));
+        assert_eq!(s.get("DARNER_FRAMEGEN").map(String::as_str), Some("1"));
+        assert_eq!(s.get("DARNER_THIN").map(String::as_str), Some("1"));
+        // Without frame generation the blank stands.
+        let menu = parse_menu("DARNER_MENU_FRAMEGEN=0
+DARNER_THIN=
+");
+        let (s, _) = settings(&options(), &menu, Some(Path::new("x")));
+        assert_eq!(s.get("DARNER_THIN"), None);
     }
 
     #[test]
