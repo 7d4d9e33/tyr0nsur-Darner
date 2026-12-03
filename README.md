@@ -265,6 +265,44 @@ powershell -ExecutionPolicy Bypass -File scripts\play-nvidia.ps1 -Exe 'D:\Games\
 Put the path to **your** `game_scarlett_master.exe` in the last line. The
 first start builds the layer, which takes a few minutes.
 
+**Fast and release builds**
+
+The build script runs a 'fast' build unless told otherwise. It uses every
+core on your machine, and skips optimising the whole program as one unit. This
+takes roughly 3 minutes from an empty build, instead of more than 10 minutes
+for a release build. The fast build may run slightly slower than a release
+build, so ensure that you run any performance checks against a release
+build.
+
+There is a reminder for this displayed at the start of a build, to avoid
+confusion and mismatched performance tests.
+
+```
+This is not a release build: This is a fast build (target/fast), which makes
+compiling much faster, at the cost of a slight performance penalty. If you are
+testing performance, or creating a release build, generate a fully optimized
+build using the -Build release parameter (At least 10-15 mins)
+```
+
+The release build optimises the whole program as one unit, on one core at
+the end, which takes about 11 minutes on a 48-thread PC, most of it required
+after any change.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\play-nvidia.ps1 -Exe 'D:\Games\MyDump\game_scarlett_master.exe' -Build release
+```
+
+| Build | Command | Where it goes | Use it for |
+|---|---|---|---|
+| fast (the script's default) | `cargo build --locked --profile fast -p darner` | `target\fast\darner.exe` | playing, development, testing |
+| release | `cargo build --release --locked -p darner` | `target\release\darner.exe` | the fully optimised game, frame rates, performance reports |
+
+The two are kept apart, so switching does not throw the other away, and
+they share the shader cache. The script builds only when that build's
+`darner.exe` is missing: after a `git pull` or a change of branch, run the
+build's `cargo` command above (or delete its `darner.exe`) before starting.
+`PLAY_FRAMEGEN.cmd` and `PLAY_FACES_FIX.cmd` still use the release build.
+
 **Starting it through Steam (controller support)**
 
 A game started outside Steam gets neither Steam's overlay nor Steam Input,
@@ -273,7 +311,8 @@ pad, not XInput, and Steam Input is what turns it into the virtual Xbox pad the
 title reads). Steam starts `darner.exe` itself:
 
 1. Steam, **Games → Add a Non-Steam Game → Browse** → your `darner.exe`
-   (`target\release\darner.exe` after a build, or the release's), then
+   (`target\fast\darner.exe` or `target\release\darner.exe` after a build,
+   or the release's), then
    **Add Selected Programs**. Rename it if you like (right-click, Properties).
 
 2. Right-click it, **Properties → Launch Options**, and put `play` and the path
@@ -2166,7 +2205,10 @@ copy darner.example.toml darner.toml      # then set game_dir to your dump's fol
 scripts\play-nvidia.ps1 -Exe 'D:\Games\MyDump\game_scarlett_master.exe'
 ```
 
-The first start builds the layer (a few minutes). `Get-NVIDIA-DLSS.cmd` gets
+The first start builds the layer (a few minutes): the fast build, unless you
+add `-Build release` (see *Fast and release builds* near the top).
+`Get-D3D12.cmd` puts its runtime beside the release build; for the fast one
+the script fetches it itself when Windows needs it. `Get-NVIDIA-DLSS.cmd` gets
 NVIDIA's files from
 [NVIDIA-RTX/Streamline](https://github.com/NVIDIA-RTX/Streamline) into
 `nvidia-sdk\` (git-ignored). They are NVIDIA's, under NVIDIA's licences, which
@@ -2178,7 +2220,7 @@ folder if you have the Streamline SDK already.
 
 | Option | What |
 |---|---|
-| *(none)* | Series X profile, 2560x1440, DLSS Quality, no frame rate cap, frame generation ready but off |
+| *(none)* | the fast build (`target\fast`), Series X profile, 2560x1440, DLSS Quality, no frame rate cap, frame generation ready but off |
 | `-FrameGen`, `-FrameGenX 4` | frame generation on from the start, 2 to 6 frames shown for each one rendered |
 | `-Dlss off` / `dlaa` / `balanced` / `performance` | the title's own upscaling, or another DLSS mode |
 | `-Fps 60` | a frame rate cap (30 is the title's own) |
@@ -2189,6 +2231,7 @@ folder if you have the Streamline SDK already.
 | `-Preload` | every shader and the pipelines of earlier runs made before the game starts (once per build or driver; what is done is kept), with a progress window over the title's own splash screen: the step, how far it is, about how long is left, and Skip (or Esc) to start the game at once |
 | `-Splash <file or URL>` / `-NoPreloadWindow` | another picture behind the preload's window (a URL is fetched once into `%LOCALAPPDATA%\darner\splash`) / the preload's progress in the console only |
 | `-Build diag` | the diagnostics build (slower; captures, timelines, recording time in the F3 panel) |
+| `-Build release` | the fully optimised build in `target\release` (about 11 minutes to build instead of 2 to 3; for frame rates and performance reports; see *Fast and release builds*) |
 | `-More @{DARNER_X='1'}`, `-More DARNER_X=1` | add or override any switch (the second form where a hashtable cannot be written: PLAY_FRAMEGEN.cmd) |
 
 The script reads F1 settings from `darner-settings.txt` in `DARNER_HOME`
