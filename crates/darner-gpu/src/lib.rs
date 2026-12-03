@@ -314,9 +314,11 @@ mod sharpen;
 mod stall;
 mod switch;
 mod hot;
-// Also in builds with the `ab` feature alone (A/B in a release build).
+// Also in builds with the `ab` feature alone (A/B in a release build). Public (hidden) so that
+// `toggled!` and `asked_for!`, which reach `$crate::ab`, work in the crates that use darner-gpu.
 #[cfg(all(windows, any(feature = "diagnostics", feature = "ab")))]
-mod ab;
+#[doc(hidden)]
+pub mod ab;
 
 /// Whether `switch` is on now, if `DARNER_AB` names it (switches another
 /// crate reads, as `darner-hle` the title's processors).

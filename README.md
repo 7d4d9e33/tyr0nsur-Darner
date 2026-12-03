@@ -1330,6 +1330,7 @@ For logs and tests:
 | `DARNER_MOUSE_STICK` | 0 = off | on (not set) | *Advanced.* With mouse capture on and MOUSE AND KEYBOARD off, the mouse moves the stand-in controller's right stick and its buttons pull the triggers. 0 turns that off. | None. |
 | `DARNER_MOUSE_WARP` | 1 = on | off (not set) | *Advanced.* With mouse capture (and MOUSE AND KEYBOARD off), puts the pointer back in the middle of the window after each move, so turning does not stop at the window's edge. | None. |
 | `DARNER_NATIVE_MOUSE` | 0 = off | on (with MOUSE AND KEYBOARD) | *Advanced.* With MOUSE AND KEYBOARD on, the mouse turns the camera directly (1:1 aiming) instead of through a stand-in stick. 0 turns that off. | None. |
+| `DARNER_WHEEL_HOLD` | 1 = on | off | *Advanced.* With MOUSE AND KEYBOARD and the native mouse on, in the driver seat: right mouse held after the radial wheel opened keeps the wheel open until the button is let go. Off: the wheel can open and close in a loop while right mouse is held. | None. |
 | `DARNER_ONE_PAD` | 0 = off | on (not set) | *Advanced.* The game sees one controller that is always there, fed by the keyboard and every real controller. This stops the controller-disconnected screen when a pad is switched on, and a pad listed twice counting as two players. 0 shows each pad separately. | None. |
 
 For logs and tests:

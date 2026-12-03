@@ -441,3 +441,7 @@ Every new worktree re-warmed ~4,250 used pipelines (about 6.5 min) because the w
 ## Long-frame lines (DARNER_LONG_FRAMES=1, off by default)
 
 - A frame of 50 ms or more gets one `long frame` line with its time split into submission preparing, GPU wait, title copy (ms, MB) and texture refresh (ms, MB hashed), so the lines around a hitch say what it was. At most 5,000 lines a run. Off: one load a frame; on: twelve relaxed loads and an uncontended lock, no allocation, a line only for a long frame. Off by default because at ~17 fps most frames are over 50 ms. Code: `crates/darner-gpu/src/host/gaps/long_frame.rs` (counters are private to host.rs, which is over the policy size limit). Port of lobomfz/VIctory-xmem PR #258 (author Jojonobody2); not checked in a run.
+
+## Radial wheel held with right mouse in the driver seat (DARNER_WHEEL_HOLD=1, off by default)
+
+- With the native mouse on, right mouse in the driver seat is the left shoulder (`overlay_mouse_mapping`), and the left shoulder is dropped once the radial wheel is active. Held right mouse therefore opened the wheel, released it, and opened it again: the wheel opened and closed in a loop. `DARNER_WHEEL_HOLD=1` keeps the left shoulder pressed while right mouse stays down after the wheel opened (`wheel_hold_step`), until the button comes up. Read once. Only the driver seat; the other seats and the pad are unchanged.
