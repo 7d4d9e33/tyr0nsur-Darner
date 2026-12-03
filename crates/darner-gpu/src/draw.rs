@@ -211,15 +211,55 @@ thread_local! {
     /// pass's own per frame.
     static PASS_BUDGET: std::cell::Cell<Option<(u64, u64, bool)>> = const { std::cell::Cell::new(None) };
     /// Entries of tables not made afresh that the list of this epoch
+    /// Direct-mapped O(1) cache of table entries this recording epoch
     /// ([`HostList::epoch`]) brought up to date, and whether that read the
     /// tested depth target ([`table_same`]).
-    static SAME_ENTRIES: std::cell::RefCell<(u64, Vec<(SameEntry, bool)>)> =
-        const { std::cell::RefCell::new((0, Vec::new())) };
+    static SAME_ENTRIES: std::cell::RefCell<SameEntryCache> =
+        const { std::cell::RefCell::new(SameEntryCache::new()) };
 }
 
 /// A table entry as [`SAME_ENTRIES`] knows it: its handle, the heap, read as
 /// what, the record, the depth target the draw only tests.
 type SameEntry = (u64, usize, ResourceType, [u64; 4], usize);
+
+struct SameEntryCache {
+    slots: Vec<(u64, SameEntry, bool)>,
+}
+
+impl SameEntryCache {
+    const SIZE: usize = 512;
+
+    const fn new() -> Self {
+        Self { slots: Vec::new() }
+    }
+
+    #[inline]
+    fn slot_index(key: &SameEntry) -> usize {
+        let mut h = key.0 ^ (key.1 as u64).rotate_left(17) ^ key.3[0].rotate_left(7) ^ key.3[1];
+        h = h.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        (h >> (64 - 9)) as usize // 512 slots
+    }
+
+    #[inline]
+    fn get(&self, epoch: u64, key: &SameEntry) -> Option<bool> {
+        if self.slots.is_empty() {
+            return None;
+        }
+        let idx = Self::slot_index(key);
+        let (slot_epoch, slot_key, depth) = &self.slots[idx];
+        (*slot_epoch == epoch && slot_key == key).then_some(*depth)
+    }
+
+    #[inline]
+    fn insert(&mut self, epoch: u64, key: SameEntry, depth: bool) {
+        if self.slots.is_empty() {
+            let empty_key: SameEntry = (0, 0, ResourceType::Cbv, [0; 4], 0);
+            self.slots.resize(Self::SIZE, (0, empty_key, false));
+        }
+        let idx = Self::slot_index(&key);
+        self.slots[idx] = (epoch, key, depth);
+    }
+}
 
 /// Whether [`State::bring_bake_sources`] synchronously uploads the exact
 /// textures referenced by a decoration bake draw (`DARNER_BAKE_SOURCES=0`: off).
@@ -698,6 +738,10 @@ pub(crate) struct State {
     /// The dynamic slots the list holds: title heap, host heap id, first,
     /// count; given back when the list has run, is reset or released.
     dynamic: Vec<(usize, u64, u32, u32)>,
+    /// Active per-list 32-slot dynamic descriptor slab:
+    /// (title heap, host heap id, next slot, remaining slots).
+    /// The slab's full range is already recorded in `dynamic`.
+    dyn_slab: (usize, u64, u32, u32),
     /// Root SRVs bound as one-view tables in this list: (title heap, title
     /// address; 0 for none) → dynamic slot, and the host copy the slot
     /// shows: later draws of the list bring that one up to date, whatever
@@ -771,6 +815,7 @@ impl State {
         // ranges are one slot, and the per-range locks cost several ms a frame (issue 4591).
         crate::descriptor::release_dynamic_batch(&self.dynamic, true);
         self.dynamic.clear();
+        self.dyn_slab = (0, 0, 0, 0);
     }
 
     /// The list's submission has run (submissions are waited for): the
@@ -790,6 +835,7 @@ impl State {
         }
         crate::descriptor::release_dynamic_batch(&self.dynamic, retire_resources);
         self.dynamic.trim();
+        self.dyn_slab = (0, 0, 0, 0);
         for (heap, id, first) in self.shared.drain(..) {
             SharedTables::let_go(heap, id, first, retire_resources);
         }
@@ -2126,6 +2172,7 @@ impl State {
         for (heap, id, first, n) in self.dynamic.drain(..) {
             crate::descriptor::release_dynamic(heap, id, first, n, true);
         }
+        self.dyn_slab = (0, 0, 0, 0);
         for (heap, id, first) in self.shared.drain(..) {
             SharedTables::let_go(heap, id, first, true);
         }
@@ -6286,13 +6333,7 @@ impl State {
         });
         if let Some(key) = &key {
             let epoch = list.epoch();
-            let known = SAME_ENTRIES.with_borrow_mut(|(at, seen)| {
-                if *at != epoch {
-                    *at = epoch;
-                    seen.clear();
-                }
-                seen.iter().find(|(k, _)| k == key).map(|&(_, depth)| depth)
-            });
+            let known = SAME_ENTRIES.with_borrow(|cache| cache.get(epoch, key));
             if let Some(depth) = known {
                 if depth {
                     TESTED_DEPTH.set((key.4, true));
@@ -6348,14 +6389,8 @@ impl State {
                 // (The epoch as it is now: what this entry changed itself it
                 // need not do again.)
                 let epoch = list.epoch();
-                SAME_ENTRIES.with_borrow_mut(|(at, seen)| {
-                    if *at != epoch {
-                        *at = epoch;
-                        seen.clear();
-                    }
-                    if seen.len() < 256 {
-                        seen.push((key, depth));
-                    }
+                SAME_ENTRIES.with_borrow_mut(|cache| {
+                    cache.insert(epoch, key, depth);
                 });
             }
         } else if key.is_some() {
@@ -6534,10 +6569,43 @@ impl State {
                 made.push((slot, first * 32));
                 continue;
             }
-            let Some(first) = host.dynamic(n).or_else(|| unparked_room(heap_key.0, host, n)).or_else(|| {
-                crate::host::settle_for_fence();
+            let fast_lv = crate::descriptor::host::fast_list_views();
+            let use_slab = fast_lv && !shared_tables();
+            let mut from_slab = false;
+            let first_opt = if use_slab
+                && self.dyn_slab.0 == heap_key.0
+                && self.dyn_slab.1 == host.id()
+                && self.dyn_slab.3 >= n
+            {
+                let f = self.dyn_slab.2;
+                self.dyn_slab.2 += n;
+                self.dyn_slab.3 -= n;
+                from_slab = true;
+                Some(f)
+            } else if use_slab && n < 32 {
+                const SLAB: u32 = 32;
+                if let Some(slab_first) = host.dynamic(SLAB) {
+                    self.dynamic.push((heap_key.0, host.id(), slab_first, SLAB));
+                    self.dyn_slab = (heap_key.0, host.id(), slab_first + n, SLAB - n);
+                    from_slab = true;
+                    Some(slab_first)
+                } else {
+                    host.dynamic(n)
+                        .or_else(|| unparked_room(heap_key.0, host, n))
+                        .or_else(|| {
+                            crate::host::settle_for_fence();
+                            host.dynamic(n)
+                        })
+                }
+            } else {
                 host.dynamic(n)
-            }) else {
+                    .or_else(|| unparked_room(heap_key.0, host, n))
+                    .or_else(|| {
+                        crate::host::settle_for_fence();
+                        host.dynamic(n)
+                    })
+            };
+            let Some(first) = first_opt else {
                 // No room, but another list made a table of the same
                 // records this frame at another table: the draw reads that
                 // run, and this table's title slots are marked a table's as
@@ -6617,6 +6685,11 @@ impl State {
             }
             let recording = self.recording;
             let card_table = CARD_TABLE.get();
+            let mut copy_batch = crate::descriptor::host::CopyBatch::new();
+            if fast_lv {
+                crate::host::settle();
+            }
+            let list_epoch = list.epoch();
             // The whole range: a shader may index past the entries its
             // used-resource list names (descriptor arrays).
             for k in 0..n {
@@ -6639,7 +6712,14 @@ impl State {
                 // and nothing more if nothing changed in the list since.
                 if list_views
                     && let Some(words) = crate::descriptor::record_at(table + u64::from(k) * 32)
-                    && let Some(mut listed) = host.make_listed(recording, words, index)
+                    && let Some((mut listed, buf_copy)) = host.make_listed_batched(
+                        recording,
+                        list_epoch,
+                        TESTED_DEPTH.get().0,
+                        words,
+                        index,
+                        &mut copy_batch,
+                    )
                 {
                     let kind = group
                         .entry(k)
@@ -6651,6 +6731,17 @@ impl State {
                         if kind == ResourceType::Srv && listed.ready.0 == list.epoch() && listed.ready.1 == tested.0 {
                             if listed.ready.2 {
                                 TESTED_DEPTH.set((tested.0, true));
+                            }
+                        } else if let Some((shadow, address, len)) = buf_copy {
+                            // Fast path: cached buffer shadow from ListView (no listed_view(),
+                            // View::clone(), placed_texture(), or shadow::find()).
+                            shadow.refresh(list, address, len);
+                            if kind == ResourceType::Uav {
+                                if STORES.get() || !write_skip() {
+                                    shadow.shader_writes(list, address, len, 0);
+                                }
+                            } else {
+                                listed.ready = (list.epoch(), tested.0, false);
                             }
                         } else if let Some(view) = crate::descriptor::host::listed_view(recording, words) {
                             let _ = crate::residency::take_staging_deferred();
@@ -6749,10 +6840,11 @@ impl State {
                     }
                 }
             }
+            copy_batch.flush();
             if shared_tables() && !constants {
                 SharedTables::add(heap_key, host.id(), first, n);
                 self.shared.push((heap_key.0, host.id(), first));
-            } else {
+            } else if !from_slab {
                 self.dynamic.push((heap_key.0, host.id(), first, n));
             }
             #[cfg(feature = "diagnostics")]
@@ -8202,8 +8294,7 @@ fn table_same() -> bool {
     if let Some(on) = crate::ab::pick("DARNER_TABLE_SAME") {
         return on;
     }
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| crate::switch::on("DARNER_TABLE_SAME"))
+    crate::toggled!("DARNER_TABLE_SAME")
 }
 
 /// A hash of records' words: 64 bits, two multiplications a record. (The
