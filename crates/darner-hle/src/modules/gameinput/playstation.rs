@@ -278,7 +278,8 @@ pub(super) fn mode() -> Mode {
 
 /// Whether a PlayStation pad (DualSense, DualSense Edge or DualShock 4) is
 /// connected, read from the HID device paths alone, without opening one:
-/// `DARNER_PROMPTS=auto` draws PlayStation prompts at the start when it is.
+/// the runner draws PlayStation prompts at the start when it is (unless
+/// `DARNER_PROMPTS=xbox`).
 /// None with `DARNER_DUALSENSE=0`, which reads no PlayStation pad.
 #[cfg(windows)]
 pub(super) fn present() -> bool {
