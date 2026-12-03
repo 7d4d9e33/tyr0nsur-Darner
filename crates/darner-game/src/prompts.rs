@@ -1,12 +1,14 @@
-//! Keyboard key caps in place of the title's gamepad button pictures.
+//! Keyboard key caps or PlayStation symbols in place of the title's Xbox
+//! button pictures.
 //!
 //! The title draws a control's prompt as an icon of one UI movie, picked by
 //! an icon number, and has icons for gamepad controls only. [`key_caps`]
 //! redraws that movie: each icon becomes the key that the keyboard's stand-in
-//! gamepad binds to the icon's control. [`hook`] hands the redrawn movie to
-//! the title. The movie is recognised by its structure, and nothing of it is
-//! kept here. Prompts do not follow rebinding or a device change, and the
-//! title's animated prompts keep their own pictures.
+//! gamepad binds to the icon's control. [`playstation`] redraws the letters
+//! of the buttons as a PlayStation pad's symbols. [`hook`] hands the redrawn
+//! movie to the title. The movie is recognised by its structure, and nothing
+//! of it is kept here. Prompts do not follow rebinding or a device change,
+//! and the title's animated prompts keep their own pictures.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
@@ -23,6 +25,34 @@ use darner_formats::gfx::{
 mod font;
 #[cfg(windows)]
 pub mod hook;
+mod playstation;
+
+/// What the icon movie's button pictures become.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Style {
+    /// Key caps of the keys the keyboard's stand-in gamepad binds.
+    KeyCaps,
+    /// A PlayStation pad's symbols, in the title's own button frames.
+    PlayStation,
+}
+
+impl Style {
+    /// `movie` redrawn in this style, its lettering from `glyph`.
+    #[cfg_attr(
+        not(any(windows, test)),
+        expect(dead_code, reason = "only the Windows hook redraws the movie")
+    )]
+    pub(crate) fn redraw(
+        self,
+        movie: &[u8],
+        glyph: &dyn Fn(char) -> Option<Glyph>,
+    ) -> Result<Vec<u8>, Refusal> {
+        match self {
+            Self::KeyCaps => key_caps(movie, glyph),
+            Self::PlayStation => playstation::playstation(movie, glyph),
+        }
+    }
+}
 
 /// An offset from an image's base to an 8-byte pointer.
 #[derive(Debug, Clone, Copy)]
@@ -376,28 +406,28 @@ pub(crate) enum Refusal {
     NothingDrawn,
 }
 
-/// `movie` with each known icon drawn as a key cap, labelled with `glyph`'s
-/// outlines.
-#[cfg_attr(
-    not(any(windows, test)),
-    expect(dead_code, reason = "only the Windows hook draws key caps")
-)]
-pub(crate) fn key_caps(
-    movie: &[u8],
-    glyph: &dyn Fn(char) -> Option<Glyph>,
-) -> Result<Vec<u8>, Refusal> {
+/// The icon movie, read: the movie, and each icon that may be drawn anew,
+/// as its number and its shapes back to front. An icon is left out when a
+/// shape of it is drawn elsewhere too, or is not one shape this module
+/// writes.
+struct Icons<'a> {
+    movie: Movie<'a>,
+    icons: Vec<(u32, Vec<u16>)>,
+}
+
+/// Reads `movie` as the icon movie.
+fn read_icons(movie: &[u8]) -> Result<Icons<'_>, Refusal> {
     let movie = Movie::parse(movie).ok_or(Refusal::NotIconMovie)?;
     // The class table first: it alone tells most movies apart. The first
     // class of each known number names that icon's sprite.
     let mut numbers = HashSet::new();
-    let mut wanted: HashMap<u16, &'static [PadControl]> = HashMap::new();
+    let mut wanted: HashMap<u16, u32> = HashMap::new();
     for (sprite, name) in movie.classes().ok_or(Refusal::NotIconMovie)? {
-        let Some((number, controls)) = icon_number(name).and_then(|n| Some((n, controls(n)?)))
-        else {
+        let Some(number) = icon_number(name).filter(|&n| controls(n).is_some()) else {
             continue;
         };
         if numbers.insert(number) {
-            wanted.entry(sprite).or_insert(controls);
+            wanted.entry(sprite).or_insert(number);
         }
     }
     let has_icon = |button: PadControl| {
@@ -414,7 +444,7 @@ pub(crate) fn key_caps(
     let sprites = movie.sprites().ok_or(Refusal::Unreadable)?;
     let timeline = movie.timeline().ok_or(Refusal::Unreadable)?;
     let uses = uses(&sprites, &timeline).ok_or(Refusal::Unreadable)?;
-    let icons: Vec<(&[PadControl], Vec<u16>)> = sprites
+    let mut icons: Vec<(u32, Vec<u16>)> = sprites
         .iter()
         .filter_map(|sprite| Some((wanted.remove(&sprite.id)?, still_shapes(sprite)?)))
         .collect();
@@ -422,12 +452,31 @@ pub(crate) fn key_caps(
         return Err(Refusal::NotIconMovie);
     }
     let definitions = movie.shape_counts();
+    icons.retain(|(_, shapes)| {
+        shapes
+            .iter()
+            .all(|shape| uses.get(shape) == Some(&1) && definitions.get(shape) == Some(&1))
+    });
+    Ok(Icons { movie, icons })
+}
+
+/// `movie` with each known icon drawn as a key cap, labelled with `glyph`'s
+/// outlines.
+#[cfg_attr(
+    not(any(windows, test)),
+    expect(dead_code, reason = "only the Windows hook draws key caps")
+)]
+pub(crate) fn key_caps(
+    movie: &[u8],
+    glyph: &dyn Fn(char) -> Option<Glyph>,
+) -> Result<Vec<u8>, Refusal> {
+    let Icons { movie, icons } = read_icons(movie)?;
     // The font is asked for each character once.
     let mut asked = HashSet::new();
     let mut glyphs: HashMap<char, Glyph> = HashMap::new();
     for character in icons
         .iter()
-        .filter_map(|(controls, _)| input_labels(controls))
+        .filter_map(|&(number, _)| input_labels(controls(number)?))
         .flatten()
         .flat_map(str::chars)
     {
@@ -438,20 +487,13 @@ pub(crate) fn key_caps(
         }
     }
     let mut bodies: Vec<ShapeBody> = Vec::new();
-    for (controls, shapes) in &icons {
+    for (number, shapes) in &icons {
         // The back shape becomes the cap, the next one the label, and any
-        // further ones nothing. An icon keeps its picture when a shape of it
-        // is drawn elsewhere too, or is not one shape this module writes.
+        // further ones nothing.
         let [back, front, rest @ ..] = shapes.as_slice() else {
             continue;
         };
-        if shapes
-            .iter()
-            .any(|shape| uses.get(shape) != Some(&1) || definitions.get(shape) != Some(&1))
-        {
-            continue;
-        }
-        let Some(keys) = input_labels(controls) else {
+        let Some(keys) = controls(*number).and_then(input_labels) else {
             continue;
         };
         let Some(label) = label(&keys, &glyphs).and_then(|label| gfx::shape(*front, BLACK, &label))

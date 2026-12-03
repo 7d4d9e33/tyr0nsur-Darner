@@ -70,8 +70,11 @@ early development: one game runs so far, and compatibility with others varies.
 Every setting of the in-game **F1** menu, what it does and what it costs, is explained in
 [The F1 menu: every setting explained](#the-f1-menu-every-setting-explained).
 
-Prompts follow the F1 settings only, nothing is detected: Xbox button prompts
-by default, keyboard keys when CONTROLS is KEYBOARD or MOUSE AND KEYBOARD is on.
+Prompts follow the F1 settings: Xbox button prompts by default, keyboard keys
+when CONTROLS is KEYBOARD or MOUSE AND KEYBOARD is on, PlayStation buttons when
+CONTROLS is DUALSENSE or `DARNER_PROMPTS=playstation` is set, or with
+`DARNER_PROMPTS=auto` when a PlayStation pad is connected at the start
+([docs/playstation-prompts.md](docs/playstation-prompts.md)).
 Animated hold prompts keep their original icons. A custom mouse-and-keyboard
 bindings file keeps the gamepad pictures.
 
@@ -1296,7 +1299,7 @@ For logs and tests:
 | Setting | Values | Default | What it does |
 | --- | --- | --- | --- |
 | `DARNER_MENU_KEY_BINDINGS` | none (not a setting) | not set | The internal name of the KEY BINDINGS button in the F1 menu. It stores nothing; the keys are saved in bindings.ini. |
-| `DARNER_PROMPTS` | none | no effect | No longer used: button prompts now follow CONTROLS and MOUSE AND KEYBOARD only. The name is still kept from the environment at a start. |
+| `DARNER_PROMPTS` | playstation, auto | Xbox pictures (not set) | `playstation`: PlayStation button prompts (cross, circle, square, triangle, L1/R1/L2/R2, touchpad) whatever pad is in use, for a PlayStation pad through a remapper. `auto`: PlayStation prompts when a DualSense, DualSense Edge or DualShock 4 is connected at the start (read from the HID device list; nothing is opened). Keyboard prompts (CONTROLS KEYBOARD, MOUSE AND KEYBOARD) come first. CONTROLS DUALSENSE gives PlayStation prompts too. | None. |
 
 </details>
 
