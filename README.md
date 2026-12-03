@@ -72,10 +72,10 @@ Every setting of the in-game **F1** menu, what it does and what it costs, is exp
 
 Prompts follow the F1 settings: Xbox button prompts by default, keyboard keys
 when CONTROLS is KEYBOARD or MOUSE AND KEYBOARD is on, PlayStation buttons when
-CONTROLS is DUALSENSE or `DARNER_PROMPTS=playstation` is set, or with
-`DARNER_PROMPTS=auto` when a PlayStation pad is connected at the start
+CONTROLS is DUALSENSE, `DARNER_PROMPTS=playstation` is set, or a PlayStation
+pad is connected at the start (`DARNER_PROMPTS=xbox` keeps the Xbox pictures,
+with a PlayStation pad connected or mouse and keyboard on)
 ([docs/playstation-prompts.md](docs/playstation-prompts.md)).
-`DARNER_PROMPTS=xbox` keeps the Xbox pictures with mouse and keyboard on.
 Animated hold prompts keep their original icons. A custom mouse-and-keyboard
 bindings file keeps the gamepad pictures.
 
@@ -1382,7 +1382,7 @@ For logs and tests:
 | Setting | Values | Default | What it does |
 | --- | --- | --- | --- |
 | `DARNER_MENU_KEY_BINDINGS` | none (not a setting) | not set | The internal name of the KEY BINDINGS button in the F1 menu. It stores nothing; the keys are saved in bindings.ini. |
-| `DARNER_PROMPTS` | playstation, auto, xbox | Xbox pictures (not set) | `xbox`: the Xbox button pictures even with MOUSE AND KEYBOARD on or CONTROLS KEYBOARD (keys still work). `playstation`: PlayStation button prompts (cross, circle, square, triangle, L1/R1/L2/R2, touchpad) whatever pad is in use, for a PlayStation pad through a remapper. `auto`: PlayStation prompts when a DualSense, DualSense Edge or DualShock 4 is connected at the start (read from the HID device list; nothing is opened). Keyboard prompts (CONTROLS KEYBOARD, MOUSE AND KEYBOARD) come first. CONTROLS DUALSENSE gives PlayStation prompts too. | None. |
+| `DARNER_PROMPTS` | playstation, xbox, auto | auto (not set) | `auto`: PlayStation button prompts (cross, circle, square, triangle, L1/R1/L2/R2, touchpad) when a DualSense, DualSense Edge or DualShock 4 is connected at the start (read from the HID device list; nothing is opened), Xbox pictures otherwise. `playstation`: PlayStation prompts whatever pad is in use, for a PlayStation pad through a remapper that hides it. `xbox`: the Xbox button pictures whatever is connected, and even with MOUSE AND KEYBOARD on or CONTROLS KEYBOARD (keys still work). Otherwise keyboard prompts (CONTROLS KEYBOARD, MOUSE AND KEYBOARD) come first. CONTROLS DUALSENSE gives PlayStation prompts too. | None. |
 
 </details>
 

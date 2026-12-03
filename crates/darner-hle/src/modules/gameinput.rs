@@ -69,7 +69,7 @@ mod menu_pad;
 
 /// Whether a PlayStation pad is connected now (DualSense, DualSense Edge or
 /// DualShock 4, on USB or Bluetooth), for the runner's prompt choice
-/// (`DARNER_PROMPTS=auto`). False with `DARNER_DUALSENSE=0`.
+/// (unless `DARNER_PROMPTS` names a family). False with `DARNER_DUALSENSE=0`.
 pub fn playstation_pad_present() -> bool {
     #[cfg(windows)]
     {
