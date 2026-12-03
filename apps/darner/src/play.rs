@@ -34,6 +34,7 @@ use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use darner_core::i18n::{self, format as tr_format, text as tr};
 
 /// The title's executable, looked for beside this program.
 const GAME: &str = "game_scarlett_master.exe";
@@ -330,11 +331,14 @@ fn free_gb(path: &std::path::Path) -> Option<u64> {
     (unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) } != 0).then_some(free >> 30)
 }
 
+const PRELOAD_JOBS: &str = "DARNER_PRELOAD_JOBS";
+
 const KEPT: &[&str] = &[
     "DARNER_HOME",
     // (Said by `darner_core::folders::apply`: these two came from F1's picks, not from Windows.)
     "DARNER_HOME_PICKED",
     "DARNER_CACHE_DIR_PICKED",
+    darner_core::i18n::LANGUAGE,
     "DARNER_KEEP_OLD_SHADERS",
     "DARNER_ADAPTER",
     "DARNER_CONFIG",
@@ -344,6 +348,7 @@ const KEPT: &[&str] = &[
     "DARNER_STREAMLINE_DIR",
     "DARNER_FIDELITYFX_DIR",
     "DARNER_LOG",
+    PRELOAD_JOBS,
     "DARNER_ALLOW_MODDED",
     "DARNER_MENU_PAD",
     "DARNER_NATIVE_MOUSE",
@@ -399,49 +404,27 @@ const S_SIZES: [(&str, &str); 4] = [("720", "quality"), ("626", "balanced"), ("5
 
 #[derive(clap::Args, Clone, Debug)]
 pub(crate) struct Play {
-    /// The title's executable. Without it: `game_scarlett_master.exe` beside
-    /// this program, else in the current folder.
+    #[arg(help = i18n::text("cli.play.exe"))]
     exe: Option<PathBuf>,
-    /// The Series S profile (1280x720 inside: faster, softer).
-    #[arg(long)]
+    #[arg(help = i18n::text("cli.play.series_s"), long)]
     series_s: bool,
-    /// 1440: output and scene 2560x1440; 1080to1440: scene 1920x1080
-    /// upscaled by the title; 4k: the stock 3840x2160 output.
-    #[arg(long, default_value = "1440", value_parser = RESOLUTIONS)]
+    #[arg(help = i18n::text("cli.play.res"), long, default_value = "1440", value_parser = RESOLUTIONS)]
     res: String,
-    /// DLSS in place of the title's upscaling (needs NVIDIA's files); dlaa is
-    /// quality on Series S, whose game stops at DLAA's scene size.
-    #[arg(long, default_value = "quality", value_parser = DLSS_MODES)]
+    #[arg(help = i18n::text("cli.play.dlss"), long, default_value = "quality", value_parser = DLSS_MODES)]
     dlss: String,
-    /// DLSS frame generation on from the start: frames shown for each one
-    /// rendered, 2 to 6. Without it, it is off (see `--framegen-ready`).
-    #[arg(long, value_parser = clap::value_parser!(u32).range(2..=6))]
+    #[arg(help = i18n::text("cli.play.framegen"), long, value_parser = clap::value_parser!(u32).range(2..=6))]
     framegen: Option<u32>,
-    /// Frame generation made ready but off at the start, so that the F1 menu
-    /// switches it while playing. Not by default: ready but off, frames go
-    /// through Streamline's swap chain, which held an RTX 5070 Ti's first
-    /// playable part at 14 a second (20 without).
-    #[arg(long)]
+    #[arg(help = i18n::text("cli.play.framegen_ready"), long)]
     framegen_ready: bool,
-    /// (The default now; still taken.)
-    #[arg(long)]
+    #[arg(help = i18n::text("cli.play.no_framegen_ready"), long)]
     no_framegen_ready: bool,
-    /// Which frame generation: auto (DLSS frame generation where the card has
-    /// it, RTX 40 and later, else AMD FSR 3), dlss, fsr, or experimental fsr4 (2X at most).
-    /// FSR 4 can use the SDK's PC FidelityFX upscaler. FSR 3
-    /// needs AMD's FidelityFX DLLs (`DARNER_FIDELITYFX_DIR`, else a
-    /// `fidelityfx` folder beside this program) and DLSS on, on either console.
-    #[arg(long, default_value = "auto", value_parser = FG_TYPES)]
+    #[arg(help = i18n::text("cli.play.fg_type"), long, default_value = "auto", value_parser = FG_TYPES)]
     fg_type: String,
-    /// Frames a second at most (30: the title's own rate; 1000: no cap).
-    #[arg(long, default_value_t = 1000, value_parser = clap::value_parser!(u32).range(1..=1000))]
+    #[arg(help = i18n::text("cli.play.fps"), long, default_value_t = 1000, value_parser = clap::value_parser!(u32).range(1..=1000))]
     fps: u32,
-    /// Add or override a switch, as often as needed: `--set DARNER_X=1`.
-    #[arg(long = "set", value_name = "NAME=VALUE")]
+    #[arg(help = i18n::text("cli.play.set"), long = "set", value_name = "NAME=VALUE")]
     more: Vec<String>,
-    /// Make every shader before the title starts (`darner preload`, as the
-    /// F1 menu's "PRELOAD SHADERS" does): a while, maybe long.
-    #[arg(long)]
+    #[arg(help = i18n::text("cli.play.preload"), long)]
     pub(crate) preload: bool,
 }
 
@@ -456,12 +439,16 @@ pub(crate) fn print_defaults() {
 
 pub(crate) fn explain_preload() {
     println!();
-    println!("Preloading shaders: every shader of the title is translated, then the pipelines the game");
-    println!("made in earlier runs are built, and those it needs while loading are stored where it loads");
-    println!("them from at the start, so it does not stop to make them while you play.");
-    println!("This takes a while, and possibly a long time, depending on your hardware (CPU above all).");
-    println!("What is done is kept: stopped (close this window), the next preload goes on from there.");
-    println!("A later update of this build, or a new graphics driver, may need a new preload.");
+    for key in [
+        "preload.explain.translate",
+        "preload.explain.build",
+        "preload.explain.reduce_stutter",
+        "preload.explain.duration",
+        "preload.explain.resume",
+        "preload.explain.invalidate",
+    ] {
+        println!("{}", tr(key));
+    }
     println!();
 }
 
@@ -618,14 +605,12 @@ pub(crate) fn preload(exe: &Path, warmup_mark: Option<&Path>) {
     let done = match std::env::current_exe().map(|program| crate::preload_ui::run(&program, &folder)) {
         Ok(crate::preload_ui::Outcome::Finished(done)) => done,
         Ok(crate::preload_ui::Outcome::PlayNow) => {
-            println!(
-                "The preload was stopped to play after {:.1} min; what it made is kept, and the next preload goes on from there. Starting the game.",
-                began.elapsed().as_secs_f64() / 60.0
-            );
+            let minutes = format!("{:.1}", began.elapsed().as_secs_f64() / 60.0);
+            println!("{}", tr_format("play.preload.play_now", &[&minutes]));
             return;
         }
         Ok(crate::preload_ui::Outcome::Quit) => {
-            println!("The preload was stopped; what it made is kept. Not starting the game.");
+            println!("{}", tr("play.preload.quit"));
             std::process::exit(0);
         }
         Err(e) => Err(e),
@@ -634,6 +619,7 @@ pub(crate) fn preload(exe: &Path, warmup_mark: Option<&Path>) {
 }
 
 fn finish_preload(done: std::io::Result<std::process::ExitStatus>, warmup_mark: Option<&Path>, minutes: f64) {
+    let minutes = format!("{minutes:.1}");
     match done {
         Ok(s) if s.success() => {
             if let Some(mark) = warmup_mark {
@@ -642,13 +628,13 @@ fn finish_preload(done: std::io::Result<std::process::ExitStatus>, warmup_mark: 
                     std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(mark)
                 });
                 if let Err(e) = written {
-                    println!("Could not record the completed preload ({}): {e}", mark.display());
+                    println!("{}", tr_format("play.preload.marker_failed", &[&mark.display(), &e]));
                 }
             }
-            println!("Shaders preloaded in {minutes:.1} min. Starting the game.");
+            println!("{}", tr_format("play.preload.finished", &[&minutes]));
         }
-        Ok(s) => println!("The preload stopped ({s}) after {minutes:.1} min; what it did is kept. Starting the game."),
-        Err(e) => println!("The preload did not start ({e}). Starting the game."),
+        Ok(s) => println!("{}", tr_format("play.preload.stopped", &[&s, &minutes])),
+        Err(e) => println!("{}", tr_format("play.preload.spawn_failed", &[&e])),
     }
 }
 
@@ -900,6 +886,7 @@ fn players_own(key: &str) -> bool {
     const NAMES: &[&str] = &[
         "DARNER_ADAPTER",
         "DARNER_ADVISOR",
+        PRELOAD_JOBS,
         "DARNER_FPS_LINE",
         "DARNER_HUD_SIDE",
         "DARNER_FULLSCREEN",
@@ -1024,22 +1011,18 @@ fn ask_reset(gone: &[String]) -> bool {
     #[cfg(windows)]
     {
         use windows_sys::Win32::UI::WindowsAndMessaging::{IDYES, MB_ICONQUESTION, MB_SETFOREGROUND, MB_YESNO, MessageBoxW};
-        let mut text = String::from(
-            "This version of Darner changes how textures and video memory are handled, and its built-in engine settings are the ones tested to work best with it.\n\nYour settings file has engine switches from an earlier version, or set by hand, that would override them:\n\n",
-        );
+        let mut text = tr("play.settings.reset_intro").to_owned();
         for line in gone.iter().take(24) {
             text.push_str("    ");
             text.push_str(line);
             text.push('\n');
         }
         if gone.len() > 24 {
-            text.push_str(&format!("    ... and {} more\n", gone.len() - 24));
+            text.push_str(&tr_format("play.settings.reset_overflow", &[&(gone.len() - 24)]));
         }
-        text.push_str(
-            "\nRecommended: remove these lines so the tested defaults apply. Your picture, texture quality, video memory limit, frame generation, controls and stats panel choices are kept, and your file as it was is saved as darner-settings.txt.before-v2.\n\nYes: use the recommended settings.\nNo: keep my lines as they are.\n\nYou are asked this once.",
-        );
+        text.push_str(tr("play.settings.reset_prompt"));
         let wide = |t: &str| t.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
-        let (text, caption) = (wide(&text), wide("Darner: recommended settings"));
+        let (text, caption) = (wide(&text), wide(tr("play.settings.reset_title")));
         // SAFETY: both strings are NUL-terminated and live through the call; no owner window.
         let answer = unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND) };
         answer == IDYES
@@ -1198,7 +1181,9 @@ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (
         if k == "DARNER_TEXTURE_ROOM_PERCENT" {
             s.remove("DARNER_FRAMEGEN_ROOM_RESERVE");
         }
-        if v.is_empty() {
+        if k == PRELOAD_JOBS && v.is_empty() {
+            s.insert(k.clone(), "0".to_owned());
+        } else if v.is_empty() {
             s.remove(k);
         } else {
             s.insert(k.clone(), v.clone());
@@ -1459,8 +1444,8 @@ pub(crate) fn get_dlss() -> Result<()> {
 fn offer_dlss(picked: bool) {
     let Ok(to) = nvidia_home() else { return };
     if picked {
-        println!("DLSS was picked in the F1 menu: fetching NVIDIA's DLSS and frame generation files from");
-        println!("github.com/NVIDIA-RTX/Streamline (NVIDIA's own, under NVIDIA's licences; about 70 MB, once).");
+        println!("{}", tr("play.dlss.auto_download"));
+        println!("{}", tr("play.dlss.source"));
         let _ = std::fs::remove_file(to.join("declined"));
         if let Err(e) = fetch(&to) {
             println!("{e:#}");
@@ -1469,19 +1454,19 @@ fn offer_dlss(picked: bool) {
     }
     let declined = to.join("declined");
     if declined.exists() || !std::io::stdin().is_terminal() {
-        println!("No NVIDIA files: running without DLSS and frame generation (`darner get-dlss` fetches them).");
+        println!("{}", tr("play.dlss.missing"));
         return;
     }
-    println!("NVIDIA's DLSS and frame generation files are not on this PC yet. They are NVIDIA's own,");
-    println!("under NVIDIA's licences, and come from github.com/NVIDIA-RTX/Streamline (about 70 MB, once).");
-    print!("Download them now? [Y/n] ");
+    println!("{}", tr("play.dlss.offer"));
+    println!("{}", tr("play.dlss.licence"));
+    print!("{}", tr("play.download_multiple"));
     let _ = std::io::stdout().flush();
     let mut answer = String::new();
     let _ = std::io::stdin().read_line(&mut answer);
     if answer.trim().to_ascii_lowercase().starts_with('n') {
         let _ = std::fs::create_dir_all(&to);
         let _ = std::fs::write(&declined, "asked once; `darner get-dlss` fetches them\r\n");
-        println!("Not downloaded. `darner get-dlss` does it later; the title runs with its own upscaling.");
+        println!("{}", tr("play.dlss.skipped"));
     } else if let Err(e) = fetch(&to) {
         println!("{e:#}");
     }
@@ -1519,25 +1504,25 @@ fn offer_fsr(card: &str) {
     let Ok(to) = amd_home() else { return };
     let declined = to.join("declined");
     if declined.exists() || !std::io::stdin().is_terminal() {
-        println!("No AMD FSR 3 files: frame generation stays off on this card (`darner get-fsr` fetches them).");
+        println!("{}", tr("play.fsr.missing"));
         return;
     }
     if card.is_empty() {
-        println!("FSR 3 frame generation is chosen, and AMD's files for it are not on this PC yet.");
+        println!("{}", tr("play.fsr.offer"));
     } else {
-        println!("This card ({card}) has no DLSS frame generation (it needs an RTX 40 or later), but AMD's");
-        println!("FSR 3 frame generation runs on it (2x). AMD's files for it are not on this PC yet.");
+        println!("{}", tr_format("play.fsr.instead_of_dlss", &[&card]));
+        println!("{}", tr("play.fsr.offer_supported"));
     }
-    println!("They are AMD's own, under AMD's licence, and come from github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK");
-    println!("(about 30 MB, once).");
-    print!("Download them now? [Y/n] ");
+    println!("{}", tr("play.fsr.licence"));
+    println!("{}", tr("play.fsr.download_size"));
+    print!("{}", tr("play.download_multiple"));
     let _ = std::io::stdout().flush();
     let mut answer = String::new();
     let _ = std::io::stdin().read_line(&mut answer);
     if answer.trim().to_ascii_lowercase().starts_with('n') {
         let _ = std::fs::create_dir_all(&to);
         let _ = std::fs::write(&declined, "asked once; `darner get-fsr` fetches them\r\n");
-        println!("Not downloaded. `darner get-fsr` does it later; the title runs without frame generation.");
+        println!("{}", tr("play.fsr.skipped"));
     } else if let Err(e) = fetch_fsr(&to) {
         println!("{e:#}");
     }
@@ -1652,14 +1637,14 @@ fn offer_mfg(card: &str, menu_file: &Path) -> bool {
     println!("this game. On, it is downloaded now and loaded by darner.exe at every start with DLSS frame");
     println!("generation on or ready; F1, MFG UNLOCKER turns it off again. Off, the game uses AMD's FSR 3");
     println!("frame generation (2x) on this card.");
-    print!("Turn MFG Unlocker on? [y/N] ");
+    print!("{}", tr("play.mfg.enable_prompt"));
     let _ = std::io::stdout().flush();
     let mut answer = String::new();
     let _ = std::io::stdin().read_line(&mut answer);
     let _ = std::fs::create_dir_all(&to);
     if !answer.trim().to_ascii_lowercase().starts_with('y') {
         let _ = std::fs::write(&declined, "asked once; F1, MFG UNLOCKER turns it on\r\n");
-        println!("Left off. F1, MFG UNLOCKER turns it on later.");
+        println!("{}", tr("play.mfg.skipped"));
         return false;
     }
     let mut text = std::fs::read_to_string(menu_file).unwrap_or_default();
@@ -1940,7 +1925,7 @@ fn check_shader_model() -> Result<()> {
         println!("It is Microsoft's own, under Microsoft's licence, from nuget.org (about 22 MB, once),");
         println!("and goes into {}.", to.display());
         let yes = if std::io::stdin().is_terminal() {
-            print!("Download it now? [Y/n] ");
+            print!("{}", tr("play.download_single"));
             let _ = std::io::stdout().flush();
             let mut answer = String::new();
             let _ = std::io::stdin().read_line(&mut answer);
@@ -2153,8 +2138,8 @@ pub(crate) fn preload_needed(ready: &Ready) -> Option<PathBuf> {
     let cfg = darner_core::Config::load().ok()?;
     let empty = needs_pipelines(&cfg.cache_dir.join("pipelines"));
     if empty && ready.preload_mark.is_some() {
-        println!("The shader cache has no pipelines made for this version: preloading shaders before the game starts.");
-        println!("This can take a while.");
+        println!("{}", tr("play.preload.cache_empty"));
+        println!("{}", tr("play.preload.duration"));
     }
     empty.then(|| ready.preload_mark.clone()).flatten()
 }
@@ -2183,15 +2168,10 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
     let here = program.parent().map(Path::to_path_buf).unwrap_or_default();
     let exe = match &o.exe {
         Some(exe) => exe.clone(),
-        None => [here.join(GAME), PathBuf::from(GAME)].into_iter().find(|p| p.is_file()).with_context(|| {
-            format!(
-                "no {GAME} beside this program ({}): put the program into your own dump's folder, \
-                 or name the title's executable (`darner play <path to {GAME}>`)",
-                here.display()
-            )
-        })?,
+        None => [here.join(GAME), PathBuf::from(GAME)].into_iter().find(|p| p.is_file())
+            .with_context(|| tr_format("play.executable_not_found_nearby", &[&GAME, &here.display()]))?,
     };
-    anyhow::ensure!(exe.is_file(), "no {}", exe.display());
+    anyhow::ensure!(exe.is_file(), tr_format("play.executable_not_found", &[&exe.display()]));
     let exe =
         std::fs::canonicalize(&exe).map_or(exe, |canonical| without_verbatim_prefix(&canonical));
 
@@ -2215,7 +2195,7 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
     // ray tracing stopped before F1 could be opened, 2026-12-01) can be put right in F1.
     if safe_start() {
         menu.retain(|(k, _)| !SAFE_START_LEAVES_OUT.contains(&k.as_str()));
-        println!("Safe start (Shift held): resolution, ray tracing, preset, frame generation, texture quality and the video memory limit are the defaults for this start. Change them in F1.");
+        println!("{}", tr("play.safe_start"));
     }
     let picked = menu.iter().rev().find(|(k, _)| k == "DARNER_MENU_DLSS").map(|(_, v)| v.as_str());
     let (planned, _) = settings(o, &menu, Some(Path::new(".")));
@@ -2278,7 +2258,7 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
         let guard = s.get("DARNER_AMD_LOSS_GUARD").cloned().or_else(|| std::env::var("DARNER_AMD_LOSS_GUARD").ok());
         for (k, v) in amd_loss_guard(guard.as_deref(), card_has_upload_heaps) {
             s.insert(k.to_owned(), v.to_owned());
-            println!("AMD card: {k}={v} (fewer device losses; set it in F1 or darner-settings.txt to change it).");
+            println!("{}", tr_format("play.amd_loss_guard", &[&k, &v]));
         }
     }
     // MFG Unlocker (F1, MFG UNLOCKER): DLSS frame generation on RTX 20 and 30 cards. Asked once
@@ -2331,8 +2311,8 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
     let warmup_mark = if restart || named_cache || !first_start { None } else { warmup_mark(&home, &program) };
     let preload_mark = (!restart).then(|| mark_path(&home, &program)).flatten();
     if warmup_mark.is_some() {
-        println!("The shaders are not fully preloaded for this version of darner.exe: preloading them before the game starts.");
-        println!("This can take a while. \"Play now\" in the window starts the game at once; what was made is kept.");
+        println!("{}", tr("play.preload.incomplete"));
+        println!("{}", tr("play.preload.skip_hint"));
     }
     // Where the menu saves, and how it starts the title again: with this start's options.
     s.insert("DARNER_MENU_FILE".to_owned(), menu_file.to_string_lossy().into_owned());
@@ -2459,6 +2439,10 @@ fn restart_args(o: &Play) -> String {
     }
     args.extend(["--fg-type".to_owned(), quoted(&o.fg_type), "--fps".to_owned(), o.fps.to_string()]);
     for more in &o.more {
+        // The running environment already carries this count. Let F1's saved choice win on restart.
+        if darner_core::renamed::new_names(more).split_once('=').is_some_and(|(key, _)| key.trim().eq_ignore_ascii_case(PRELOAD_JOBS)) {
+            continue;
+        }
         args.extend(["--set".to_owned(), quoted(more)]);
     }
     args.join(" ")
@@ -2527,7 +2511,7 @@ pub(crate) fn restore_console() {
 /// the text stays until a key is pressed.
 pub(crate) fn hold_window() {
     if std::io::stdin().is_terminal() {
-        print!("Press Enter to close this window.");
+        print!("{}", tr("play.press_enter_to_close"));
         let _ = std::io::stdout().flush();
         let _ = std::io::stdin().read_line(&mut String::new());
     }
