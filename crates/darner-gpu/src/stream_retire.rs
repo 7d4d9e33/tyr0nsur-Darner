@@ -64,10 +64,11 @@ impl PoolClass {
 }
 
 /// Whether generation-based streaming retirement is active
-/// (`DARNER_STREAM_RETIRE=0` disables for A/B comparison).
+/// (`DARNER_STREAM_RETIRE=1`; off until a run of ours checks that no texture the card
+/// still reads is let go: #320).
 pub fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("DARNER_STREAM_RETIRE").is_none_or(|v| v != "0"))
+    *ON.get_or_init(|| crate::switch::on("DARNER_STREAM_RETIRE"))
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -140,6 +141,13 @@ pub fn next_alloc_id() -> u64 {
 /// Records a **successful** mapping or commit of `[base, base + len)` in the
 /// post-success ledger.
 pub fn record_mapped(base: usize, len: usize, class: PoolClass, alloc_id: u64) {
+    // (Kept only with the switch on: a lock and an entry per 64 KiB page mapped.)
+    if enabled() {
+        note_mapped(base, len, class, alloc_id);
+    }
+}
+
+fn note_mapped(base: usize, len: usize, class: PoolClass, alloc_id: u64) {
     if base == 0 || len == 0 {
         return;
     }
@@ -164,6 +172,12 @@ pub fn record_mapped(base: usize, len: usize, class: PoolClass, alloc_id: u64) {
 /// Records a **successful** unmap or free of `[base, base + len)`, bumping the
 /// mapping generation and queuing the range for fence-gated GPU retirement.
 pub fn record_unmapped(base: usize, len: usize) {
+    if enabled() {
+        note_unmapped(base, len);
+    }
+}
+
+fn note_unmapped(base: usize, len: usize) {
     if base == 0 || len == 0 {
         return;
     }
@@ -322,16 +336,16 @@ mod tests {
     fn partial_unmap_keeps_multi_page_resource_live() {
         let base = 0x5000_0000usize;
         let id = next_alloc_id();
-        record_mapped(base, 3 * STREAM_PAGE, PoolClass::GpuPrimary, id);
+        note_mapped(base, 3 * STREAM_PAGE, PoolClass::GpuPrimary, id);
         assert!(!is_wholly_unmapped(base as u64, (3 * STREAM_PAGE) as u64));
 
         // Unmap only the first page: resource must remain live (partial unmap).
-        record_unmapped(base, STREAM_PAGE);
+        note_unmapped(base, STREAM_PAGE);
         assert!(!is_wholly_unmapped(base as u64, (3 * STREAM_PAGE) as u64));
         assert!(is_wholly_unmapped(base as u64, STREAM_PAGE as u64));
 
         // Unmap remaining two pages: resource is now wholly unmapped.
-        record_unmapped(base + STREAM_PAGE, 2 * STREAM_PAGE);
+        note_unmapped(base + STREAM_PAGE, 2 * STREAM_PAGE);
         assert!(is_wholly_unmapped(base as u64, (3 * STREAM_PAGE) as u64));
     }
 }
