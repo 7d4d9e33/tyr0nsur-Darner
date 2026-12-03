@@ -1129,6 +1129,15 @@ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (
         for (k, v) in s_output_switches(s_out).unwrap_or_default() {
             set(k, v);
         }
+        // DLAA at the Series X's 4K output, for which the title's render-target heap and
+        // scene pool are too small (`heap_budget`: it stops a few seconds in). Made as big as
+        // ran on an RTX 5090 (8,000 MB and 1,600 MB). The scene stays the title's 2560x1440:
+        // a 3840x2160 one (DARNER_NATIVE_SIZE) stops the title at once on Series X
+        // (0x80000003 at +0x56a2afd, RTX 5070, 2026-12-02).
+        if !series_s && res == "4k" && dlss == "dlaa" {
+            set("DARNER_RT_HEAP_MB", "8000");
+            set("DARNER_SCENE_POOL_MB", "1600");
+        }
         if framegen {
             framegen_x = Some(times);
         } else if o.framegen_ready && !o.no_framegen_ready {
@@ -3011,6 +3020,23 @@ DARNER_MENU_ULTRA=1
         o.fg_type = "dlss".to_owned();
         let (s, _) = settings(&o, &[], Some(Path::new("x")));
         assert_eq!((s.get("DARNER_FRAMEGEN").map(String::as_str), s.get("DARNER_FSR_FRAMEGEN")), (Some("1"), None));
+    }
+
+    #[test]
+    fn dlaa_at_4k_makes_room_for_the_full_scene() {
+        let mut o = options();
+        (o.res, o.dlss) = ("4k".to_owned(), "dlaa".to_owned());
+        let (s, _) = settings(&o, &[], Some(Path::new("x")));
+        let get = |k: &str| s.get(k).map(String::as_str);
+        assert_eq!((get("DARNER_RT_HEAP_MB"), get("DARNER_SCENE_POOL_MB")), (Some("8000"), Some("1600")));
+        assert_eq!(get("DARNER_NATIVE_SIZE"), None);
+        // Not at 1440p, not with another mode, not on Series S.
+        for (res, dlss, series_s) in [("1440", "dlaa", false), ("4k", "quality", false), ("4k", "dlaa", true)] {
+            let mut o = options();
+            (o.res, o.dlss, o.series_s) = (res.to_owned(), dlss.to_owned(), series_s);
+            let (s, _) = settings(&o, &[], Some(Path::new("x")));
+            assert!(!s.contains_key("DARNER_RT_HEAP_MB") && !s.contains_key("DARNER_NATIVE_SIZE"), "{res} {dlss} {series_s}");
+        }
     }
 
     #[test]

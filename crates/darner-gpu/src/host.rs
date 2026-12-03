@@ -20975,10 +20975,21 @@ impl Host {
             if !supported {
                 // A quarter of players' logs (72 of 266 on 2026-12-03); the title's graphics
                 // heap then has no twin on the card and the card copies take slower ways.
-                tracing::warn!(
-                    "the CPU cannot map the card's memory: Resizable BAR is off in the BIOS (or Windows or the driver is too old for GPU upload heaps); slower, and less tested"
-                );
-                crate::start_notice::add(&["Resizable BAR is off: turn it on in the BIOS", "(Above 4G Decoding and Re-Size BAR) for speed", ""]);
+                // GPU upload heaps need Windows 11 24H2 (build 26100) as well as Resizable BAR:
+                // on 23H2 the answer is false with Resizable BAR on (#339).
+                let build = crate::resource::windows_build();
+                if !crate::resource::on_wine() && build.is_some_and(|b| b < crate::resource::SHARE_FROM_BUILD) {
+                    tracing::warn!(
+                        build = build.unwrap_or(0),
+                        "the CPU cannot map the card's memory: this Windows is older than Windows 11 24H2 (build 26100), which GPU upload heaps need besides Resizable BAR; slower, and less tested"
+                    );
+                    crate::start_notice::add(&["The card's memory is not mapped: this needs Windows 11 24H2", "or newer (and Resizable BAR on) for speed", ""]);
+                } else {
+                    tracing::warn!(
+                        "the CPU cannot map the card's memory: Resizable BAR is off in the BIOS (or the driver is too old for GPU upload heaps); slower, and less tested"
+                    );
+                    crate::start_notice::add(&["Resizable BAR is off: turn it on in the BIOS", "(Above 4G Decoding and Re-Size BAR) for speed", ""]);
+                }
             }
             supported
         })
