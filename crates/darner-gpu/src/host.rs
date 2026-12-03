@@ -1385,7 +1385,62 @@ pub(crate) fn trail(what: impl FnOnce() -> String) {
 /// it wrote), the lists of that submission, and since when ([`now_us`]).
 static SUBMITTING: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 
+/// Threads waiting for earlier submissions (flights) to land on the card:
+/// thread, since when ([`now_us`]) and why. A wait counted in the
+/// submitting thread's "preparing" time is time the card took, not ours: a
+/// hung card reads as many seconds of preparing without this.
+static LANDING_WAITS: Mutex<Vec<(u32, u64, &'static str)>> = Mutex::new(Vec::new());
+
+/// Holds a thread's entry in [`LANDING_WAITS`] for as long as it waits.
+struct LandingWait(u32);
+
+impl LandingWait {
+    fn new(why: &'static str) -> Self {
+        let thread = thread_id();
+        LANDING_WAITS.lock().unwrap_or_else(|e| e.into_inner()).push((thread, now_us(), why));
+        Self(thread)
+    }
+}
+
+impl Drop for LandingWait {
+    fn drop(&mut self) {
+        let mut waits = LANDING_WAITS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(at) = waits.iter().rposition(|&(thread, ..)| thread == self.0) {
+            waits.swap_remove(at);
+        }
+    }
+}
+
+/// The thread that last set [`SUBMITTING`] ([`thread_id`]).
+static SUBMITTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn thread_id_of_submitter() -> u32 {
+    SUBMITTER.load(Ordering::Relaxed)
+}
+
+/// The waits for landings in [`LANDING_WAITS`], for [`removal_context`]:
+/// empty when none.
+fn landing_waits_note(now: u64, submitter: u32) -> String {
+    let waits = LANDING_WAITS.lock().unwrap_or_else(|e| e.into_inner());
+    landing_waits_text(&waits, now, submitter)
+}
+
+fn landing_waits_text(waits: &[(u32, u64, &'static str)], now: u64, submitter: u32) -> String {
+    use std::fmt::Write;
+    let mut text = String::new();
+    for &(thread, since, why) in waits {
+        let who = if thread == submitter { "the submitting thread".to_owned() } else { format!("thread {thread}") };
+        let _ = write!(
+            text,
+            "; {who} was {why} (earlier submissions to finish on the card) for {:.1} ms",
+            now.saturating_sub(since) as f64 / 1000.0
+        );
+    }
+    text
+}
+
 fn submitting(phase: u64, lists: usize) {
+    SUBMITTER.store(thread_id(), Ordering::Relaxed);
     SUBMITTING[1].store(lists as u64, Ordering::Relaxed);
     SUBMITTING[2].store(now_us(), Ordering::Relaxed);
     SUBMITTING[0].store(phase, Ordering::Relaxed);
@@ -1426,6 +1481,7 @@ pub(crate) fn removal_context() -> String {
         started,
         finished,
     );
+    let _ = write!(text, "{}", landing_waits_note(now, thread_id_of_submitter()));
     let trail = TRAIL.lock().unwrap_or_else(|e| e.into_inner());
     let _ = write!(text, "; the last {} things done, newest last:", trail.len());
     for (at, thread, what) in trail.iter() {
@@ -2269,6 +2325,17 @@ pub(crate) fn warp_adapter() -> windows::core::Result<IDXGIAdapter> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_removal_report_names_waits_for_the_card_apart_from_preparing() {
+        assert_eq!(super::landing_waits_text(&[], 5_000, 7), "");
+        let waits = [(7, 1_000, "waiting for landings: lists in the air"), (9, 4_000, "waiting for landings: a memory value")];
+        let text = super::landing_waits_text(&waits, 21_000, 7);
+        assert_eq!(
+            text,
+            "; the submitting thread was waiting for landings: lists in the air (earlier submissions to finish on the card) for 20.0 ms; thread 9 was waiting for landings: a memory value (earlier submissions to finish on the card) for 17.0 ms"
+        );
+    }
+
     #[test]
     #[ignore = "CPU membership measurement; run optimized with --ignored --nocapture"]
     fn measure_large_buffer_membership_index() {
@@ -7983,7 +8050,7 @@ fn relay_wait(why: usize, done: impl Fn(&Line) -> bool) {
     LATE_STATS[why].fetch_add(1, Ordering::Relaxed);
     let was_working = working(false);
     let waiting = std::time::Instant::now();
-    let _waiting = crate::timeline::span(match why {
+    let what = match why {
         WHY_SYNC => "waiting for landings: everything (a present, the sweep)",
         WHY_VALUE => "waiting for landings: a memory value",
         WHY_STALE => "waiting for landings: title memory changed under shader writes",
@@ -7991,7 +8058,9 @@ fn relay_wait(why: usize, done: impl Fn(&Line) -> bool) {
         WHY_MOST => "waiting for landings: lists in the air",
         WHY_FENCE => "waiting for landings: a blocking fence wait",
         _ => "waiting for landings: another reason",
-    });
+    };
+    let _waiting = crate::timeline::span(what);
+    let _noted = LandingWait::new(what);
     while !done(&line) {
         // Nothing left to land: no landing would wake this again (a range
         // still pending that no flight in the line holds). The caller
@@ -8207,6 +8276,7 @@ fn sender_wait(done: impl Fn(&Line) -> bool) {
         return;
     }
     let _waiting = crate::timeline::span("waiting for landings: lists in the air");
+    let _noted = LandingWait::new("waiting for landings: lists in the air (as the sender)");
     while !done(&line) {
         line = LINE_LANDED.wait(line).unwrap_or_else(|e| e.into_inner());
     }
