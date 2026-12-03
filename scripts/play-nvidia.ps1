@@ -5,6 +5,7 @@
 #   .\scripts\play-nvidia.ps1 -Exe ... -Dlss off            the title's own upscaling, no DLSS
 #   .\scripts\play-nvidia.ps1 -Exe ... -Dlss balanced -FrameGen
 #   .\scripts\play-nvidia.ps1 -Exe ... -SeriesS             Series S profile (1280x720 inside, faster, softer)
+#   .\scripts\play-nvidia.ps1 -Exe ... -Build release       the fully optimised build (more than 10 min to build; for performance tests)
 #   .\scripts\play-nvidia.ps1 -Exe ... -Build diag          diagnostics build (slower; captures, timelines)
 #   .\scripts\play-nvidia.ps1 -Exe ... -FrameGen -ForceMfg   3x DLSS frame generation on an RTX 40 through MFG Unlocker (a mod)
 #   .\scripts\play-nvidia.ps1 -Exe ... -FgType fsr4 -FrameGen   AMD FSR 4 upscaling (quality) and FSR 4 frame generation (experimental)
@@ -25,7 +26,9 @@
 # Every DARNER_... switch is described in a comment where the code reads it.
 param(
     [Parameter(Mandatory)][string]$Exe,
-    [ValidateSet('diag', 'release')][string]$Build = 'release',
+    # fast (the default): the fast build in target\fast, roughly 3 minutes from an empty build, but not optimised
+    # as one unit; release: the fully optimised one, more than 10 minutes to build, for performance tests.
+    [ValidateSet('diag', 'fast', 'release')][string]$Build = 'fast',
     [switch]$SeriesS,
     # 1440: output and scene 2560x1440 (Series X, the image is patched); 1080to1440: scene 1920x1080 upscaled by
     # the title; 4k: the stock Series X output (3840x2160).
@@ -368,9 +371,17 @@ if (-not (Test-Path $darner)) {
     Push-Location $repo
     try {
         if ($Build -eq 'diag') { cargo build --locked --profile diag -p darner --features diagnostics }
+        elseif ($Build -eq 'fast') { cargo build --locked --profile fast -p darner }
         else { cargo build --release --locked -p darner }
     } finally { Pop-Location }
     if (-not (Test-Path $darner)) { Write-Host "The build did not make $darner."; exit 1 }
+}
+if ($Build -eq 'fast') {
+    # Said at every start, so a frame rate or a report from this build is not taken for a release build's.
+    Write-Host ('This is not a release build: This is a fast build (target/fast), which makes' + "`n" +
+        'compiling much faster, at the cost of a slight performance penalty. If you are' + "`n" +
+        'testing performance, or creating a release build, generate a fully optimized' + "`n" +
+        'build using the -Build release parameter (At least 10-15 mins)') -ForegroundColor Yellow
 }
 if (-not (Test-Path -LiteralPath $Exe)) { Write-Host "No $Exe."; exit 1 }
 # Absolute before the folder changes below: the title is started from the repository's folder, where a
