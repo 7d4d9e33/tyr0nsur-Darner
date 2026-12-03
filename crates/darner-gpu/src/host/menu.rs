@@ -178,7 +178,7 @@ const PAGE: &str = "DARNER_MENU_PAGE";
 /// The page a row is on (PRESETS and PAGE are on every page).
 fn page_of(var: &str) -> &'static str {
     match var {
-        X_RES | S_RES | S_OUT | CONSOLE | DLSS | RT | ADAPTER | "DARNER_DLSS_PRESET" | SHARPEN | SHARPENER | "DARNER_MENU_FPS" => "picture",
+        X_RES | S_RES | S_OUT | CONSOLE | DLSS | RT | ADAPTER | "DARNER_DLSS_PRESET" | SHARPEN | SHARPENER | MIP_BIAS | "DARNER_MENU_FPS" => "picture",
         "DARNER_AMBIENT" | "DARNER_SHADOW_LIFT" | "DARNER_PROBE_NEUTRAL" | "DARNER_AMBIENT_SPECULAR"
         | "DARNER_AMBIENT_AIR" | "DARNER_WATER_LIGHT" | "DARNER_LEAVE_OUT" | "DARNER_PAINTED_EVERY" => "lighting",
         "DARNER_INPLACE_VIEW" | "DARNER_VRAM_BUDGET_MB" | "DARNER_SOFT_VIEWS" | "DARNER_TEXTURE_NO_WAIT"
@@ -403,6 +403,8 @@ fn adapters() -> &'static [(&'static str, &'static str)] {
 /// Sharpening after DLSS (`crate::sharpen`) and which filter, live.
 const SHARPEN: &str = crate::sharpen::SWITCH;
 const SHARPENER: &str = crate::sharpen::SHARPENER;
+/// A texture LOD bias added to the samplers the title makes (`crate::mip_bias`), live.
+const MIP_BIAS: &str = crate::mip_bias::SWITCH;
 const ON_UNSET: &[(&str, &str)] = &[("1", "ON"), ("", "OFF")];
 const UNSET_ON: &[(&str, &str)] = &[("", "OFF"), ("1", "ON")];
 /// A part of the stats panel: shown unless turned off.
@@ -509,6 +511,8 @@ const ITEMS: &[Item] = &[
     // Sharpening of the DLSS picture (crate::sharpen); nothing without DLSS.
     Item { var: SHARPEN, label: "SHARPEN AMOUNT", values: &[("0", "OFF"), ("0.05", "0.05"), ("0.1", "0.1"), ("0.15", "0.15"), ("0.2", "0.2"), ("0.25", "0.25"), ("0.3", "0.3"), ("0.35", "0.35"), ("0.4", "0.4"), ("0.45", "0.45"), ("0.5", "0.5"), ("0.55", "0.55"), ("0.6", "0.6"), ("0.65", "0.65"), ("0.7", "0.7"), ("0.75", "0.75"), ("0.8", "0.8"), ("0.85", "0.85"), ("0.9", "0.9"), ("0.95", "0.95"), ("1", "1.0"), ("1.1", "1.1"), ("1.2", "1.2"), ("1.3", "1.3"), ("1.4", "1.4"), ("1.5", "1.5"), ("1.6", "1.6"), ("1.7", "1.7"), ("1.8", "1.8"), ("1.9", "1.9"), ("2", "2.0 (MAX)")], live: true },
     Item { var: SHARPENER, label: "SHARPENER", values: &[("", "NIS"), ("cas", "CAS")], live: true },
+    // Texture LOD bias for the samplers the title makes (crate::mip_bias): OFF is the title's own.
+    Item { var: MIP_BIAS, label: "TEXTURE LOD BIAS", values: &[("", "OFF"), ("auto", "AUTO (DLSS)"), ("auto-soft", "AUTO SOFT"), ("-3", "-3.00"), ("-2.75", "-2.75"), ("-2.5", "-2.50"), ("-2.25", "-2.25"), ("-2", "-2.00"), ("-1.75", "-1.75"), ("-1.5", "-1.50"), ("-1.25", "-1.25"), ("-1", "-1.00"), ("-0.75", "-0.75"), ("-0.5", "-0.50"), ("-0.25", "-0.25"), ("0", "0.00"), ("0.25", "+0.25"), ("0.5", "+0.50"), ("0.75", "+0.75"), ("1", "+1.00")], live: true },
     Item { var: "DARNER_AMBIENT", label: "LIGHT ESTIMATE", values: &[("0.8", "0.8"), ("1", "1"), ("0.5", "0.5"), ("", "OFF")], live: false },
     Item { var: "DARNER_SHADOW_LIFT", label: "GRAY SHADOW LIFT", values: &[("0", "0% (OFF)"), ("0.03", "10%"), ("0.06", "20%"), ("0.09", "30%"), ("0.12", "40%"), ("0.15", "50%"), ("0.18", "60%"), ("0.21", "70%"), ("0.24", "80%"), ("0.27", "90%"), ("0.3", "100% (MAX)")], live: true },
     Item { var: "DARNER_PROBE_NEUTRAL", label: "NEUTRAL PROBE LIGHT", values: &[("0.3", "ON"), ("0", "OFF")], live: false },
@@ -906,6 +910,11 @@ fn about_item(var: &str) -> [&'static str; 3] {
             "SHARPENS THE PICTURE DLSS MAKES, BEFORE THE INTERFACE IS",
             "DRAWN. HIGHER IS SHARPER. ONLY WITH DLSS ON. APPLIES LIVE",
             "AND SAVES. ABOVE 1.0 GOES PAST THE FILTER'S OWN MOST.",
+        ],
+        MIP_BIAS => [
+            "ADDS TO THE GAME TEXTURE LOD BIAS. MINUS = SHARPER, MAY",
+            "SHIMMER. AUTO: NVIDIA ADVICE FOR DLSS; SOFT: 1 STEP LESS.",
+            "NEW SAMPLERS FOLLOW AT ONCE; FULL EFFECT AT NEXT START.",
         ],
         SHARPENER => [
             "NIS FOLLOWS EDGES. CAS SHARPENS FINE TEXTURE TOO. AMOUNT",
@@ -2205,6 +2214,7 @@ impl Menu {
             "DARNER_KEY_STICK_MENU" => crate::set_key_stick_menu(value),
             SHARPEN => crate::sharpen::set(value),
             SHARPENER => crate::sharpen::set_sharpener(value),
+            MIP_BIAS => crate::mip_bias::set(value),
             _ => {}
         }
     }
@@ -3417,6 +3427,32 @@ mod tests {
             let saved = std::fs::read_to_string(&file).unwrap();
             assert!(saved.lines().any(|line| line == format!("{SHARPEN}={value}")), "{saved}");
         }
+    }
+
+    /// TEXTURE LOD BIAS is on the PICTURE page, live, and off (the title's own) by default; each
+    /// of its values names a mode.
+    #[test]
+    fn texture_lod_bias_is_a_live_picture_row_that_starts_off() {
+        let item = ITEMS.iter().find(|i| i.var == MIP_BIAS).unwrap();
+        assert_eq!(page_of(MIP_BIAS), "picture");
+        assert!(live(item));
+        assert_eq!(item.label, "TEXTURE LOD BIAS");
+        assert_eq!(item.values[0], ("", "OFF"));
+        assert_eq!(shown_value(item, ""), "OFF");
+        assert_eq!(item.values.len(), 3 + 17);
+        assert_eq!(crate::mip_bias::parse(item.values[1].0), crate::mip_bias::Mode::Auto);
+        assert_eq!(crate::mip_bias::parse(item.values[2].0), crate::mip_bias::Mode::AutoSoft);
+        let offsets: Vec<f32> = item.values[3..]
+            .iter()
+            .map(|(v, _)| match crate::mip_bias::parse(v) {
+                crate::mip_bias::Mode::Offset(o) => o,
+                other => panic!("{v}: {other:?}"),
+            })
+            .collect();
+        assert_eq!(offsets.first(), Some(&-3.0));
+        assert_eq!(offsets.last(), Some(&1.0));
+        assert!(offsets.windows(2).all(|w| w[1] - w[0] == 0.25));
+        assert!(!about_item(MIP_BIAS).iter().all(|l| l.is_empty()));
     }
 
     /// A mark that lands ends the warm-up; one that cannot (here, beside a
