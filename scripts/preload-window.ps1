@@ -10,11 +10,14 @@
 #   Complete-PreloadWindow $w 'Preload done after 4.2 min.' $true
 
 # The picture behind the window: -Splash when given (a file, or an http(s) URL fetched once into
-# %LOCALAPPDATA%\darner\splash), else the title's own splash screen (SplashScreenImage in MicrosoftGame.config
-# beside the executable). '' when there is none: the window is then plain.
-function Get-SplashImage([string]$Exe, [string]$Splash) {
+# splash under DARNER_HOME, default %LOCALAPPDATA%\darner), else the title's own splash screen
+# (SplashScreenImage in MicrosoftGame.config beside the executable). '' when there is none: the window is then plain.
+function Get-SplashImage([string]$Exe, [string]$Splash, [string]$HomeDir) {
     if ($Splash -match '^https?://') {
-        $dir = Join-Path $env:LOCALAPPDATA 'darner\splash'
+        if (-not $HomeDir) {
+            $HomeDir = if ($env:DARNER_HOME) { $env:DARNER_HOME } else { Join-Path $env:LOCALAPPDATA 'darner' }
+        }
+        $dir = Join-Path $HomeDir 'splash'
         $name = [IO.Path]::GetFileName(([Uri]$Splash).AbsolutePath)
         if (-not $name) { $name = 'splash.jpg' }
         $file = Join-Path $dir $name
