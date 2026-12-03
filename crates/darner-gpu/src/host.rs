@@ -1482,6 +1482,16 @@ pub(crate) fn removal_context() -> String {
         finished,
     );
     let _ = write!(text, "{}", landing_waits_note(now, thread_id_of_submitter()));
+    // Command allocators alive, one per host list and per prelude: on AMD cards each was said
+    // to take about 1 MiB of the card's 2 GB aperture, filled by 1,000 to 1,600 lists at the
+    // world-load burst (NominalDegu's traces, RX 6950 XT). Whether the losses here line up.
+    let _ = write!(
+        text,
+        "; host lists alive {} ({} never used), preludes alive {}",
+        ALIVE[0].load(Ordering::Relaxed),
+        LISTS[3].load(Ordering::Relaxed),
+        PRELUDES_ALIVE.load(Ordering::Relaxed)
+    );
     let trail = TRAIL.lock().unwrap_or_else(|e| e.into_inner());
     let _ = write!(text, "; the last {} things done, newest last:", trail.len());
     for (at, thread, what) in trail.iter() {
