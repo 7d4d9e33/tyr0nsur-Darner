@@ -3862,12 +3862,14 @@ impl Drop for Counted {
 }
 
 /// A chunk of scratch/upload memory for lists: the buffer, its mapping, its
-/// cached GPU virtual address, and whether it uses CPU write-back (`L0`) memory.
+/// cached GPU virtual address, whether it uses CPU write-back (`L0`) memory,
+/// and whether it lies in CPU-mapped card memory (`D3D12_HEAP_TYPE_GPU_UPLOAD`).
 struct Chunk {
     buffer: ID3D12Resource,
     data: usize,
     gpu: u64,
     wb: bool,
+    card: bool,
 }
 
 // SAFETY: a D3D12 resource (free-threaded) and its persistent mapping,
@@ -3917,6 +3919,9 @@ const SPARE_MOST: u64 = 128 << 20;
 const SPARE_FLOOR: u64 = 16 << 20;
 /// The same with [`keep_freed`].
 const SPARE_KEPT: u64 = 1 << 30;
+/// Cap for CPU-mapped card-memory (`GPU_UPLOAD`) spare scratch chunks so list
+/// scratch gets full VRAM bandwidth without starving texture VRAM headroom.
+const SPARE_CARD_MOST: u64 = 192 << 20;
 
 /// Whether lists share their scratch chunks: a list takes a chunk when it
 /// first needs one, a small one first, and gives all of them back when it
@@ -4027,9 +4032,44 @@ fn scratch_shared() -> bool {
     crate::toggled!("DARNER_SCRATCH_SHARED")
 }
 
-/// Scratch chunks no list holds: upload memory, then shared memory.
+/// Scratch chunks no list holds: upload memory, shared memory, then CPU-mapped
+/// card memory (`GPU_UPLOAD`, `DARNER_SCRATCH_CARD`).
 static SPARE: Mutex<Spare<Chunk>> = Mutex::new(Spare::new());
 static SPARE_SHARED: Mutex<Spare<Chunk>> = Mutex::new(Spare::new());
+static SPARE_CARD: Mutex<Spare<Chunk>> = Mutex::new(Spare::new());
+/// Kept bytes in [`SPARE_CARD`] (card VRAM, not host RAM), tracked separately
+/// so BAR scratch does not count against the host-RAM spare limit in [`give_chunks_to`].
+static SPARE_CARD_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Whether pooled [`HostList`] scratch chunks (`<= SCRATCH_CHUNK`, write-only
+/// on CPU, read repeatedly by shaders) use CPU-mapped card memory
+/// (`D3D12_HEAP_TYPE_GPU_UPLOAD`, resizable BAR; idea from upstream PR #4332
+/// by mstrmoos). On by default on discrete NVIDIA GPUs with resizable BAR and
+/// at least 12 GiB DXGI VRAM budget; set `DARNER_SCRATCH_CARD=0` to disable
+/// or `=1` to force on any resizable-BAR adapter.
+pub(crate) fn scratch_card(host: &Host) -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = match std::env::var_os("DARNER_SCRATCH_CARD") {
+            Some(v) if v == "0" => false,
+            Some(_) => host.mapped_card_memory(),
+            None => {
+                host.discrete_nvidia()
+                    && host.mapped_card_memory()
+                    && host.video_memory().is_some_and(|v| v[0] >= 12 << 30)
+            }
+        };
+        if on {
+            let budget_mb = host.video_memory().map_or(0, |v| v[0] >> 20);
+            tracing::info!(
+                budget_mb,
+                cap_mb = SPARE_CARD_MOST >> 20,
+                "list scratch in CPU-mapped card memory (DARNER_SCRATCH_CARD)"
+            );
+        }
+        on
+    })
+}
 
 /// Whether pooled [`HostList`] scratch chunks (`<= SCRATCH_CHUNK`) use CPU
 /// write-back (`L0`) memory: on by default on discrete NVIDIA adapters, or set
@@ -4065,17 +4105,45 @@ fn take_spare_wb<T>(spare: &mut Spare<T>, size: u64, wb: bool, is_wb: impl Fn(&T
 /// new and as many came back past the bound and were freed (about 1 ms each,
 /// a committed upload buffer).
 fn take_chunk(host: &Host, size: u64, wb: bool) -> Option<(Chunk, u64)> {
-    take_chunk_kind(host, size, wb, false)
+    take_chunk_kind(host, size, wb, false, false)
 }
 
-/// [`take_chunk`], from the shared-memory pool ([`SPARE_SHARED`]) with `shared`.
-fn take_chunk_kind(host: &Host, size: u64, wb: bool, shared: bool) -> Option<(Chunk, u64)> {
+/// [`take_chunk`], from the shared-memory pool ([`SPARE_SHARED`]) with `shared`
+/// or the CPU-mapped card-memory pool ([`SPARE_CARD`]) with `card_ok`.
+fn take_chunk_kind(host: &Host, size: u64, wb: bool, shared: bool, card_ok: bool) -> Option<(Chunk, u64)> {
+    let any = scratch_any_size();
+    if card_ok && !shared {
+        if scratch_pool() {
+            let mut spare = SPARE_CARD.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((chunk, size)) = take_kept(&mut spare, size, any, |_| true) {
+                SPARE_CARD_BYTES.fetch_sub(size, Ordering::Relaxed);
+                ALIVE[3].fetch_sub(1, Ordering::Relaxed);
+                ALIVE[4].fetch_sub(size, Ordering::Relaxed);
+                ALIVE[5].fetch_add(1, Ordering::Relaxed);
+                return Some((chunk, size));
+            }
+        }
+        let lane = reserve::chunk_lane(host, size, wb, false, true);
+        if let Some(chunk) = lane.and_then(reserve::take_chunk) {
+            ALIVE[1].fetch_add(1, Ordering::Relaxed);
+            ALIVE[2].fetch_add(size, Ordering::Relaxed);
+            return Some((chunk, size));
+        }
+        let started = Instant::now();
+        if let Some(chunk) = new_card_chunk(host, size) {
+            if lane.is_some() {
+                reserve::made_by_list(started);
+            }
+            ALIVE[1].fetch_add(1, Ordering::Relaxed);
+            ALIVE[2].fetch_add(size, Ordering::Relaxed);
+            return Some((chunk, size));
+        }
+    }
     let pool = if shared { &SPARE_SHARED } else { &SPARE };
     if scratch_pool() {
         let mut spare = pool.lock().unwrap_or_else(|e| e.into_inner());
         // A write-back chunk asked for and none kept: a write-combined one
         // serves (`take_spare_wb`).
-        let any = scratch_any_size();
         if let Some((chunk, size)) = take_kept(&mut spare, size, any, |c| shared || c.wb == wb)
             .or_else(|| (wb && !shared).then(|| take_kept(&mut spare, size, any, |_| true)).flatten())
         {
@@ -4087,14 +4155,14 @@ fn take_chunk_kind(host: &Host, size: u64, wb: bool, shared: bool) -> Option<(Ch
     }
     // None kept: one made ahead, resident already ([`reserve`]), else one made
     // now, waited for on this thread.
-    let lane = reserve::chunk_lane(host, size, wb, shared);
+    let lane = reserve::chunk_lane(host, size, wb, shared, false);
     if let Some(chunk) = lane.and_then(reserve::take_chunk) {
         ALIVE[1].fetch_add(1, Ordering::Relaxed);
         ALIVE[2].fetch_add(size, Ordering::Relaxed);
         return Some((chunk, size));
     }
     let started = Instant::now();
-    let chunk = new_chunk(host, size, wb, shared)?;
+    let chunk = new_chunk(host, size, wb, shared, false)?;
     if lane.is_some() {
         reserve::made_by_list(started);
     }
@@ -4103,17 +4171,41 @@ fn take_chunk_kind(host: &Host, size: u64, wb: bool, shared: bool) -> Option<(Ch
     Some((chunk, size))
 }
 
-/// A new scratch chunk of `size` bytes: in shared memory with `shared`, else
-/// upload memory, write-back if `wb` asks and the host gives it.
-fn new_chunk(host: &Host, size: u64, wb: bool, shared: bool) -> Option<Chunk> {
+/// A new scratch chunk of `size` bytes strictly in CPU-mapped card memory
+/// (`GPU_UPLOAD`); returns `None` when BAR allocation fails so callers can
+/// fall back to [`SPARE`] reuse before allocating a fresh upload buffer.
+fn new_card_chunk(host: &Host, size: u64) -> Option<Chunk> {
+    let (buffer, data) = host.mapped_card_buffer(size, false)?;
+    name(&buffer, || "list card scratch".into());
+    // SAFETY: a live buffer.
+    let gpu = unsafe { buffer.GetGPUVirtualAddress() };
+    Some(Chunk {
+        buffer,
+        data: data as usize,
+        gpu,
+        wb: false,
+        card: true,
+    })
+}
+
+/// A new scratch chunk of `size` bytes: in shared memory with `shared`, in
+/// CPU-mapped card memory (`GPU_UPLOAD`) with `card`, else upload memory,
+/// write-back if `wb` asks and the host gives it.
+fn new_chunk(host: &Host, size: u64, wb: bool, shared: bool, card: bool) -> Option<Chunk> {
+    if !shared && card && let Some(chunk) = new_card_chunk(host, size) {
+        return Some(chunk);
+    }
     let (buffer, data, actual_wb) = if shared {
         let (b, d) = host.shared_buffer(size)?;
+        crate::cardledger::shared_use(&b, crate::cardledger::Use::ListScratch);
+        name(&b, || "list shared scratch".into());
         (b, d, false)
     } else {
-        host.upload_buffer_maybe_wb(size, wb)?
+        let (b, d, actual_wb) = host.upload_buffer_maybe_wb(size, wb)?;
+        crate::cardledger::shared_use(&b, crate::cardledger::Use::ListScratch);
+        name(&b, || "list scratch".into());
+        (b, d, actual_wb)
     };
-    crate::cardledger::shared_use(&buffer, crate::cardledger::Use::ListScratch);
-    name(&buffer, || if shared { "list shared scratch" } else { "list scratch" }.into());
     // SAFETY: a live buffer.
     let gpu = unsafe { buffer.GetGPUVirtualAddress() };
     Some(Chunk {
@@ -4121,6 +4213,7 @@ fn new_chunk(host: &Host, size: u64, wb: bool, shared: bool) -> Option<Chunk> {
         data: data as usize,
         gpu,
         wb: actual_wb,
+        card: false,
     })
 }
 
@@ -4154,23 +4247,53 @@ fn give_chunks_to(chunks: Vec<(Chunk, u64)>, shared: bool) {
         return;
     }
     let mut freed = Vec::new();
+    let mut card_chunks = Vec::new();
     {
         let pool = if shared { &SPARE_SHARED } else { &SPARE };
         let mut spare = pool.lock().unwrap_or_else(|e| e.into_inner());
         for (chunk, size) in chunks {
+            if chunk.card && !shared {
+                card_chunks.push((chunk, size));
+                continue;
+            }
             let back = if scratch_pool() {
                 let limit = if keep_freed() && !crate::residency::limited_host_ram() {
                     SPARE_KEPT
                 } else {
                     SPARE_MOST
                 };
-                let other = ALIVE[4].load(Ordering::Relaxed).saturating_sub(spare.bytes);
+                let host_spare = ALIVE[4]
+                    .load(Ordering::Relaxed)
+                    .saturating_sub(SPARE_CARD_BYTES.load(Ordering::Relaxed));
+                let other = host_spare.saturating_sub(spare.bytes);
                 spare.give(chunk, size, limit.saturating_sub(other))
             } else {
                 Some(chunk)
             };
             match back {
                 None => {
+                    ALIVE[3].fetch_add(1, Ordering::Relaxed);
+                    ALIVE[4].fetch_add(size, Ordering::Relaxed);
+                }
+                Some(chunk) => {
+                    ALIVE[1].fetch_sub(1, Ordering::Relaxed);
+                    ALIVE[2].fetch_sub(size, Ordering::Relaxed);
+                    freed.push(chunk);
+                }
+            }
+        }
+    }
+    if !card_chunks.is_empty() {
+        let mut spare = SPARE_CARD.lock().unwrap_or_else(|e| e.into_inner());
+        for (chunk, size) in card_chunks {
+            let back = if scratch_pool() {
+                spare.give(chunk, size, SPARE_CARD_MOST)
+            } else {
+                Some(chunk)
+            };
+            match back {
+                None => {
+                    SPARE_CARD_BYTES.fetch_add(size, Ordering::Relaxed);
                     ALIVE[3].fetch_add(1, Ordering::Relaxed);
                     ALIVE[4].fetch_add(size, Ordering::Relaxed);
                 }
@@ -4190,9 +4313,12 @@ fn give_chunks_to(chunks: Vec<(Chunk, u64)>, shared: bool) {
         let now = now_ms();
         let last = LAST.load(Ordering::Relaxed);
         if now >= last + 10_000 && LAST.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
-            for pool in [&SPARE, &SPARE_SHARED] {
+            for (pool, is_card) in [(&SPARE, false), (&SPARE_SHARED, false), (&SPARE_CARD, true)] {
                 let trimmed = pool.lock().unwrap_or_else(|e| e.into_inner()).trim();
                 for (chunk, size) in trimmed {
+                    if is_card {
+                        SPARE_CARD_BYTES.fetch_sub(size, Ordering::Relaxed);
+                    }
                     ALIVE[3].fetch_sub(1, Ordering::Relaxed);
                     ALIVE[4].fetch_sub(size, Ordering::Relaxed);
                     ALIVE[1].fetch_sub(1, Ordering::Relaxed);
@@ -4213,19 +4339,39 @@ fn give_chunks_to(chunks: Vec<(Chunk, u64)>, shared: bool) {
 /// than it was).
 fn spare_what_fits(chunks: Vec<(Chunk, u64)>) -> Vec<(Chunk, u64)> {
     let mut kept = Vec::new();
-    let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
-    let limit = if keep_freed() && !crate::residency::limited_host_ram() {
-        SPARE_KEPT
-    } else {
-        SPARE_MOST
-    };
-    for (chunk, size) in chunks {
-        match spare.give(chunk, size, limit) {
-            None => {
-                ALIVE[3].fetch_add(1, Ordering::Relaxed);
-                ALIVE[4].fetch_add(size, Ordering::Relaxed);
+    let mut card_chunks = Vec::new();
+    {
+        let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
+        let limit = if keep_freed() && !crate::residency::limited_host_ram() {
+            SPARE_KEPT
+        } else {
+            SPARE_MOST
+        };
+        for (chunk, size) in chunks {
+            if chunk.card {
+                card_chunks.push((chunk, size));
+                continue;
             }
-            Some(chunk) => kept.push((chunk, size)),
+            match spare.give(chunk, size, limit) {
+                None => {
+                    ALIVE[3].fetch_add(1, Ordering::Relaxed);
+                    ALIVE[4].fetch_add(size, Ordering::Relaxed);
+                }
+                Some(chunk) => kept.push((chunk, size)),
+            }
+        }
+    }
+    if !card_chunks.is_empty() {
+        let mut spare = SPARE_CARD.lock().unwrap_or_else(|e| e.into_inner());
+        for (chunk, size) in card_chunks {
+            match spare.give(chunk, size, SPARE_CARD_MOST) {
+                None => {
+                    SPARE_CARD_BYTES.fetch_add(size, Ordering::Relaxed);
+                    ALIVE[3].fetch_add(1, Ordering::Relaxed);
+                    ALIVE[4].fetch_add(size, Ordering::Relaxed);
+                }
+                Some(chunk) => kept.push((chunk, size)),
+            }
         }
     }
     kept
@@ -4349,11 +4495,26 @@ fn sweep_spare_chunks() {
         freed.extend(spare.trim_above(left));
         left = left.saturating_sub(spare.bytes);
     }
+    let card_left = if keeps_under_pressure() {
+        SPARE_CARD_MOST.min(64 << 20)
+    } else {
+        SPARE_FLOOR
+    };
+    let card_freed: u64 = {
+        let mut spare = SPARE_CARD.lock().unwrap_or_else(|e| e.into_inner());
+        let trimmed = spare.trim_above(card_left);
+        let sum = trimmed.iter().map(|(_, s)| *s).sum();
+        freed.extend(trimmed);
+        sum
+    };
     if freed.is_empty() {
         return;
     }
     let count = freed.len() as u64;
     let bytes: u64 = freed.iter().map(|(_, s)| *s).sum();
+    if card_freed > 0 {
+        SPARE_CARD_BYTES.fetch_sub(card_freed, Ordering::Relaxed);
+    }
     ALIVE[1].fetch_sub(count, Ordering::Relaxed);
     ALIVE[2].fetch_sub(bytes, Ordering::Relaxed);
     ALIVE[3].fetch_sub(count, Ordering::Relaxed);
@@ -4403,7 +4564,8 @@ pub fn trim_spare_chunks() -> u64 {
     uav_pool::trim_uav_spare_pressure();
     // The chunks made ahead go too: what calls this wants the memory back.
     let ahead = reserve::let_go_chunks();
-    let mut left = spare_trim_to(keeps_under_pressure(), crate::residency::critical_commit());
+    let critical = crate::residency::critical_commit();
+    let mut left = spare_trim_to(keeps_under_pressure(), critical);
     let mut freed: Vec<(Chunk, u64)> = Vec::new();
     for pool in [&SPARE, &SPARE_SHARED] {
         let mut spare = pool.lock().unwrap_or_else(|e| e.into_inner());
@@ -4422,11 +4584,35 @@ pub fn trim_spare_chunks() -> u64 {
             left = left.saturating_sub(spare.bytes);
         }
     }
+    // `SPARE_CARD` lives in card VRAM, not host RAM: trim it against its own cap
+    // (0 under critical commit / hard flush, else up to 64 MiB under pressure).
+    let card_left = if critical { 0 } else { SPARE_CARD_MOST.min(64 << 20) };
+    let mut card_freed = 0u64;
+    {
+        let mut spare = SPARE_CARD.lock().unwrap_or_else(|e| e.into_inner());
+        if card_left == 0 {
+            card_freed = spare.bytes;
+            spare.bytes = 0;
+            spare.low = 0;
+            freed.append(&mut spare.kept);
+        } else {
+            while spare.bytes > card_left && !spare.kept.is_empty() {
+                let (chunk, size) = spare.kept.remove(0);
+                spare.bytes -= size;
+                card_freed += size;
+                freed.push((chunk, size));
+            }
+            spare.low = spare.low.min(spare.bytes);
+        }
+    }
     if freed.is_empty() {
         return ahead;
     }
     let count = freed.len() as u64;
     let bytes: u64 = freed.iter().map(|(_, s)| *s).sum();
+    if card_freed > 0 {
+        SPARE_CARD_BYTES.fetch_sub(card_freed, Ordering::Relaxed);
+    }
     ALIVE[1].fetch_sub(count, Ordering::Relaxed);
     ALIVE[2].fetch_sub(bytes, Ordering::Relaxed);
     ALIVE[3].fetch_sub(count, Ordering::Relaxed);
@@ -4441,14 +4627,22 @@ pub fn trim_spare_chunks() -> u64 {
 /// buffers in the same budget, the PC's memory the card may use, which can run out while the
 /// PC still has memory free. The bytes freed.
 fn free_all_spares() -> u64 {
-    let chunks: Vec<(Chunk, u64)> = {
-        let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut chunks: Vec<(Chunk, u64)> = Vec::new();
+    let mut card_freed = 0u64;
+    for (pool, is_card) in [(&SPARE, false), (&SPARE_CARD, true)] {
+        let mut spare = pool.lock().unwrap_or_else(|e| e.into_inner());
+        if is_card {
+            card_freed += spare.bytes;
+        }
         spare.bytes = 0;
         spare.low = 0;
-        std::mem::take(&mut spare.kept)
-    };
+        chunks.extend(std::mem::take(&mut spare.kept));
+    }
     let count = chunks.len() as u64;
     let mut bytes: u64 = chunks.iter().map(|(_, s)| *s).sum();
+    if card_freed > 0 {
+        SPARE_CARD_BYTES.fetch_sub(card_freed, Ordering::Relaxed);
+    }
     ALIVE[1].fetch_sub(count, Ordering::Relaxed);
     ALIVE[2].fetch_sub(bytes, Ordering::Relaxed);
     ALIVE[3].fetch_sub(count, Ordering::Relaxed);
@@ -5188,6 +5382,10 @@ struct Deferred {
     /// Buffer ranges refreshed since the last title copy (host copy,
     /// address, bytes): refreshing them again would find the same bytes.
     refreshed: std::collections::HashSet<(usize, usize, usize), std::hash::BuildHasherDefault<AddressHash>>,
+    /// Merged covered `[start, end)` refresh intervals per host copy since the
+    /// last title copy (`DARNER_REFRESH_WITHIN`, on unless `0`): skips
+    /// sub-ranges already covered by earlier refreshes in the same run.
+    refreshed_spans: std::collections::HashMap<usize, Vec<(usize, usize)>, std::hash::BuildHasherDefault<AddressHash>>,
     /// Ranges declared written by shaders since the list last wrote title
     /// memory (host copy, address, bytes): declaring them again would
     /// change nothing.
@@ -5278,6 +5476,7 @@ impl Deferred {
     /// date before them is not any more.
     fn title_written(&mut self) {
         self.refreshed.clear();
+        self.refreshed_spans.clear();
         self.gpu_written.clear();
         self.filled.clear();
         self.constants.clear();
@@ -5303,6 +5502,7 @@ impl Deferred {
         self.kept.trim();
         self.bound.trim();
         self.refreshed.trim();
+        self.refreshed_spans.trim();
         self.gpu_written.trim();
         self.filled.trim();
         self.constants.trim();
@@ -5872,7 +6072,7 @@ mod relay_tests {
 fn late_most() -> usize {
     static MOST: OnceLock<usize> = OnceLock::new();
     *MOST.get_or_init(|| {
-        std::env::var("DARNER_LATE_WAIT_LISTS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(256).max(1)
+        std::env::var("DARNER_LATE_WAIT_LISTS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(384).max(1)
     })
 }
 
@@ -6433,7 +6633,9 @@ unsafe impl Send for Handoff {}
 /// in run refresh-ab-6 of the same build, ended no run; why the two together
 /// did was not found.)
 fn present_sent() -> bool {
-    crate::asked_for!("DARNER_PRESENT_SENT") && can_publish()
+    // Mode 1 (`DARNER_SUBMIT_SPLIT=1`) can leave a host list unclosed when combined
+    // with `DARNER_PRESENT_SENT=1`; mode 2 (`split2::on()`) and mode 0 stay safe.
+    crate::asked_for!("DARNER_PRESENT_SENT") && can_publish() && !crate::asked_for!("DARNER_SUBMIT_SPLIT")
 }
 
 /// A present published for [`sender`] ([`present_sent`]): the swap chain,
@@ -12538,6 +12740,37 @@ mod made_once_tests {
     }
 }
 
+/// Whether `HostList::defer_refresh` skips a refresh whose `[address, address + len)`
+/// is already covered by earlier refreshes of the same copy since the last title copy
+/// (`DARNER_REFRESH_WITHIN`, on unless `0`; idea from upstream PR #4877 by Kenzim).
+fn refresh_within() -> bool {
+    crate::toggled!("DARNER_REFRESH_WITHIN")
+}
+
+/// Checks whether `[start, end)` is already contained in a sorted, non-overlapping
+/// span list; if not, inserts and merges it and returns `false`.
+fn refresh_within_covers_or_insert(spans: &mut Vec<(usize, usize)>, start: usize, end: usize) -> bool {
+    let idx = spans.partition_point(|&(a, _)| a <= start);
+    if idx > 0 && spans[idx - 1].1 >= end {
+        return true;
+    }
+    let mut lo = start;
+    let mut hi = end;
+    let mut merge_from = idx;
+    if idx > 0 && spans[idx - 1].1 >= lo {
+        merge_from = idx - 1;
+        lo = spans[merge_from].0;
+        hi = hi.max(spans[merge_from].1);
+    }
+    let mut merge_to = idx;
+    while merge_to < spans.len() && spans[merge_to].0 <= hi {
+        hi = hi.max(spans[merge_to].1);
+        merge_to += 1;
+    }
+    spans.splice(merge_from..merge_to, std::iter::once((lo, hi)));
+    false
+}
+
 impl HostList {
     /// The list as `ID3D12GraphicsCommandList7`, asked when it was made: the
     /// enhanced barriers of `DARNER_NARROW_BARRIERS` and of the placed copies
@@ -14158,12 +14391,21 @@ impl HostList {
         len: usize,
     ) {
         let mut deferred = self.deferred();
-        let key = (std::sync::Arc::as_ptr(shadow) as usize, address, len);
-        if deferred.refreshed.insert(key) {
-            deferred
-                .copies
-                .push(Step::Refresh(shadow.clone(), address, len));
+        let ptr = std::sync::Arc::as_ptr(shadow) as usize;
+        let key = (ptr, address, len);
+        if !deferred.refreshed.insert(key) {
+            return;
         }
+        if len > 0 && refresh_within() {
+            let end = address.saturating_add(len);
+            let spans = deferred.refreshed_spans.entry(ptr).or_default();
+            if refresh_within_covers_or_insert(spans, address, end) {
+                return;
+            }
+        }
+        deferred
+            .copies
+            .push(Step::Refresh(shadow.clone(), address, len));
     }
 
     /// Shaders of the list write `[address, address + len)` of a buffer's
@@ -14276,7 +14518,7 @@ impl HostList {
                     {
                         // SAFETY: a live buffer.
                         let gpu = unsafe { buffer.GetGPUVirtualAddress() };
-                        Chunk { buffer, data: data as usize, gpu, wb: false }
+                        Chunk { buffer, data: data as usize, gpu, wb: false, card: false }
                     }
                 }
             };
@@ -14357,7 +14599,7 @@ impl HostList {
             } else {
                 SCRATCH_CHUNK
             };
-            let (chunk, size) = take_chunk_kind(host, size, !shared && scratch_wb(host), shared)?;
+            let (chunk, size) = take_chunk_kind(host, size, !shared && scratch_wb(host), shared, !shared && scratch_card(host))?;
             s.chunks.push((chunk, size));
             s.used = 0;
         }
@@ -14901,7 +15143,8 @@ impl HostList {
                         copies += 1;
                     }
                     crate::port::filled(src, len);
-                    if let Some(f) = batch.forwards.iter().find(|f| f.fill == (n, i))
+                    if !batch.forwards.is_empty()
+                        && let Some(f) = batch.forwards.iter().find(|f| f.fill == (n, i))
                         && let Some(from) = batch.kept.iter().find(|k| k.0 == f.copy).and_then(|k| k.1.get(f.at..f.at + len))
                     {
                         let started = std::time::Instant::now();
@@ -15565,6 +15808,10 @@ struct Batch {
     gpu_owned: Vec<(std::sync::Arc<crate::shadow::Shadow>, usize)>,
     declared: Vec<Declared>,
     declared_at: ByCopy<usize>,
+    /// 1-entry inline caches for [`Batch::add`] (consecutive refreshes often
+    /// target the same large heap buffer).
+    last_ahead: (usize, usize, usize),
+    last_index: (usize, usize),
 }
 
 thread_local! {
@@ -15967,6 +16214,8 @@ impl Batch {
         self.gpu_owned.clear();
         self.declared.clear();
         self.declared_at.clear();
+        self.last_ahead = (0, 0, 0);
+        self.last_index = (0, 0);
         SPARE_BATCH.set(Some(self));
     }
 
@@ -16036,7 +16285,19 @@ impl Batch {
     fn add(&mut self, shadow: &std::sync::Arc<crate::shadow::Shadow>, address: usize, len: usize) {
         let end = address + len;
         let key = std::sync::Arc::as_ptr(shadow) as usize;
-        if self.ahead.get(&key).is_some_and(|&(from, to)| from <= address && end <= to) {
+        if self.last_ahead.0 == key && key != 0 {
+            if self.last_ahead.1 <= address && end <= self.last_ahead.2 {
+                return;
+            }
+        } else if let Some(&(from, to)) = self.ahead.get(&key) {
+            self.last_ahead = (key, from, to);
+            if from <= address && end <= to {
+                return;
+            }
+        }
+        if self.last_index.0 == key && key != 0 {
+            let r = &mut self.refreshes[self.last_index.1];
+            (r.1, r.2) = (r.1.min(address), r.2.max(end));
             return;
         }
         // `DARNER_REFRESH_ADD_SIFT=1`: a refresh the journal already says
@@ -16057,12 +16318,15 @@ impl Batch {
         }
         match self.index.get(&key) {
             Some(&at) => {
+                self.last_index = (key, at);
                 let r = &mut self.refreshes[at];
                 (r.1, r.2) = (r.1.min(address), r.2.max(end));
             }
             None => {
-                self.index.insert(key, self.refreshes.len());
+                let at = self.refreshes.len();
+                self.index.insert(key, at);
                 self.refreshes.push((shadow.clone(), address, end));
+                self.last_index = (key, at);
             }
         }
     }
@@ -16079,15 +16343,20 @@ impl Batch {
     fn flush_one(&mut self, shadow: &std::sync::Arc<crate::shadow::Shadow>) {
         // From here on it is refreshed around what the shaders write. (What
         // is in front of all the steps was, up to here.)
+        let key = std::sync::Arc::as_ptr(shadow) as usize;
         if !self.front {
-            self.ahead.remove(&(std::sync::Arc::as_ptr(shadow) as usize));
+            self.ahead.remove(&key);
+            if self.last_ahead.0 == key {
+                self.last_ahead = (0, 0, 0);
+            }
         }
         if self.refreshes.is_empty() {
             return;
         }
-        let Some(at) = self.index.remove(&(std::sync::Arc::as_ptr(shadow) as usize)) else {
+        let Some(at) = self.index.remove(&key) else {
             return;
         };
+        self.last_index = (0, 0);
         let (shadow, from, to) = self.refreshes.swap_remove(at);
         // The last entry took its place.
         if let Some(moved) = self.refreshes.get(at) {
@@ -16146,6 +16415,7 @@ impl Batch {
     fn title_written(&mut self) {
         self.flush();
         self.ahead.clear();
+        self.last_ahead = (0, 0, 0);
         self.textures.clear();
         if watch_pipe::epoch_on() {
             watch_pipe::bump_settle_gen();
@@ -16162,6 +16432,7 @@ impl Batch {
         let overlaps = |from: usize, to: usize| written_over(from, to, dst, end, aliases);
         if !self.ahead.is_empty() {
             self.ahead.retain(|_, &mut (from, to)| !overlaps(from, to));
+            self.last_ahead = (0, 0, 0);
         }
         if !self.textures.is_empty() {
             self.textures.retain(|_, &mut (from, to)| !overlaps(from, to));
@@ -16216,6 +16487,7 @@ impl Batch {
     ) {
         self.front_dirty.clear();
         self.front = true;
+        self.last_ahead = (0, 0, 0);
         let _flush = crate::timeline::span("refreshes of copies");
         let started = std::time::Instant::now();
         let before = [0, 2].map(|i| PREPARING[i].load(Ordering::Relaxed));
@@ -16369,6 +16641,7 @@ impl Batch {
             .into_iter()
             .filter_map(|(key, from, to)| Some((copies.get(&key)?.clone(), from, to)))
             .collect();
+        self.last_ahead = (0, 0, 0);
         for (shadow, from, to) in &due {
             self.ahead.insert(std::sync::Arc::as_ptr(shadow) as usize, (*from, *to));
         }
@@ -16561,6 +16834,7 @@ impl Batch {
     /// The pending refreshes are done (a flush, if there are any).
     fn flush_refreshes(&mut self) {
         self.index.clear();
+        self.last_index = (0, 0);
         if self.refreshes.is_empty() {
             return;
         }
@@ -23594,6 +23868,22 @@ void main(uint3 tid : SV_DispatchThreadID) {
             after_sub_us * SUBS_PER_FRAME as f64,
             before_ns / after_ns,
         );
+    }
+
+    #[test]
+    fn refresh_within_skips_covered_subranges_and_merges() {
+        use super::refresh_within_covers_or_insert;
+        let mut spans = Vec::new();
+        assert!(!refresh_within_covers_or_insert(&mut spans, 0x1000, 0x2000));
+        assert!(refresh_within_covers_or_insert(&mut spans, 0x1200, 0x1800));
+        assert!(refresh_within_covers_or_insert(&mut spans, 0x1000, 0x2000));
+        assert!(!refresh_within_covers_or_insert(&mut spans, 0x2000, 0x3000));
+        assert_eq!(spans, vec![(0x1000, 0x3000)]);
+        assert!(refresh_within_covers_or_insert(&mut spans, 0x1800, 0x2800));
+        assert!(!refresh_within_covers_or_insert(&mut spans, 0x5000, 0x6000));
+        assert!(!refresh_within_covers_or_insert(&mut spans, 0x2800, 0x5200));
+        assert_eq!(spans, vec![(0x1000, 0x6000)]);
+        assert!(refresh_within_covers_or_insert(&mut spans, 0x1000, 0x6000));
     }
 }
 
