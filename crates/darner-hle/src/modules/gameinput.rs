@@ -3725,6 +3725,7 @@ mod host {
             scripted_keys: impl FnOnce() -> Vec<u8>,
         ) -> Option<PadState> {
             if pads.iter().flatten().copied().any(pad_active) {
+                darner_gpu::frame::note_input_activity();
                 let now = clock();
                 if self
                     .last_reset

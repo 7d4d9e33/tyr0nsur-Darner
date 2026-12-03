@@ -1496,6 +1496,7 @@ extern "system" fn present(
         frame_ends();
         #[cfg(all(feature = "ab", not(feature = "diagnostics")))]
         ab_frame_ends();
+        crate::frame::pace_pause_idle();
         return S_OK;
     }
     #[cfg(windows)]
@@ -1545,6 +1546,8 @@ extern "system" fn present(
     frame_ends();
     #[cfg(all(windows, feature = "ab", not(feature = "diagnostics")))]
     ab_frame_ends();
+    #[cfg(windows)]
+    crate::frame::pace_pause_idle();
     S_OK
 }
 
