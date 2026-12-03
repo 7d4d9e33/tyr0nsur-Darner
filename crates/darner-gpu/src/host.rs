@@ -20490,6 +20490,7 @@ impl Host {
                     && !present_aside::on()
                     && !crate::streamline::swap_chain_proxied()
                     && !crate::streamline::fsr::live_swap_chain()
+                    && !crate::streamline::reflex_active()
             });
             match due {
                 Some(due) if pace::wake_at(due) => p.pace.hold(frame, due, now),

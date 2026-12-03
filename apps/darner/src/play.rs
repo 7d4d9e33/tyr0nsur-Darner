@@ -535,6 +535,7 @@ fn default_bindings(file: &Path) -> std::io::Result<()> {
 
 const RESOLUTIONS: [&str; 3] = ["1440", "1080to1440", "4k"];
 const DLSS_MODES: [&str; 6] = ["off", "dlaa", "quality", "balanced", "performance", "ultraperformance"];
+const REFLEX_MODES: [&str; 3] = ["off", "on", "boost"];
 /// The Series S scene heights the F1 menu offers and the DLSS mode of each: the picture
 /// is 1920x1080, the scene that mode's share of it (720: the game's own size, and what
 /// it stays at without DLSS: the title's own FidelityFX path from 540 stopped it at the
@@ -564,6 +565,8 @@ pub(crate) struct Play {
     no_framegen_ready: bool,
     #[arg(help = i18n::text("cli.play.fg_type"), long, default_value = "auto", value_parser = FG_TYPES)]
     fg_type: String,
+    #[arg(help = i18n::text("cli.play.reflex"), long, default_value = "off", value_parser = REFLEX_MODES)]
+    reflex: String,
     #[arg(help = i18n::text("cli.play.fps"), long, default_value_t = 1000, value_parser = clap::value_parser!(u32).range(1..=1000))]
     fps: u32,
     #[arg(help = i18n::text("cli.play.set"), long = "set", value_name = "NAME=VALUE")]
@@ -1068,6 +1071,7 @@ fn players_own(key: &str) -> bool {
         // (Saved by F1 rows too: the v2 question took them away, codeberg #80.)
         "DARNER_TEARING",
         "DARNER_SHARPEN",
+        "DARNER_REFLEX",
         "DARNER_KEY_STICK_MENU",
         "DARNER_SHOW_CONSOLE",
     ];
@@ -1251,6 +1255,12 @@ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (
         .and_then(|f| f.parse::<u32>().ok())
         .filter(|f| (1..=1000).contains(f))
         .unwrap_or(o.fps);
+    let reflex = match saved("DARNER_REFLEX") {
+        Some("" | "off") => "off",
+        Some("on") => "on",
+        Some("boost") => "boost",
+        _ => o.reflex.as_str(),
+    };
 
     let mut s: BTreeMap<String, String> = SETTINGS.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
     let mut set = |k: &str, v: &str| drop(s.insert(k.to_owned(), v.to_owned()));
@@ -1335,8 +1345,14 @@ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (
         }
     }
     let mut set = |k: &str, v: &str| drop(s.insert(k.to_owned(), v.to_owned()));
+    if reflex != "off"
+        && let Some(dir) = streamline
+    {
+        set("DARNER_REFLEX", reflex);
+        s.entry("DARNER_STREAMLINE_DIR".to_owned()).or_insert_with(|| dir.to_string_lossy().into_owned());
+    }
     set("DARNER_FRAME_INTERVAL_US", &(1_000_000.0 / f64::from(fps)).round().to_string());
-    for (k, v) in menu.iter().filter(|(k, _)| !k.starts_with("DARNER_MENU_")) {
+    for (k, v) in menu.iter().filter(|(k, _)| !k.starts_with("DARNER_MENU_") && k != "DARNER_REFLEX") {
         if k == "DARNER_TEXTURE_ROOM_PERCENT" {
             s.remove("DARNER_FRAMEGEN_ROOM_RESERVE");
         }
@@ -1365,6 +1381,9 @@ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (
             s.remove("DARNER_FRAMEGEN_ROOM_RESERVE");
         }
         s.insert(k.trim().to_owned(), v.trim().to_owned());
+    }
+    if s.get("DARNER_REFLEX").is_some_and(|v| matches!(v.as_str(), "" | "off")) {
+        s.remove("DARNER_REFLEX");
     }
     if ultra {
         // Over the rows and `--set`: every pass that costs and can go, goes.
@@ -2375,6 +2394,11 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
         println!("{}", tr("play.safe_start"));
     }
     let picked = menu.iter().rev().find(|(k, _)| k == "DARNER_MENU_DLSS").map(|(_, v)| v.as_str());
+    let picked_reflex = menu
+        .iter()
+        .rev()
+        .find(|(k, _)| k == "DARNER_REFLEX")
+        .is_some_and(|(_, v)| matches!(v.as_str(), "on" | "boost"));
     let mut effective = o.clone();
     if effective.fg_type == "auto"
         && !menu.iter().any(|(k, _)| k == "DARNER_MENU_FG_TYPE")
@@ -2384,8 +2408,10 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
     }
     let (planned, _) = settings(&effective, &menu, Some(Path::new(".")));
     let uses_pc_fsr = planned.get("DARNER_PC_FSR").is_some_and(|v| v == "1");
-    if !uses_pc_fsr && planned.contains_key("DARNER_DLSS") && streamline_dir(&here).is_none() {
-        offer_dlss(picked.is_some_and(|d| DLSS_MODES.contains(&d)));
+    if ((!uses_pc_fsr && planned.contains_key("DARNER_DLSS")) || planned.contains_key("DARNER_REFLEX"))
+        && streamline_dir(&here).is_none()
+    {
+        offer_dlss(picked.is_some_and(|d| DLSS_MODES.contains(&d)) || picked_reflex);
     }
     let streamline = streamline_dir(&here);
     let (mut s, series_s) = settings(&effective, &menu, streamline.as_deref());
@@ -2624,6 +2650,9 @@ fn restart_args(o: &Play) -> String {
         args.push("--framegen-ready".to_owned());
     }
     args.extend(["--fg-type".to_owned(), quoted(&o.fg_type), "--fps".to_owned(), o.fps.to_string()]);
+    if o.reflex != "off" {
+        args.extend(["--reflex".to_owned(), quoted(&o.reflex)]);
+    }
     for more in &o.more {
         // The running environment already carries this count. Let F1's saved choice win on restart.
         if darner_core::renamed::new_names(more).split_once('=').is_some_and(|(key, _)| key.trim().eq_ignore_ascii_case(PRELOAD_JOBS)) {
@@ -2981,6 +3010,7 @@ mod tests {
             framegen_ready: false,
             no_framegen_ready: false,
             fg_type: "auto".to_owned(),
+            reflex: "off".to_owned(),
             fps: 1000,
             more: Vec::new(),
             preload: false,
@@ -3790,5 +3820,25 @@ DARNER_MENU_S_RES=360
         assert!(!auto_offer_due(&parse_menu("DARNER_MENU_AUTO_OFFERED=1\r\n")));
         assert!(!auto_offer_due(&parse_menu("DARNER_MENU_AUTO=tier=2;DARNER_MENU_PRESET=low\r\n")));
         assert!(players_own(AUTO_OFFERED));
+    }
+
+    #[test]
+    fn standalone_reflex_sets_streamline_dir_and_survives_menu_roundtrip() {
+        assert!(players_own("DARNER_REFLEX"));
+        let mut o = options();
+        o.dlss = "off".to_owned();
+        o.reflex = "boost".to_owned();
+        let (s, _) = settings(&o, &[], Some(Path::new("nvidia-sdk")));
+        assert_eq!(s.get("DARNER_REFLEX").map(String::as_str), Some("boost"));
+        assert_eq!(s.get("DARNER_STREAMLINE_DIR").map(String::as_str), Some("nvidia-sdk"));
+        assert!(!s.contains_key("DARNER_DLSS"));
+
+        // Saved empty value in F1 (OFF) overrides CLI --reflex and clears DARNER_REFLEX.
+        let (s, _) = settings(&o, &parse_menu("DARNER_REFLEX=\r\n"), Some(Path::new("nvidia-sdk")));
+        assert!(!s.contains_key("DARNER_REFLEX"));
+
+        // Restart args omit default "off" and preserve explicit "on"/"boost".
+        assert!(!restart_args(&options()).contains("--reflex"));
+        assert!(restart_args(&o).contains("--reflex 'boost'"));
     }
 }
