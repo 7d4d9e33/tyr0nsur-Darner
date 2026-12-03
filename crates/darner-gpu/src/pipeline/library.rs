@@ -1515,10 +1515,23 @@ fn keep_bytes() -> u64 {
 /// world's. That RTX run used about 2,700.
 const COMPACT_LEAST: usize = 1000;
 
-/// Whether a library of `bytes`, at the end of a run that used `used`
-/// pipelines, is rebuilt from those alone.
-fn compacts(bytes: u64, used: usize, keep: u64) -> bool {
-    keep != 0 && bytes > keep && used >= COMPACT_LEAST
+/// A run shorter than this (`DARNER_LIBRARY_KEEP_MIN_S`, 600; 0: any)
+/// leaves the library as it is too. Loading the world alone uses some 4,000
+/// pipelines, so a run that looked at the world for half a minute passes
+/// [`COMPACT_LEAST`], and the library is rebuilt from that short run's set:
+/// on 2026-12-01 (a VIctory run with the same rule and a 400 MB keep) 1.09
+/// → 0.22 GB, and the next run made ~300 pipelines again in the world.
+fn keep_least_ms() -> u64 {
+    static MS: OnceLock<u64> = OnceLock::new();
+    *MS.get_or_init(|| {
+        std::env::var("DARNER_LIBRARY_KEEP_MIN_S").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(600) * 1000
+    })
+}
+
+/// Whether a library of `bytes`, at the end of a run of `ran_ms` that used
+/// `used` pipelines, is rebuilt from those alone.
+fn compacts(bytes: u64, used: usize, keep: u64, ran_ms: u64, least_ms: u64) -> bool {
+    keep != 0 && bytes > keep && used >= COMPACT_LEAST && ran_ms >= least_ms
 }
 
 /// What [`rebuild`] put in the new library: pipelines kept, names that
@@ -1612,12 +1625,15 @@ fn compact() {
     let _alone = library.saving.write().unwrap_or_else(|e| e.into_inner());
     // SAFETY: a plain query.
     let before = unsafe { library.library.GetSerializedSize() } as u64;
-    if !compacts(before, live.len(), keep_bytes()) {
+    let ran_ms = crate::host::now_ms();
+    if !compacts(before, live.len(), keep_bytes(), ran_ms, keep_least_ms()) {
         if keep_bytes() != 0 && before > keep_bytes() {
             tracing::info!(
                 bytes = before,
                 used = live.len(),
-                "host pipeline library not rebuilt: this run used too few pipelines"
+                ran_s = ran_ms / 1000,
+                least_s = keep_least_ms() / 1000,
+                "host pipeline library not rebuilt: this run used too few pipelines or was shorter than DARNER_LIBRARY_KEEP_MIN_S"
             );
         }
         return;
@@ -1884,10 +1900,13 @@ mod tests {
     #[test]
     fn only_large_libraries_of_runs_that_reached_the_world_are_rebuilt() {
         let gb = 1u64 << 30;
-        assert!(compacts(5 * gb, 2700, gb));
-        assert!(!compacts(gb / 2, 2700, gb), "small enough");
-        assert!(!compacts(5 * gb, 200, gb), "a run that ended at the menu");
-        assert!(!compacts(5 * gb, 2700, 0), "switched off");
+        let (long, least) = (20 * 60_000, 600_000);
+        assert!(compacts(5 * gb, 2700, gb, long, least));
+        assert!(!compacts(gb / 2, 2700, gb, long, least), "small enough");
+        assert!(!compacts(5 * gb, 200, gb, long, least), "a run that ended at the menu");
+        assert!(!compacts(5 * gb, 2700, 0, long, least), "switched off");
+        assert!(!compacts(5 * gb, 4000, gb, 90_000, least), "half a minute in the world");
+        assert!(compacts(5 * gb, 4000, gb, 90_000, 0), "no least time");
     }
 
     /// A rebuilt library holds what it was given, each name once, and
