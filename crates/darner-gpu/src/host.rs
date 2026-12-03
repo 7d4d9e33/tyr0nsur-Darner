@@ -1143,8 +1143,54 @@ fn bury_pool() -> Option<&'static BuryPool> {
     })
 }
 
+/// A sample of entries left after the ordinary prefix drain, not a count of
+/// distinct resources or bytes. A later submission at a shard's head can
+/// hide ready entries behind it: threads can share a shard, and sample the
+/// retirement number before taking its lock. Observe without changing when
+/// anything is released. Each shard is observed under its own lock.
+#[derive(Default, Debug, PartialEq, Eq)]
+struct RetirementBacklog {
+    pending: usize,
+    blocked: usize,
+    blocked_shards: usize,
+    oldest_overdue: u64,
+    max_head_wait: u64,
+}
+
+impl RetirementBacklog {
+    fn observe<T>(&mut self, retired: &std::collections::VecDeque<(u64, T)>, finished: u64) {
+        self.pending += retired.len();
+        let Some((head, _)) = retired.front() else { return };
+        let head = *head;
+        if head <= finished {
+            return;
+        }
+        let mut blocked = 0;
+        for (at, _) in retired.iter().skip(1) {
+            if *at <= finished {
+                blocked += 1;
+                self.oldest_overdue = self.oldest_overdue.max(finished - *at);
+            }
+        }
+        if blocked > 0 {
+            self.blocked += blocked;
+            self.blocked_shards += 1;
+            self.max_head_wait = self.max_head_wait.max(head - finished);
+        }
+    }
+}
+
+/// DARNER_RETIRE_ORDER_DIAG=1: sample the first and every 1024th bury call
+/// thereafter. No extra traversal when off; samples are not simultaneous
+/// across shards and the same entry may appear in more than one sample.
+fn sample_retirement_order() -> bool {
+    static CALLS: AtomicU64 = AtomicU64::new(0);
+    crate::asked_for!("DARNER_RETIRE_ORDER_DIAG")
+        && (CALLS.fetch_add(1, Ordering::Relaxed) & 1023) == 0
+}
+
 /// Drops what waited for submissions up to `finished` ([`bury_lag`]). The
-/// numbers come in order within each thread's shard.
+/// prefix drain relies on ascending retirement numbers within a shard.
 fn bury(finished: u64) {
     const MAX_PENDING_BATCHES: usize = 64;
     uav_pool::drain_retired_uavs(finished);
@@ -1152,6 +1198,7 @@ fn bury(finished: u64) {
     let timing = relay_timing().then(Instant::now);
     let mut done: Vec<(u64, Retired)> = Vec::new();
     let mut lock_time = timing.map(|_| Duration::ZERO);
+    let mut backlog = sample_retirement_order().then(RetirementBacklog::default);
     for shard in &RETIRED {
         let asked = timing.map(|_| Instant::now());
         let mut retired = shard.lock().unwrap_or_else(|e| e.into_inner());
@@ -1162,6 +1209,21 @@ fn bury(finished: u64) {
         if n > 0 {
             done.extend(retired.drain(..n));
         }
+        if let Some(backlog) = backlog.as_mut() {
+            backlog.observe(&retired, finished);
+        }
+    }
+    if let Some(backlog) = backlog {
+        tracing::info!(
+            finished,
+            selected = done.len(),
+            pending = backlog.pending,
+            blocked = backlog.blocked,
+            blocked_shards = backlog.blocked_shards,
+            oldest_overdue = backlog.oldest_overdue,
+            max_head_wait = backlog.max_head_wait,
+            "retirement order sample"
+        );
     }
     if done.is_empty() && timing.is_none() {
         return;
@@ -1199,7 +1261,8 @@ fn bury(finished: u64) {
 
 #[cfg(test)]
 mod bury_tests {
-    use super::{RETIRED, Retired, bury, bury_lag};
+    use super::{RETIRED, Retired, RetirementBacklog, bury, bury_lag};
+    use std::collections::VecDeque;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -1208,6 +1271,48 @@ mod bury_tests {
         fn drop(&mut self) {
             self.0.store(true, Ordering::Release);
         }
+    }
+
+    #[test]
+    fn retirement_order_counts_ready_entries_hidden_behind_the_head() {
+        let retired = VecDeque::from([(120, ()), (100, ()), (105, ()), (109, ())]);
+        let mut backlog = RetirementBacklog::default();
+        backlog.observe(&retired, 110);
+        assert_eq!(backlog, RetirementBacklog {
+            pending: 4, blocked: 3, blocked_shards: 1, oldest_overdue: 10, max_head_wait: 10,
+        });
+        assert_eq!(retired.len(), 4);
+    }
+
+    #[test]
+    fn retirement_order_does_not_count_future_entries_or_empty_shards() {
+        let mut backlog = RetirementBacklog::default();
+        backlog.observe(&VecDeque::<(u64, ())>::new(), 110);
+        backlog.observe(&VecDeque::from([(111, ()), (120, ()), (115, ())]), 110);
+        assert_eq!(backlog, RetirementBacklog { pending: 3, ..Default::default() });
+    }
+
+    #[test]
+    fn retirement_order_counts_the_boundary_after_prefix_drain() {
+        let mut retired = VecDeque::from([(100, ()), (110, ()), (120, ()), (110, ())]);
+        let n = retired.iter().take_while(|(at, _)| *at <= 110).count();
+        drop(retired.drain(..n));
+        let mut backlog = RetirementBacklog::default();
+        backlog.observe(&retired, 110);
+        assert_eq!(backlog, RetirementBacklog {
+            pending: 2, blocked: 1, blocked_shards: 1, oldest_overdue: 0, max_head_wait: 10,
+        });
+    }
+
+    #[test]
+    fn retirement_order_aggregates_shards_without_resetting_maxima() {
+        let mut backlog = RetirementBacklog::default();
+        backlog.observe(&VecDeque::from([(140, ()), (90, ()), (110, ())]), 110);
+        backlog.observe(&VecDeque::from([(115, ()), (109, ())]), 110);
+        backlog.observe(&VecDeque::from([(112, ())]), 110);
+        assert_eq!(backlog, RetirementBacklog {
+            pending: 6, blocked: 3, blocked_shards: 2, oldest_overdue: 20, max_head_wait: 30,
+        });
     }
 
     #[test]
@@ -18041,6 +18146,7 @@ impl Presenter {
         self.advisor.frame();
         self.menu.frame();
         self.meter.frame(self.hwnd, code, retry, frame, call_us);
+        crate::stall::presented();
     }
 }
 

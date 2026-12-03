@@ -70,8 +70,11 @@ early development: one game runs so far, and compatibility with others varies.
 Every setting of the in-game **F1** menu, what it does and what it costs, is explained in
 [The F1 menu: every setting explained](#the-f1-menu-every-setting-explained).
 
-Prompts follow the F1 settings only, nothing is detected: Xbox button prompts
-by default, keyboard keys when CONTROLS is KEYBOARD or MOUSE AND KEYBOARD is on.
+Prompts follow the F1 settings: Xbox button prompts by default, keyboard keys
+when CONTROLS is KEYBOARD or MOUSE AND KEYBOARD is on, PlayStation buttons when
+CONTROLS is DUALSENSE or `DARNER_PROMPTS=playstation` is set, or with
+`DARNER_PROMPTS=auto` when a PlayStation pad is connected at the start
+([docs/playstation-prompts.md](docs/playstation-prompts.md)).
 Animated hold prompts keep their original icons. A custom mouse-and-keyboard
 bindings file keeps the gamepad pictures.
 
@@ -398,7 +401,7 @@ some places unlit. They make up for what ray tracing would have provided.
 | **GRAY SHADOW LIFT** *(live)* | 0% (OFF) to 100% (MAX), in steps of 10% | **0% (OFF)** | Brightens the darkest pixels of the picture, before the HUD is drawn. For scenes that look too dark on your screen. | None. |
 | **NEUTRAL PROBE LIGHT** | ON, OFF | **OFF** | Where the light estimate finds no light, use plain gray light instead of a colored tint. No effect with ray tracing on, or with LIGHT ESTIMATE off. | None. |
 | **REFLECTION ESTIMATE** | ON, OFF | **OFF** | Reflections show a stand-in for what they would reflect, instead of just the sky. It can produce odd colors: turn it off if reflections look wrong. | Very small. |
-| **FOG CAP** | 1, 1.5, 2, NONE | **1** | The brightest fog and haze may get. Lower keeps fog from glowing. NONE leaves fog as the game makes it. | None. |
+| **FOG CAP** | 0.5, 0.6, 0.75, 1, 1.5, 2, NONE | **1** | The brightest fog and haze may get. Lower keeps fog from glowing. NONE leaves fog as the game makes it. | None. |
 | **WATER LIGHT** | OFF, ON | **OFF** | ON lights the water by its depth. OFF makes the water darker and bluer. It is off by default because ON showed dark blocks underwater on some cards. | OFF is a little faster. |
 | **FACE RELOCATION AND HEAT HAZE** | LEFT OUT, RUN (SLOWER, SMEARS) | **LEFT OUT** | Two passes of the game: one adjusts faces, the other draws heat shimmer. They are skipped by default because they broke the picture (smears) on some cards. | LEFT OUT is faster. |
 | **REPAINTED TEXTURES** | OFF, EVERY FRAME, EVERY 4 FRAMES | **OFF** | How often to look for textures the game redraws without saying so (screens, dynamic signs). More often shows changes sooner. | **Costs CPU time**: EVERY FRAME is the most expensive. OFF uses the normal checks. |
@@ -557,6 +560,7 @@ for tests; they don't change how the game plays.
 | `DARNER_DLSS_JITTER` | x,y multipliers | 1,1 | *Advanced.* Scales or flips the camera jitter given to DLSS, for when a run needs a sign fix. | None. |
 | `DARNER_DLSS_MODE` | dlaa, quality, balanced, performance, ultraperformance | quality | *Advanced.* The size the game draws at before DLSS (or another upscaler) brings it to full size: quality is the largest and sharpest, ultraperformance the smallest; dlaa draws at full size. darner.exe sets it from the F1 DLSS row; DLAA becomes quality on Series S and where the full-size picture has no room (the 4K output). Also in F1: PICTURE > DLSS. | Quality > Balanced > Performance > Ultra Performance, from best looking to fastest; DLAA is the slowest. |
 | `DARNER_DLSS_MV` | x,y multipliers | 1,1 | *Advanced.* Scales or flips the motion vectors given to DLSS, for when a run needs a sign fix. | None. |
+| `DARNER_DLSS_PLANES_ORDER` | 1 = on | off (not set) | *Advanced.* DLSS upscaling is told the camera's near and far distances nearer first, as frame generation already is. The game names the far one first, so as named DLSS works with a camera that sees from far away to endless. Logs the upscaling settings 8 times in a row every 240 frames while on. | None expected; aims at depth smear after DLSS. Not compared in the game yet. |
 | `DARNER_DLSS_RANGE` | 0 = off | on (not set) | *Advanced.* When a driver DLSS override (NVIDIA App) answers every mode with its own size, the mode is still offered if the game's picture size is within DLSS's range. Without it the picture could be black. | Not measured. |
 | `DARNER_DLSS_REACTIVE` | 0 = off | on (not set) | *Advanced.* The game's reactive mask is given to DLSS. 0 leaves it out. | Not measured. |
 | `DARNER_HDR_CLAMP` | 0 = off | on (not set) | *Advanced.* Holds the colours shaders write to the console's brightness range, as the console does. 0 lets out-of-range colours through. Changing it makes the shaders build again, so expect stutters until they are rebuilt. | None. |
@@ -612,7 +616,7 @@ For logs and tests:
 
 | Setting | Values | Default | What it does | Performance |
 | --- | --- | --- | --- | --- |
-| `DARNER_AMBIENT_AIR` | a multiple (1, 1.5, 2 ...); empty or 0 = no cap | 1 in darner.exe, no cap otherwise | Caps how bright fog and haze may get, as a multiple of the light around them. Without ray tracing the air indoors picks up the sky's light (a brown veil at sunset); a lower cap keeps fog from glowing. Also in F1: LIGHTING > FOG CAP. | None. |
+| `DARNER_AMBIENT_AIR` | a multiple (0.5, 0.6, 0.75, 1, 1.5, 2 ...); empty or 0 = no cap | 1 in darner.exe, no cap otherwise | Caps how bright fog and haze may get, as a multiple of the light around them. Without ray tracing the air indoors picks up the sky's light (a brown veil at sunset); a lower cap keeps fog from glowing. Also in F1: LIGHTING > FOG CAP. | None. |
 | `DARNER_AMBIENT_CHROMA_SCRUB` | 1 = on | off (not set) | Removes acid-green and electric-cyan specks that unbuilt or stale light probes leave on thin foliage edges, while keeping daylight, sky, water, warm light and plant colours. Try it if leaves show such specks. | Not measured. |
 | `DARNER_AMBIENT_RT` | least,most (e.g. 0.7,1.5) | off (not set) | With RAY TRACING on: keeps the light estimate running and holds the game's traced indirect light between least and most times the estimate, so rooms stop flickering or going black where the ray-tracing structures are partly wrong. Needs DARNER_AMBIENT set to a number (0.8 in darner.exe). Reflections and fog stay the game's. | Not measured. |
 | `DARNER_AMBIENT_SPECULAR` | 1 = on, or share[,sky] (sky 0 to 1) | off (not set) in darner.exe | Reflections whose rays find nothing show the light estimate in the reflected direction instead of the sky. Off by default because these stand-in reflections took garbage colours (whole vehicles green or purple): turn it off if reflections look wrong. Also in F1: LIGHTING > REFLECTION ESTIMATE. | Very small. |
@@ -669,6 +673,7 @@ For logs and tests:
 | `DARNER_DLSS_WINDOW_HOLD` | 0, 1 (1 = on) | 1 in darner.exe, off otherwise | While DLSS loads, the game's address window (4 to 128 GB) is reserved whole for a moment, so the 36 GB and 20 GB that NVIDIA's libraries reserve as they load go elsewhere; the game's own reservations wait for that moment. Without it the game's big memory requests found no room at first, and some were refused (#238). | Not measured. |
 | `DARNER_PARK_COMPACT_WASTE` | 1 = on | off (not set) | *Under test.* Parked texture blocks in the PC's memory that are mostly holes (2 GB or more free, and more free than used) have their idle textures let go, so the blocks empty and the shared memory is given back, also when the PC has room. Long runs grew the shared memory to 15.8 GB with 6.7 GB of it free inside blocks (#201). | Less shared memory in long runs; a texture let go is made again at its next use. |
 | `DARNER_TEX_PARK_LESS_SETTLE` | 1 = on | off (not set) | *Under test.* With frame generation on, the texture park stops 2.3 GB under its line, for what comes onto the card after the textures placed while the world loads. Once that has come, the room is no longer taken off a second time. Without it a 16 GB card with frame generation 4x stopped placing textures at 7.5 GB, with 4.5 GB of the card free and 9.1 GB of textures in the PC's shared memory (blur, cars showing late, stalls). | Not measured. |
+| `DARNER_STALL_REPORT` | 1 = on | off (not set) | *Under test.* When frames had been shown and none comes for 15 s, the log says once which of the program's threads used the CPU over 3 s, by name: one busy thread is stuck in a loop; none busy means every thread waits on another. For reports of a picture that freezes for good. | None. |
 | `DARNER_ALIAS_TARGETS` | 1 = on | off (not set) | *Advanced.* Short-lived render targets share the same physical card memory. Off because it left block artifacts in the picture. | Uses less VRAM, but shows block artifacts. |
 | `DARNER_ALLOCATOR_TRIM` | 0, 1 | 1 (on) in darner.exe, off otherwise | *Advanced.* The memory the program records drawing commands into is renewed every so often, so memory one heavy loading frame took is given back. Without it about 2.3 GB of RAM stayed held in one measurement. | Uses less RAM. |
 | `DARNER_ALLOCATOR_TRIM_S` | seconds, 5 to 3600 | 30 seconds | *Advanced.* With DARNER_ALLOCATOR_TRIM on: how old that command memory gets before it is renewed, and how long idle lists are kept. | Not measured. |
@@ -1293,7 +1298,7 @@ For logs and tests:
 | Setting | Values | Default | What it does |
 | --- | --- | --- | --- |
 | `DARNER_MENU_KEY_BINDINGS` | none (not a setting) | not set | The internal name of the KEY BINDINGS button in the F1 menu. It stores nothing; the keys are saved in bindings.ini. |
-| `DARNER_PROMPTS` | none | no effect | No longer used: button prompts now follow CONTROLS and MOUSE AND KEYBOARD only. The name is still kept from the environment at a start. |
+| `DARNER_PROMPTS` | playstation, auto | Xbox pictures (not set) | `playstation`: PlayStation button prompts (cross, circle, square, triangle, L1/R1/L2/R2, touchpad) whatever pad is in use, for a PlayStation pad through a remapper. `auto`: PlayStation prompts when a DualSense, DualSense Edge or DualShock 4 is connected at the start (read from the HID device list; nothing is opened). Keyboard prompts (CONTROLS KEYBOARD, MOUSE AND KEYBOARD) come first. CONTROLS DUALSENSE gives PlayStation prompts too. | None. |
 
 </details>
 

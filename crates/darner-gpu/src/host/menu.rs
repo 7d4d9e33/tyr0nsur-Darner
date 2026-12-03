@@ -502,7 +502,7 @@ const ITEMS: &[Item] = &[
     Item { var: "DARNER_SHADOW_LIFT", label: "GRAY SHADOW LIFT", values: &[("0", "0% (OFF)"), ("0.03", "10%"), ("0.06", "20%"), ("0.09", "30%"), ("0.12", "40%"), ("0.15", "50%"), ("0.18", "60%"), ("0.21", "70%"), ("0.24", "80%"), ("0.27", "90%"), ("0.3", "100% (MAX)")], live: true },
     Item { var: "DARNER_PROBE_NEUTRAL", label: "NEUTRAL PROBE LIGHT", values: &[("0.3", "ON"), ("0", "OFF")], live: false },
     Item { var: "DARNER_AMBIENT_SPECULAR", label: "REFLECTION ESTIMATE", values: ON_UNSET, live: false },
-    Item { var: "DARNER_AMBIENT_AIR", label: "FOG CAP", values: &[("1", "1"), ("1.5", "1.5"), ("2", "2"), ("", "NONE")], live: false },
+    Item { var: "DARNER_AMBIENT_AIR", label: "FOG CAP", values: &[("0.5", "0.5"), ("0.6", "0.6"), ("0.75", "0.75"), ("1", "1"), ("1.5", "1.5"), ("2", "2"), ("", "NONE")], live: false },
     // Off by default; HARDWARE is being measured (crate::hwrt).
     Item { var: RT, label: "RAY TRACING", values: &[("off", "OFF"), ("software", "SOFTWARE"), ("hardware", "HARDWARE")], live: false },
     // Left out by default on 32-lane hosts to avoid dark blocks underwater (#739);
@@ -665,8 +665,8 @@ fn about_item(var: &str) -> [&'static str; 3] {
         ],
         "DARNER_CONTROLS" => [
             "AUTO: CONTROLLER PROMPTS, KEYBOARD ONES WHEN MOUSE AND",
-            "KEYBOARD IS ON. GAMEPAD, DUALSENSE: CONTROLLERS ONLY.",
-            "KEYBOARD: THE GAME ALWAYS SEES THE KEYBOARD AND MOUSE.",
+            "KEYBOARD IS ON. GAMEPAD, DUALSENSE: CONTROLLERS ONLY,",
+            "DUALSENSE WITH PS PROMPTS. KEYBOARD: KEYS AND MOUSE ALWAYS.",
         ],
         "DARNER_MOUSE_CAPTURE" => [
             "ON: THE MOUSE STAYS IN THE GAME WINDOW AND ITS POINTER",

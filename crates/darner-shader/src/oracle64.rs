@@ -265,10 +265,6 @@ fn is_f16(name: &str) -> bool {
 }
 
 impl Wave<'_> {
-    #[allow(dead_code)]
-    fn mask_bits(&self) -> u64 {
-        if self.lanes == 64 { u64::MAX } else { u64::from(u32::MAX) }
-    }
     fn exec(&self) -> u64 {
         let lo = u64::from(self.s[EXEC as usize]);
         if self.lanes == 64 { lo | u64::from(self.s[EXEC as usize + 1]) << 32 } else { lo }
