@@ -712,7 +712,12 @@ fn main() -> Result<()> {
             let console = if ready.series_s { Console::SeriesS } else { Console::SeriesX };
             // Every question is asked and answered: the console goes out of the way.
             play::minimise_console(own_console);
-            run::run(&ready.exe, Unimplemented::Trap, false, true, console)
+            run::run(&ready.exe, Unimplemented::Trap, false, true, console).inspect_err(|error| {
+                darner_core::logging::flush(std::time::Duration::from_millis(250));
+                if let Err(log_error) = ready.log_run_error(error) {
+                    eprintln!("Could not record the run error: {log_error:#}");
+                }
+            })
         });
         if let Err(e) = &done
             && bare
