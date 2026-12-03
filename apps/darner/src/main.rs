@@ -11,6 +11,8 @@ mod play;
 mod preload_ui;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod replay;
+#[cfg(windows)]
+mod rig;
 mod run;
 mod shader;
 mod translate;
@@ -523,6 +525,23 @@ enum Command {
     #[cfg(windows)]
     #[command(hide = true)]
     HardwareRt,
+    /// Show the PC as the game sees it (card, video memory budget, memory, monitor), the
+    /// F1 preset and rows picked for it and why. Nothing is written without --write.
+    #[cfg(windows)]
+    Rig {
+        /// The Darner folder whose darner-settings.txt to write (default: DARNER_HOME, else
+        /// %LOCALAPPDATA%\darner).
+        #[arg(long)]
+        home: Option<PathBuf>,
+        /// Write the picks into darner-settings.txt as your base settings, once: only rows you
+        /// have not set, and nothing when auto-detect wrote there before.
+        #[arg(long)]
+        write: bool,
+        /// Run auto-detect again: every pick replaces the file's value, your own included, and
+        /// each change is shown.
+        #[arg(long)]
+        apply: bool,
+    },
     /// Prepare, map and bind a title executable; with --execute, run it.
     Run {
         exe: PathBuf,
@@ -814,6 +833,8 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
+        #[cfg(windows)]
+        Command::Rig { home, write, apply } => rig::run(home, write, apply),
         #[cfg(windows)]
         Command::HardwareRt => {
             match darner_hle::streamline::card_hardware_rt() {

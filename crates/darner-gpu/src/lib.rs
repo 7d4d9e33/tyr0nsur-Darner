@@ -306,6 +306,12 @@ pub mod signature;
 pub mod start_notice;
 #[cfg(windows)]
 pub mod streamline;
+/// The PC's card, memory and monitor, and the F1 settings picked from them.
+#[cfg(windows)]
+pub mod rig;
+/// The F1 menu's rows, presets and settings file, for a launcher.
+#[cfg(windows)]
+pub mod settings;
 pub mod title_window;
 #[cfg(windows)]
 pub mod upscale_fallback;

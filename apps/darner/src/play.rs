@@ -730,7 +730,7 @@ pub(crate) fn one_at_a_time() -> Result<()> {
 }
 
 /// `%LOCALAPPDATA%\darner`, or the folder `DARNER_HOME` names.
-fn home() -> Result<PathBuf> {
+pub(crate) fn home() -> Result<PathBuf> {
     if let Some(home) = darner_core::config::home_override() {
         return Ok(home);
     }
@@ -875,6 +875,12 @@ fn safe_start() -> bool {
 const SETTINGS_VERSION: u32 = 2;
 /// A `DARNER_MENU_` name: kept in the file by the menu, never a switch of the run.
 const SETTINGS_VERSION_KEY: &str = "DARNER_MENU_SETTINGS_VERSION";
+/// The version line a launcher puts in a settings file it makes (`darner rig`), so the next
+/// start has nothing to ask.
+pub(crate) fn settings_version() -> (&'static str, &'static str) {
+    static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    (SETTINGS_VERSION_KEY, VERSION.get_or_init(|| SETTINGS_VERSION.to_string()))
+}
 /// The player's own choices, which the one-time question never offers to remove: the
 /// picture (resolution, DLSS, ray tracing, frame generation, preset, texture quality, the
 /// video memory limit), the look (ambient light rows), controls and the stats panel. Every
@@ -928,7 +934,7 @@ fn players_own(key: &str) -> bool {
 /// What a settings file of `text` becomes for this build, and the lines taken
 /// out: `None` when it is of this version already (or newer). Every other
 /// line stays as it is, in its place; the version line goes last.
-fn migrated(text: &str) -> Option<(String, Vec<String>)> {
+pub(crate) fn migrated(text: &str) -> Option<(String, Vec<String>)> {
     let key_of = |l: &str| l.split_once('=').map(|(k, _)| k.trim().to_owned());
     let version = text
         .lines()
