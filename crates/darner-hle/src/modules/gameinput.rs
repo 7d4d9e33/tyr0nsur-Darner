@@ -165,32 +165,7 @@ const FALLBACK_BUTTONS: [(u8, u32); 20] = [
     (0xA3, RIGHT_STICK), // RCtrl
 ];
 
-/// Where the stand-in pad's letters are on the keyboard: scan code (set 1)
-/// and the letter a US layout prints there.
-const LETTER_POSITIONS: [(u32, u8); 17] = [
-    (0x10, b'Q'),
-    (0x11, b'W'),
-    (0x12, b'E'),
-    (0x13, b'R'),
-    (0x15, b'Y'),
-    (0x17, b'I'),
-    (0x1E, b'A'),
-    (0x1F, b'S'),
-    (0x20, b'D'),
-    (0x21, b'F'),
-    (0x23, b'H'),
-    (0x24, b'J'),
-    (0x25, b'K'),
-    (0x26, b'L'),
-    (0x2C, b'Z'),
-    (0x2D, b'X'),
-    (0x2E, b'C'),
-];
-
-/// The scan code of the stand-in pad's letter `vk` on a US layout.
-fn letter_position(vk: u8) -> Option<u32> {
-    LETTER_POSITIONS.iter().find(|(_, letter)| *letter == vk).map(|&(scan, _)| scan)
-}
+use darner_core::pad::{LETTER_POSITIONS, letter_in_layout, letter_position};
 
 /// Which of the stand-in pad's keys `key` is. A letter key counts by where
 /// it is, not by what the layout prints on it: with the virtual key, an
@@ -1279,6 +1254,23 @@ pub fn prompt_keys() -> Option<Vec<(darner_core::pad::PadControl, Vec<u8>)>> {
 #[cfg(not(windows))]
 pub fn prompt_keys() -> Option<Vec<(darner_core::pad::PadControl, Vec<u8>)>> {
     None
+}
+
+/// For the keyboard prompts: the letter the player's keyboard layout prints where the US
+/// layout has each of A to Z, for the letters read by their place ([`letter_in_layout`]; Z
+/// for W on AZERTY), the letter itself for the others. Read from this thread's layout: at
+/// the start, the player's own one (F1's ENGLISH KEYBOARD switches only the game window's
+/// thread, and the keys still print what they print).
+#[cfg(windows)]
+pub fn printed_letters() -> [u8; 26] {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayout, MAPVK_VSC_TO_VK, MapVirtualKeyExW};
+    // SAFETY: plain queries of the calling thread's layout; no pointers.
+    let layout = unsafe { GetKeyboardLayout(0) };
+    std::array::from_fn(|i| letter_in_layout(b'A' + i as u8, |scan| unsafe { MapVirtualKeyExW(scan, MAPVK_VSC_TO_VK, layout) }))
+}
+#[cfg(not(windows))]
+pub fn printed_letters() -> [u8; 26] {
+    std::array::from_fn(|i| b'A' + i as u8)
 }
 
 #[cfg(windows)]
