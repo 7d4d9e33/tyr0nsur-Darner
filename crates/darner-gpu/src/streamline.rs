@@ -1727,7 +1727,9 @@ pub fn record_host_upscale(
             crate::external::output_written(up.resources[OUTPUT].0);
             HOST_UPSCALED_AT.store(host_upscale_epoch().elapsed().as_millis() as u64 + 1, Relaxed);
             if fsr::noting() {
-                note(host, &up, id, false);
+                // Without the line of submissions the states at the present
+                // are not known: frame generation reads copies made here.
+                note(host, &up, id, !crate::queue::line_on());
             }
         }
         // The SDK may have changed bindings before reporting a dispatch error.
@@ -1959,6 +1961,9 @@ pub(crate) struct Inputs {
     pub(crate) frame_ms: f32,
     pub(crate) view_space_to_meters: f32,
     pub(crate) pose: Option<fsr::camera::Pose>,
+    /// The copies depth and motion are read from, when they were made at the
+    /// upscaling: the list that reads them keeps them until it has run.
+    pub(crate) snapshot: Option<Arc<FgSnapshot>>,
 }
 
 impl Source {
@@ -1989,7 +1994,11 @@ pub(crate) fn fresh_inputs() -> Option<Inputs> {
     let latest = SUBMITTED.lock().unwrap_or_else(|e| e.into_inner());
     let n = latest.as_ref().filter(|n| n.id > PRESENTED_ID.load(Relaxed))?;
     PRESENTED_ID.store(n.id, Relaxed);
-    Some(Inputs { depth: n.depth.current(), motion: n.motion.current(), camera: n.camera, frame_ms: n.frame_ms, view_space_to_meters: n.view_space_to_meters, pose: n.pose })
+    let snapshot = match &n.depth {
+        Source::Snapshot(s, _) => Some(s.clone()),
+        _ => None,
+    };
+    Some(Inputs { depth: n.depth.current(), motion: n.motion.current(), camera: n.camera, frame_ms: n.frame_ms, view_space_to_meters: n.view_space_to_meters, pose: n.pose, snapshot })
 }
 
 /// How many title presents after the last sign of a movie frame generation
