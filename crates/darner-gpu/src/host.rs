@@ -87,6 +87,30 @@ unsafe impl Sync for Host {}
 /// runs a submission: freeing there is a GPU page fault on the freed
 /// texture (a device hang).
 const RETIRED_SHARDS: usize = 16;
+
+/// Whether the card called `name` cannot use Resizable BAR at all, so turning it on in the BIOS
+/// does nothing (#82): NVIDIA before the RTX 30 series (GTX, RTX 20, TITAN, older Quadro) and
+/// AMD before the RX 6000 series. Unknown names count as able.
+fn no_resizable_bar(name: &str) -> bool {
+    let n = name.to_ascii_uppercase();
+    let nvidia_old = n.contains("GTX")
+        || n.contains("RTX 20")
+        || n.contains("TITAN")
+        || n.contains("QUADRO");
+    let amd_old = n.contains("RX 5") || n.contains("RX 4") || n.contains("VEGA") || n.contains("RADEON VII");
+    nvidia_old || amd_old
+}
+
+#[cfg(test)]
+#[test]
+fn resizable_bar_by_card_name() {
+    for old in ["NVIDIA GeForce RTX 2070 SUPER", "NVIDIA GeForce GTX 1660 Ti", "NVIDIA TITAN RTX", "AMD Radeon RX 5700 XT", "Radeon RX 580", "AMD Radeon RX Vega 64"] {
+        assert!(no_resizable_bar(old), "{old}");
+    }
+    for able in ["NVIDIA GeForce RTX 3060", "NVIDIA GeForce RTX 5070", "NVIDIA GeForce RTX 4090", "AMD Radeon RX 6700 XT", "AMD Radeon RX 7900 XTX", "AMD Radeon RX 9070 XT", "Intel(R) Arc(TM) A770 Graphics", "NVIDIA RTX A4000"] {
+        assert!(!no_resizable_bar(able), "{able}");
+    }
+}
 static RETIRED: [Mutex<RetirementQueue<Retired>>; RETIRED_SHARDS] =
     [const { Mutex::new(RetirementQueue::new()) }; RETIRED_SHARDS];
 
@@ -21172,7 +21196,6 @@ impl Host {
     }
 
     /// The adapter's name and whether DXGI says it is a software one.
-    #[cfg(test)]
     pub(crate) fn adapter_name(&self) -> Option<(String, bool)> {
         // SAFETY: a plain DXGI query.
         let desc = unsafe { self.adapter.as_ref()?.GetDesc1() }.ok()?;
@@ -21425,6 +21448,13 @@ impl Host {
                         "the CPU cannot map the card's memory: this Windows is older than Windows 11 24H2 (build 26100), which GPU upload heaps need besides Resizable BAR; slower, and less tested"
                     );
                     crate::start_notice::add(&["The card's memory is not mapped: this needs Windows 11 24H2", "or newer (and Resizable BAR on) for speed, and the card", "is lost (device removed) far less often", ""]);
+                } else if let Some(name) = self.adapter_name().map(|(n, _)| n).filter(|n| no_resizable_bar(n)) {
+                    // A BIOS setting does nothing for these cards (#82): say so, no advice.
+                    tracing::warn!(
+                        card = %name,
+                        "the CPU cannot map the card's memory: this card has no Resizable BAR; slower, less tested"
+                    );
+                    crate::start_notice::add(&["This card has no Resizable BAR, so its memory", "is not mapped: slower, and nothing to change", ""]);
                 } else {
                     tracing::warn!(
                         "the CPU cannot map the card's memory: Resizable BAR is off in the BIOS (or the driver is too old for GPU upload heaps); slower, less tested, and in players' logs about three times as many device losses an hour"
