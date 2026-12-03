@@ -1752,6 +1752,20 @@ fn player_set(menu: &[(String, String)], o: &Play, key: &str) -> bool {
         || std::env::var_os(key).is_some()
 }
 
+/// The breakable glass's alpha prepass pixel shader, left out on AMD cards (see `prepare`).
+const AMD_GLASS_PREPASS: &str = "cad3ecfdcdcf2a7d";
+
+/// `list` (a DARNER_LEAVE_OUT value, hashes split by commas) with `hash` added once.
+fn with_left_out(list: &str, hash: &str) -> String {
+    if list.split(',').any(|h| h.trim().eq_ignore_ascii_case(hash)) {
+        list.to_owned()
+    } else if list.trim().is_empty() {
+        hash.to_owned()
+    } else {
+        format!("{},{hash}", list.trim_end_matches(','))
+    }
+}
+
 /// An AMD Radeon card, by its adapter name ("AMD Radeon RX 9070 XT", "Radeon RX 6600 XT").
 fn amd_card(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
@@ -2425,6 +2439,18 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
         && darner_hle::streamline::adapter_name().is_some_and(|c| amd_card(&c))
     {
         s.insert("DARNER_VIEW_START_REMAINDER".to_owned(), "0".to_owned());
+    }
+    // The breakable glass's alpha prepass (pixel cad3ecfdcdcf2a7d, with vertex 4afb138ba2e54313)
+    // is left out on AMD cards: AMD's shader compiler faulted building its pipeline in every
+    // AMD crash report on v2026.12.03.01 that named one (8 logs, RX 9060 XT, RX 7900 XTX and
+    // others, drivers 26.6.2 and 26.10.44, amdxc64.dll+0xd7d464/+0xd7d274/+0xcde82c), at start.
+    // DARNER_AMD_GLASS_PREPASS=1 keeps it.
+    if std::env::var_os("DARNER_AMD_GLASS_PREPASS").is_none_or(|v| v != "1")
+        && s.get("DARNER_AMD_GLASS_PREPASS").is_none_or(|v| v != "1")
+        && darner_hle::streamline::adapter_name().is_some_and(|c| amd_card(&c))
+    {
+        let list = s.entry("DARNER_LEAVE_OUT".to_owned()).or_default();
+        *list = with_left_out(list, AMD_GLASS_PREPASS);
     }
     // The relay (DARNER_RELAY) at stage 0 on AMD cards unless the player set it (the settings
     // file, F1, `--set` or the environment). Players' AMD runs with ray tracing off, 2026-12-02/03:
@@ -3404,6 +3430,14 @@ DARNER_THIN=
 
     /// A player's own `DARNER_TEX_PARK_LESS_SETTLE=0` in the settings file wins over the
     /// launcher's frame generation default (players asked how to turn it off, 2026-12-03).
+    #[test]
+    fn the_glass_prepass_is_added_to_a_leave_out_list_once() {
+        assert_eq!(with_left_out("", AMD_GLASS_PREPASS), "cad3ecfdcdcf2a7d");
+        assert_eq!(with_left_out("02384a60fda6f2d0,731a39171b568298", AMD_GLASS_PREPASS), "02384a60fda6f2d0,731a39171b568298,cad3ecfdcdcf2a7d");
+        assert_eq!(with_left_out("a,CAD3ECFDCDCF2A7D", AMD_GLASS_PREPASS), "a,CAD3ECFDCDCF2A7D");
+        assert_eq!(with_left_out("a,", AMD_GLASS_PREPASS), "a,cad3ecfdcdcf2a7d");
+    }
+
     #[test]
     fn a_saved_settle_off_beats_the_frame_generation_default() {
         let menu = parse_menu("DARNER_MENU_FRAMEGEN=2
