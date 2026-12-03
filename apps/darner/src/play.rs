@@ -359,6 +359,62 @@ const KEPT: &[&str] = &[
     "DARNER_VIEW_START_REMAINDER",
 ];
 
+/// The switch that turns [`auto_switches`] off (`DARNER_AUTO_SWITCHES=0`, in the settings file or
+/// `--set`; a variable in the environment is cleared like any other, [`KEPT`]).
+const AUTO_SWITCHES: &str = "DARNER_AUTO_SWITCHES";
+
+/// Puts the per-start picks of `darner_gpu::rig::per_start` (play-rig's two rules: the texture
+/// room with frame generation, the pipeline workers by free commit) into `s`, as the lowest layer
+/// above the built-in defaults: a value the player has in the settings file or `--set` stays.
+/// Nothing is written to the file; the picks are worked out again at every start, so the
+/// settings-version question ([`players_own`]) never sees them. The lines to print: one for each
+/// switch set with its reason, one for each left to the player.
+fn auto_switches(s: &mut BTreeMap<String, String>, menu: &[(String, String)], o: &Play) -> Vec<String> {
+    let off = menu.iter().rev().find(|(k, _)| k == AUTO_SWITCHES).map(|(_, v)| v.as_str());
+    let mut off = s.remove(AUTO_SWITCHES).is_some_and(|v| v.trim() == "0") || off == Some("0");
+    let more: Vec<String> = o.more.iter().map(|m| darner_core::renamed::new_names(m)).collect();
+    if more.iter().filter_map(|m| m.split_once('=')).any(|(k, v)| k.trim() == AUTO_SWITCHES && v.trim() == "0") {
+        off = true;
+    }
+    if off {
+        return vec![format!("auto switches off ({AUTO_SWITCHES}=0).")];
+    }
+    #[cfg(windows)]
+    {
+        let hw = darner_hle::rig::detect_in_game();
+        let x = s.get("DARNER_FRAMEGEN_X").and_then(|x| x.parse::<u32>().ok()).unwrap_or(0);
+        apply_auto(s, menu, &more, darner_hle::rig::per_start(&hw, x))
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
+/// [`auto_switches`] for given picks.
+fn apply_auto(
+    s: &mut BTreeMap<String, String>,
+    menu: &[(String, String)],
+    more: &[String],
+    picks: Vec<(&'static str, String, String)>,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    for (key, value, reason) in picks {
+        let theirs = menu.iter().any(|(k, _)| k == key) || more.iter().filter_map(|m| m.split_once('=')).any(|(k, _)| k.trim() == key);
+        if theirs {
+            lines.push(format!("auto switch {key}: left as you set it (settings file or --set); auto-detect would use {value} ({reason})."));
+            continue;
+        }
+        if key == "DARNER_TEXTURE_ROOM_PERCENT" {
+            // As a `--set` of it does: the 80 % cap kept for frame generation that may not run goes.
+            s.remove("DARNER_FRAMEGEN_ROOM_RESERVE");
+        }
+        lines.push(format!("auto switch {key}={value}: {reason} (this start only, not saved)."));
+        s.insert(key.to_owned(), value);
+    }
+    lines
+}
+
 /// A `DARNER_...` variable (in any case, as Windows reads the names) that is not a kept path.
 fn stale_switch(name: &str) -> bool {
     name.get(.."DARNER_".len()).is_some_and(|p| p.eq_ignore_ascii_case("DARNER_")) && !KEPT.iter().any(|kept| name.eq_ignore_ascii_case(kept))
@@ -735,7 +791,7 @@ pub(crate) fn one_at_a_time() -> Result<()> {
 }
 
 /// `%LOCALAPPDATA%\darner`, or the folder `DARNER_HOME` names.
-fn home() -> Result<PathBuf> {
+pub(crate) fn home() -> Result<PathBuf> {
     if let Some(home) = darner_core::config::home_override() {
         return Ok(home);
     }
@@ -881,6 +937,12 @@ fn safe_start() -> bool {
 const SETTINGS_VERSION: u32 = 2;
 /// A `DARNER_MENU_` name: kept in the file by the menu, never a switch of the run.
 const SETTINGS_VERSION_KEY: &str = "DARNER_MENU_SETTINGS_VERSION";
+/// The version line a launcher puts in a settings file it makes (`darner rig`), so the next
+/// start has nothing to ask.
+pub(crate) fn settings_version() -> (&'static str, &'static str) {
+    static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    (SETTINGS_VERSION_KEY, VERSION.get_or_init(|| SETTINGS_VERSION.to_string()))
+}
 /// The player's own choices, which the one-time question never offers to remove: the
 /// picture (resolution, DLSS, ray tracing, frame generation, preset, texture quality, the
 /// video memory limit), the look (ambient light rows), controls and the stats panel. Every
@@ -900,6 +962,8 @@ fn players_own(key: &str) -> bool {
     const NAMES: &[&str] = &[
         "DARNER_ADAPTER",
         "DARNER_ADVISOR",
+        // (The opt-out of the per-start picks, `auto_switches`: the player's own choice.)
+        "DARNER_AUTO_SWITCHES",
         "DARNER_FPS_LINE",
         "DARNER_HUD_SIDE",
         "DARNER_FULLSCREEN",
@@ -934,7 +998,7 @@ fn players_own(key: &str) -> bool {
 /// What a settings file of `text` becomes for this build, and the lines taken
 /// out: `None` when it is of this version already (or newer). Every other
 /// line stays as it is, in its place; the version line goes last.
-fn migrated(text: &str) -> Option<(String, Vec<String>)> {
+pub(crate) fn migrated(text: &str) -> Option<(String, Vec<String>)> {
     let key_of = |l: &str| l.split_once('=').map(|(k, _)| k.trim().to_owned());
     let version = text
         .lines()
@@ -2226,6 +2290,9 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
     let streamline = streamline_dir(&here);
     let (mut s, series_s) = settings(o, &menu, streamline.as_deref());
     let no_dlss_note = s.remove(NO_DLSS_NOTE).unwrap_or_default();
+    for line in auto_switches(&mut s, &menu, o) {
+        println!("{line}");
+    }
     // Mouse and keyboard (F1, MOUSE AND KEYBOARD; ItsMK1/VIctory-MnK-patches, GPL-3.0): the
     // bindings in `bindings.ini` here, written with the defaults the first time; a
     // DARNER_MNK_BINDINGS already set (--set) names another file.
@@ -3507,5 +3574,69 @@ DARNER_MENU_S_RES=360
         assert_eq!(memory_warning(32 * GB, &files(&[r"C:\pagefile.sys 16384 20480"])), None, "52 GB");
         assert_eq!(memory_warning(64 * GB, &[]), None);
         assert_eq!(memory_warning(16 * GB, &files(&[r"?:\pagefile.sys"])), None);
+    }
+
+    fn auto_picks() -> Vec<(&'static str, String, String)> {
+        vec![
+            ("DARNER_TEXTURE_ROOM_PERCENT", "84".to_owned(), "16 GB card".to_owned()),
+            ("DARNER_PIPELINE_WORKERS", "4".to_owned(), "28.0 GB of commit free".to_owned()),
+        ]
+    }
+
+    /// The per-start picks sit above the built-in values and below the file and `--set`; every
+    /// switch gets a line, with its reason or with who set it.
+    #[test]
+    fn auto_switches_yield_to_the_players_values() {
+        let (mut s, _) = settings(&options(), &[], Some(Path::new("x")));
+        s.insert("DARNER_FRAMEGEN_ROOM_RESERVE".to_owned(), "1".to_owned());
+        let lines = apply_auto(&mut s, &[], &[], auto_picks());
+        assert_eq!(s["DARNER_TEXTURE_ROOM_PERCENT"], "84");
+        assert_eq!(s["DARNER_PIPELINE_WORKERS"], "4");
+        assert!(!s.contains_key("DARNER_FRAMEGEN_ROOM_RESERVE"));
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains("DARNER_TEXTURE_ROOM_PERCENT=84") && lines[0].contains("16 GB card") && lines[0].contains("not saved"), "{lines:?}");
+
+        // The settings file wins (even an empty value, which unsets it), and --set wins.
+        let menu = parse_menu("DARNER_PIPELINE_WORKERS=8
+");
+        let more = vec!["DARNER_TEXTURE_ROOM_PERCENT=70".to_owned()];
+        let mut s = BTreeMap::from([("DARNER_TEXTURE_ROOM_PERCENT".to_owned(), "70".to_owned()), ("DARNER_PIPELINE_WORKERS".to_owned(), "8".to_owned())]);
+        let lines = apply_auto(&mut s, &menu, &more, auto_picks());
+        assert_eq!((s["DARNER_TEXTURE_ROOM_PERCENT"].as_str(), s["DARNER_PIPELINE_WORKERS"].as_str()), ("70", "8"));
+        assert_eq!(lines.len(), 2);
+        assert!(lines.iter().all(|l| l.contains("left as you set it")), "{lines:?}");
+        let mut s = BTreeMap::new();
+        apply_auto(&mut s, &parse_menu("DARNER_PIPELINE_WORKERS=
+"), &[], auto_picks());
+        assert!(!s.contains_key("DARNER_PIPELINE_WORKERS") && s.contains_key("DARNER_TEXTURE_ROOM_PERCENT"));
+    }
+
+    /// `DARNER_AUTO_SWITCHES=0` (file or `--set`) turns them off and is not passed on; nothing
+    /// here touches the settings file.
+    #[test]
+    fn auto_switches_opt_out_and_write_nothing() {
+        let dir = std::env::temp_dir().join(format!("darner-auto-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("darner-settings.txt");
+        let text = "DARNER_AUTO_SWITCHES=0
+DARNER_MENU_DLSS=quality
+";
+        std::fs::write(&file, text).unwrap();
+        let menu = parse_menu(text);
+        let (mut s, _) = settings(&options(), &menu, Some(Path::new("x")));
+        assert_eq!(s.get(AUTO_SWITCHES).map(String::as_str), Some("0"));
+        let lines = auto_switches(&mut s, &menu, &options());
+        assert!(!s.contains_key(AUTO_SWITCHES) && !s.contains_key("DARNER_PIPELINE_WORKERS"));
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        let mut o = options();
+        o.more = vec![format!("{AUTO_SWITCHES}=0")];
+        let (mut s, _) = settings(&o, &[], Some(Path::new("x")));
+        assert_eq!(auto_switches(&mut s, &[], &o).len(), 1);
+        assert!(!s.contains_key(AUTO_SWITCHES));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        let _ = std::fs::remove_dir_all(&dir);
+        // The opt-out is the player's own line for the settings-version question; the picks never are.
+        assert!(players_own(AUTO_SWITCHES));
+        assert!(!players_own("DARNER_PIPELINE_WORKERS") && !players_own("DARNER_TEXTURE_ROOM_PERCENT"));
     }
 }
