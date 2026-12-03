@@ -51,6 +51,9 @@ const FETCH_D3D12: &str = include_str!("../../../scripts/get-d3d12.ps1");
 /// The two AMD files FSR 3 frame generation loads.
 const FSR_FILES: [&str; 2] = ["amd_fidelityfx_loader_dx12.dll", "amd_fidelityfx_framegeneration_dx12.dll"];
 
+/// The AMD PC upscaler DLL (FidelityFX SDK 2.x, used for FSR 4 / FSR 3.1).
+const FSR_UPSCALER_FILE: &str = "amd_fidelityfx_upscaler_dx12.dll";
+
 /// The settings the title is started with (`scripts\play-nvidia.ps1` has
 /// the same, with what each is for).
 const SETTINGS: &[(&str, &str)] = &[
@@ -901,14 +904,18 @@ fn has_fsr(dir: &Path) -> bool {
     FSR_FILES.iter().all(|f| dir.join(f).is_file())
 }
 
-/// The folder with AMD's FSR 3 files: the one `DARNER_FIDELITYFX_DIR` names,
+fn has_pc_fsr(dir: &Path) -> bool {
+    dir.join(FSR_UPSCALER_FILE).is_file()
+}
+
+/// The folder with AMD's FidelityFX DLLs: the one `DARNER_FIDELITYFX_DIR` names,
 /// where `get-fsr` puts them, or beside this program (a `fidelityfx` folder,
 /// a repository's `amd-sdk`, or the files themselves).
-fn fidelityfx_dir(here: &Path) -> Option<PathBuf> {
+fn fidelityfx_dir(here: &Path, need_upscaler: bool) -> Option<PathBuf> {
     let named = std::env::var_os("DARNER_FIDELITYFX_DIR").filter(|v| !v.is_empty()).map(PathBuf::from);
     let ours = amd_home().ok();
     let beside = [here.join("fidelityfx"), here.join("amd-sdk").join("FidelityFX").join("bin"), here.to_path_buf()];
-    named.into_iter().chain(ours).chain(beside).find(|d| has_fsr(d))
+    named.into_iter().chain(ours).chain(beside).find(|d| if need_upscaler { has_pc_fsr(d) } else { has_fsr(d) })
 }
 
 /// F1's ULTRA PERFORMANCE row: on, a start takes the cheapest picture and passes
@@ -1224,7 +1231,10 @@ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (
     let (mut dlss_on, mut framegen_x) = (false, None);
     if pc_fsr {
         set("DARNER_PC_FSR", "1");
-        set("DARNER_DLSS_MODE", "quality");
+        set("DARNER_DLSS_MODE", if dlss == "off" { "quality" } else { dlss });
+        for (k, v) in s_output_switches(s_out).unwrap_or_default() {
+            set(k, v);
+        }
     }
     if !pc_fsr && dlss != "off"
         && let Some(dir) = streamline
@@ -1362,18 +1372,17 @@ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (
     let mut set = |k: &str, v: &str| drop(s.insert(k.to_owned(), v.to_owned()));
     set("DARNER_MENU_CONSOLE", if series_s { "series-s" } else { "series-x" });
     set("DARNER_MENU_RES", res);
-    set("DARNER_MENU_S_RES", if dlss_on { s_res } else { "720" });
-    set("DARNER_MENU_S_OUT", s_out.filter(|_| dlss_on).unwrap_or(""));
+    set("DARNER_MENU_S_RES", if dlss_on || pc_fsr { s_res } else { "720" });
+    set("DARNER_MENU_S_OUT", s_out.filter(|_| dlss_on || pc_fsr).unwrap_or(""));
     // A failed SDK download disables the runtime for this start. F1 still edits the saved mode.
-    set("DARNER_MENU_DLSS", if dlss_on { dlss } else { saved_dlss.unwrap_or("off") });
+    set("DARNER_MENU_DLSS", if dlss_on || pc_fsr { dlss } else { saved_dlss.unwrap_or("off") });
     let menu_framegen = if pc_fsr && framegen { times } else { framegen_x.unwrap_or(0) };
     set("DARNER_MENU_FRAMEGEN", &menu_framegen.to_string());
     set("DARNER_MENU_FG_TYPE", fg_type);
     set("DARNER_MENU_FPS", &fps.to_string());
-    if !dlss_on {
+    if !dlss_on && !pc_fsr {
         let mut off = Vec::new();
-        // FG TYPE FSR 4 upscales with the PC FidelityFX files, not DLSS: its frame generation stays on.
-        if !pc_fsr && fg_type != "dlss" && (framegen || o.framegen_ready && !o.no_framegen_ready) {
+        if fg_type != "dlss" && (framegen || o.framegen_ready && !o.no_framegen_ready) {
             off.push("FRAME GEN OFF: DLSS IS OFF (FSR 3 NEEDS DLSS'S UPSCALING)");
         }
         if series_s && s_res != "720" {
@@ -1602,8 +1611,8 @@ fn fetch_fsr(to: &Path) -> Result<()> {
         .context("starting Windows PowerShell")?;
     let _ = std::fs::remove_file(&script);
     anyhow::ensure!(
-        status.success() && has_fsr(to),
-        "AMD's files did not arrive (see above); the title runs without FSR 3 frame generation"
+        status.success() && has_fsr(to) && has_pc_fsr(to),
+        "AMD's files did not arrive (see above); the title runs without PC FSR upscaling and frame generation"
     );
     Ok(())
 }
@@ -1707,6 +1716,28 @@ fn player_set(menu: &[(String, String)], o: &Play, key: &str) -> bool {
 fn amd_card(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
     n.contains("radeon") || n.starts_with("amd ")
+}
+
+/// An AMD RDNA 2 / 3 / 3.5 (e.g. Radeon 8060S, 890M) / 4 card that can use
+/// AMD's PC FidelityFX FSR 4 upscaler (with FSR 3.1 fallback where FSR 4 is absent).
+fn amd_fsr4_card(name: &str) -> bool {
+    if !amd_card(name) {
+        return false;
+    }
+    let clean: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() } else { ' ' }).collect();
+    let words: Vec<&str> = clean.split_whitespace().collect();
+    for pair in words.windows(2) {
+        if pair[0] == "RX" && pair[1].len() == 4 && pair[1].bytes().all(|b| b.is_ascii_digit())
+            && matches!(pair[1].as_bytes()[0], b'6' | b'7' | b'9')
+        {
+            return true;
+        }
+    }
+    words.iter().any(|w| {
+        let b = w.as_bytes();
+        (b.len() == 5 && b[0] == b'8' && b[1] == b'0' && b[2].is_ascii_digit() && b[3].is_ascii_digit() && b[4] == b'S')
+            || (b.len() == 4 && b[0] == b'8' && b[1].is_ascii_digit() && b[2].is_ascii_digit() && b[3] == b'M')
+    })
 }
 
 /// Runs the fetcher: MFG Unlocker from its author's GitHub release into `to`.
@@ -2316,13 +2347,20 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
         println!("{}", tr("play.safe_start"));
     }
     let picked = menu.iter().rev().find(|(k, _)| k == "DARNER_MENU_DLSS").map(|(_, v)| v.as_str());
-    let (planned, _) = settings(o, &menu, Some(Path::new(".")));
+    let mut effective = o.clone();
+    if effective.fg_type == "auto"
+        && !menu.iter().any(|(k, _)| k == "DARNER_MENU_FG_TYPE")
+        && darner_hle::streamline::adapter_name().is_some_and(|c| amd_fsr4_card(&c))
+    {
+        effective.fg_type = "fsr4".to_owned();
+    }
+    let (planned, _) = settings(&effective, &menu, Some(Path::new(".")));
     let uses_pc_fsr = planned.get("DARNER_PC_FSR").is_some_and(|v| v == "1");
     if !uses_pc_fsr && planned.contains_key("DARNER_DLSS") && streamline_dir(&here).is_none() {
         offer_dlss(picked.is_some_and(|d| DLSS_MODES.contains(&d)));
     }
     let streamline = streamline_dir(&here);
-    let (mut s, series_s) = settings(o, &menu, streamline.as_deref());
+    let (mut s, series_s) = settings(&effective, &menu, streamline.as_deref());
     let no_dlss_note = s.remove(NO_DLSS_NOTE).unwrap_or_default();
     for line in auto_switches(&mut s, &menu, o) {
         println!("{line}");
@@ -2338,17 +2376,16 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
             s.insert("DARNER_MNK_BINDINGS".to_owned(), file.to_string_lossy().into_owned());
         }
     }
-    // FSR 3 made ready: AMD's files, asked for only where they would be used (FSR 3 chosen,
-    // or a card without DLSS Frame Generation).
+    // FSR 3 / PC FSR 4: AMD's files, asked for only where they would be used.
     if s.contains_key("DARNER_FSR_FRAMEGEN") || uses_pc_fsr {
-        if !uses_pc_fsr && fidelityfx_dir(&here).is_none() {
+        if fidelityfx_dir(&here, uses_pc_fsr).is_none() {
             let chosen = s.get("DARNER_MENU_FG_TYPE").is_some_and(|t| matches!(t.as_str(), "fsr" | "fsr4"));
             let card = darner_hle::streamline::adapter_name().unwrap_or_default();
-            if chosen || !darner_hle::streamline::dlss_framegen_card(&card) {
-                offer_fsr(if chosen { "" } else { &card });
+            if uses_pc_fsr || chosen || !darner_hle::streamline::dlss_framegen_card(&card) {
+                offer_fsr(if chosen || uses_pc_fsr { "" } else { &card });
             }
         }
-        if let Some(dir) = fidelityfx_dir(&here) {
+        if let Some(dir) = fidelityfx_dir(&here, uses_pc_fsr) {
             s.insert("DARNER_FIDELITYFX_DIR".to_owned(), dir.to_string_lossy().into_owned());
         }
     }
@@ -3472,6 +3509,25 @@ DARNER_MENU_S_RES=360
     fn amd_cards_from_names() {
         assert!(amd_card("AMD Radeon RX 9070 XT") && amd_card("AMD Radeon(TM) RX 6600 XT") && amd_card("Radeon RX 7900 XTX"));
         assert!(!amd_card("NVIDIA GeForce RTX 4090") && !amd_card("Intel(R) Arc(TM) A770 Graphics") && !amd_card(""));
+        assert!(amd_fsr4_card("AMD Radeon(TM) 8060S Graphics") && amd_fsr4_card("AMD Radeon 890M Graphics"));
+        assert!(amd_fsr4_card("AMD Radeon RX 9070 XT") && amd_fsr4_card("AMD Radeon RX 7900 XTX") && amd_fsr4_card("AMD Radeon RX 6800"));
+        assert!(!amd_fsr4_card("AMD Radeon RX 5700 XT") && !amd_fsr4_card("NVIDIA GeForce RTX 4090"));
+    }
+
+    #[test]
+    fn fsr4_respects_upscale_mode_and_series_s_output() {
+        let mut o = options();
+        o.fg_type = "fsr4".to_owned();
+        let (sx, _) = settings(&o, &parse_menu("DARNER_MENU_DLSS=balanced\r\n"), None);
+        assert_eq!(sx.get("DARNER_DLSS_MODE").map(String::as_str), Some("balanced"));
+        let menu = parse_menu("DARNER_MENU_CONSOLE=series-s\r\nDARNER_MENU_S_RES=720\r\nDARNER_MENU_S_OUT=1440\r\n");
+        let (s, series_s) = settings(&o, &menu, None);
+        assert!(series_s);
+        assert_eq!(s.get("DARNER_PC_FSR").map(String::as_str), Some("1"));
+        assert_eq!(s.get("DARNER_DLSS_MODE").map(String::as_str), Some("quality"));
+        assert_eq!(s.get("DARNER_NATIVE_1440P").map(String::as_str), Some("1"));
+        assert_eq!(s.get("DARNER_MENU_S_OUT").map(String::as_str), Some("1440"));
+        assert!(!s.contains_key(NO_DLSS_NOTE));
     }
 
     #[test]
