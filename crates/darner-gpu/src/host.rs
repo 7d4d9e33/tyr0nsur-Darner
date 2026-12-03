@@ -4050,14 +4050,17 @@ static SPARE_CARD_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomi
 pub(crate) fn scratch_card(host: &Host) -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
+        // Off until a run of ours checks it (#198; measured only in a combined build):
+        // `=1` turns it on for discrete NVIDIA cards with resizable BAR and at least
+        // 12 GiB, `=force` on any resizable-BAR adapter.
         let on = match std::env::var_os("DARNER_SCRATCH_CARD") {
-            Some(v) if v == "0" => false,
-            Some(_) => host.mapped_card_memory(),
-            None => {
+            Some(v) if v == "1" => {
                 host.discrete_nvidia()
                     && host.mapped_card_memory()
                     && host.video_memory().is_some_and(|v| v[0] >= 12 << 30)
             }
+            Some(v) if v == "force" => host.mapped_card_memory(),
+            _ => false,
         };
         if on {
             let budget_mb = host.video_memory().map_or(0, |v| v[0] >> 20);
@@ -6072,7 +6075,7 @@ mod relay_tests {
 fn late_most() -> usize {
     static MOST: OnceLock<usize> = OnceLock::new();
     *MOST.get_or_init(|| {
-        std::env::var("DARNER_LATE_WAIT_LISTS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(384).max(1)
+        std::env::var("DARNER_LATE_WAIT_LISTS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(256).max(1)
     })
 }
 
@@ -12742,9 +12745,11 @@ mod made_once_tests {
 
 /// Whether `HostList::defer_refresh` skips a refresh whose `[address, address + len)`
 /// is already covered by earlier refreshes of the same copy since the last title copy
-/// (`DARNER_REFRESH_WITHIN`, on unless `0`; idea from upstream PR #4877 by Kenzim).
+/// (`DARNER_REFRESH_WITHIN=1`; off until a run checks no refresh is lost: #198; idea from
+/// upstream PR #4877 by Kenzim).
 fn refresh_within() -> bool {
-    crate::toggled!("DARNER_REFRESH_WITHIN")
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("DARNER_REFRESH_WITHIN"))
 }
 
 /// Checks whether `[start, end)` is already contained in a sorted, non-overlapping
