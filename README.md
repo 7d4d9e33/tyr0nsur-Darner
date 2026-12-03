@@ -70,12 +70,29 @@ early development: one game runs so far, and compatibility with others varies.
 Every setting of the in-game **F1** menu, what it does and what it costs, is explained in
 [The F1 menu: every setting explained](#the-f1-menu-every-setting-explained).
 
+Use **F1 > Display and Info > Interface Language** to select a language, then save and
+restart. The menu includes System Language and every bundled language. For a single CLI
+session, use `--language zh-CN`
+or set `DARNER_MENU_LANGUAGE`. An explicit CLI language takes precedence over the environment,
+the saved setting and the system language. Untranslated messages use English.
+
+To add a language, copy `locales/en.json` to a new JSON file under `locales/`. Set its
+`tag` (for example, `fr-FR`) and `name` (for example, `Français`), and replace the message
+values. Keep the keys and numbered placeholders as written. Remove entries you want to leave
+in English. Rebuild Darner to include the catalog in the executable and the F1 language list.
+The PowerShell and batch launchers load the same language files directly.
+
+**F1 > Tools > Precompile Workers** saves the worker count for the next shader and pipeline
+preload. Auto uses each step's usual default. To set the count from the command line, use
+`darner preload --jobs 6` or `darner play --preload --set DARNER_PRELOAD_JOBS=6`.
+The PowerShell launcher accepts `-PrecompileJobs 6` and `-Language zh-CN`.
+
 Prompts follow the F1 settings: Xbox button prompts by default, keyboard keys
 when CONTROLS is KEYBOARD or MOUSE AND KEYBOARD is on, PlayStation buttons when
-CONTROLS is DUALSENSE or `DARNER_PROMPTS=playstation` is set, or with
-`DARNER_PROMPTS=auto` when a PlayStation pad is connected at the start
+CONTROLS is DUALSENSE, `DARNER_PROMPTS=playstation` is set, or a PlayStation
+pad is connected at the start (`DARNER_PROMPTS=xbox` keeps the Xbox pictures,
+with a PlayStation pad connected or mouse and keyboard on)
 ([docs/playstation-prompts.md](docs/playstation-prompts.md)).
-`DARNER_PROMPTS=xbox` keeps the Xbox pictures with mouse and keyboard on.
 Animated hold prompts keep their original icons. A custom mouse-and-keyboard
 bindings file keeps the gamepad pictures.
 
@@ -266,6 +283,44 @@ powershell -ExecutionPolicy Bypass -File scripts\play-nvidia.ps1 -Exe 'D:\Games\
 Put the path to **your** `game_scarlett_master.exe` in the last line. The
 first start builds the layer, which takes a few minutes.
 
+**Fast and release builds**
+
+The build script runs a 'fast' build unless told otherwise. It uses every
+core on your machine, and skips optimising the whole program as one unit. This
+takes roughly 3 minutes from an empty build, instead of more than 10 minutes
+for a release build. The fast build may run slightly slower than a release
+build, so ensure that you run any performance checks against a release
+build.
+
+There is a reminder for this displayed at the start of a build, to avoid
+confusion and mismatched performance tests.
+
+```
+This is not a release build: This is a fast build (target/fast), which makes
+compiling much faster, at the cost of a slight performance penalty. If you are
+testing performance, or creating a release build, generate a fully optimized
+build using the -Build release parameter (At least 10-15 mins)
+```
+
+The release build optimises the whole program as one unit, on one core at
+the end, which takes about 11 minutes on a 48-thread PC, most of it required
+after any change.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\play-nvidia.ps1 -Exe 'D:\Games\MyDump\game_scarlett_master.exe' -Build release
+```
+
+| Build | Command | Where it goes | Use it for |
+|---|---|---|---|
+| fast (the script's default) | `cargo build --locked --profile fast -p darner` | `target\fast\darner.exe` | playing, development, testing |
+| release | `cargo build --release --locked -p darner` | `target\release\darner.exe` | the fully optimised game, frame rates, performance reports |
+
+The two are kept apart, so switching does not throw the other away, and
+they share the shader cache. The script builds only when that build's
+`darner.exe` is missing: after a `git pull` or a change of branch, run the
+build's `cargo` command above (or delete its `darner.exe`) before starting.
+`PLAY_FRAMEGEN.cmd` and `PLAY_FACES_FIX.cmd` still use the release build.
+
 **Starting it through Steam (controller support)**
 
 A game started outside Steam gets neither Steam's overlay nor Steam Input,
@@ -274,7 +329,8 @@ pad, not XInput, and Steam Input is what turns it into the virtual Xbox pad the
 title reads). Steam starts `darner.exe` itself:
 
 1. Steam, **Games → Add a Non-Steam Game → Browse** → your `darner.exe`
-   (`target\release\darner.exe` after a build, or the release's), then
+   (`target\fast\darner.exe` or `target\release\darner.exe` after a build,
+   or the release's), then
    **Add Selected Programs**. Rename it if you like (right-click, Properties).
 
 2. Right-click it, **Properties → Launch Options**, and put `play` and the path
@@ -480,6 +536,7 @@ None of these change performance.
 | **RESET ALL TO PLAY DEFAULTS** | Deletes your saved settings: the defaults return at the next start. Your game saves are kept. |
 | **EXPORT SAVE** | Copies your game save into the `Saves` folder next to the game, as a zip you can share. Your settings are never included. |
 | **IMPORT SAVE** | Loads a save from that `Saves` folder. |
+| **AUTO-DETECT: RUN AGAIN** | Picks settings for this PC again (from its video memory, card, memory and monitor) and saves them at once, then lists **UNDO** first, then each change, old -> new (amber: your own value was replaced), a one-line summary of what it found and BACK last. **UNDO** puts your old settings back, until you leave the list or close F1. Most changes apply at the next start (SAVE AND RESTART NOW). It runs only when you pick it, so no switch turns it on. While this row is picked, the note under the box says whether your settings are still as auto-detect set them. |
 
 These rows are on every page:
 
@@ -556,6 +613,7 @@ for tests; they don't change how the game plays.
 | `DARNER_MENU_S_RES` | 720, 626, 540, 360 | 720 (the game's own 1280x720) | The Series S drawing size saved by the F1 menu (the picture shown is 1920x1080). Sizes other than 720 need DLSS and set its mode: 720 quality, 626 balanced, 540 performance, 360 ultra performance; without DLSS it goes back to 720. Also in F1: PICTURE > RESOLUTION. | Smaller is faster; at 360 the character's arms flicker. |
 | `DARNER_MENU_S_OUT` | empty, 1440, 4k | empty (the game's 1920x1080) | *Experimental.* The Series S picture size saved by the F1 menu (PICTURE SIZE, under CONSOLE). 1440 sets DARNER_NATIVE_1440P=1; 4k also sets DARNER_NATIVE_SIZE=3840x2160, and the start then gives the game the Series X's render-target heap (2199 MB) and scene pool (710 MB) unless DARNER_RT_HEAP_MB or DARNER_SCENE_POOL_MB says otherwise. Needs DLSS; without it the picture stays 1920x1080. Applies at the next start. On a card under 10 GB, 4k may run out of video memory, stutter or crash: its one test so far peaked at 5.6 GB. |
 | `DARNER_SHADOW_LIFT` | 0 to 0.3 (0.03 = 10% in the menu) | 0 (off) | Brightens the darkest pixels of the picture before the HUD is drawn. For scenes that look too dark on your screen. Changes live. Also in F1: LIGHTING > GRAY SHADOW LIFT. | None. |
+| `DARNER_MIP_BIAS` | empty = the game's own, auto, auto-soft, or a number such as -1.5 | off (not set) | Adds a texture LOD bias to the samplers the game makes, so textures stay sharper under DLSS. `auto` is NVIDIA's advice for DLSS (log2 of render width over display width, minus 1; about -2.0 at 720p to 1440p), `auto-soft` leaves out the minus 1, a number is added as it is. Comparison, min/max and point samplers and ones without mips are left alone. Changes live for samplers made from then on (full effect at the next start). Also in F1: PICTURE > TEXTURE LOD BIAS. | A larger minus is sharper but can shimmer and flicker in motion. Not yet played. |
 | `DARNER_COMPOSE_NAN` | 0 = off | on (not set) | *Advanced.* When the display layers are put together, invalid colour values do not come out black. | Not measured. |
 | `DARNER_DEPTH_TWINS` | 0, stencil, nodepth | on (not set) | *Advanced.* Depth textures that shaders also write get a colour twin the PC side can write, copied back and forth. 0 makes none (those views are left empty); stencil only for formats with a stencil part; nodepth none for the depth part of such formats. | Not measured. |
 | `DARNER_TWIN_VIA_BUFFER` | 1 = on | off (not set) | *Advanced, a test.* Depth textures without a stencil part are copied to and from their colour twin through a buffer, one slice and mip at a time, as the stencil ones are, not by one copy between a depth and a colour texture. For AMD cards that hang right after new depth twins are made. | Not measured: a little more copying where twins change sides. |
@@ -772,9 +830,11 @@ For logs and tests:
 
 | Setting | Values | Default | What it does |
 | --- | --- | --- | --- |
+| `DARNER_AUTO_SWITCHES` | 1 = on | off | Read by `darner play` only (the settings file or `--set`; a variable in the environment is cleared). When on, at every start it sets `DARNER_TEXTURE_ROOM_PERCENT` (84 to 90 on a card of about 14 GB or more with frame generation 2x or more; otherwise it is not set) and `DARNER_PIPELINE_WORKERS` (2 under 26 GB of commit free, 4 under 32 GB), the two rules of `scripts/play-rig.ps1`, and says each in the start's output with its reason. Never saved; a value you set in the settings file or with `--set` always wins; `darner rig` lists what it would pick. Off by default: the recommended settings are offered once at the first start (`DARNER_MENU_AUTO_OFFERED` notes the answer) and not applied again. | Off leaves both to the layer's own defaults. |
 | `DARNER_FRAMEGEN_ROOM_RESERVE` | 1 = on | set by darner.exe when frame generation is on or ready; off otherwise | An internal mark darner.exe sets with frame generation: the video memory held back for it is kept, and the texture limit is capped at 80% if no frame generation turns out to be available. Setting DARNER_TEXTURE_ROOM_PERCENT yourself removes it. |
 | `DARNER_RT_HEAP_MB` | a number of MB, above the game's own and at most 24576 | the game's own: 2199 MB on Series X, 1277 MB on Series S | Makes the game's render-target memory bigger: on Series X so a full-size 3840x2160 scene fits (it otherwise stops at its out-of-memory check), on Series S for a picture larger than 1920x1080 (set by itself to 2199 MB with a 3840x2160 output). 8000 ran on an RTX 5090; 12000 upset the game. Only for the known retail build. |
 | `DARNER_SCENE_POOL_MB` | a number of MB, above 710 and below 4096 (Series S: above 297, at most 710) | the game's own 710 MB (Series S: 297 MB) | Makes the game's scene memory pool bigger, needed with DARNER_RT_HEAP_MB for a full-size 3840x2160 scene on Series X, or a 3840x2160 output on Series S. Only for the known retail build. |
+| `DARNER_TILE_HEAP_MB` | a number of MiB, 1024 to 6236 | the game's own 6236 MiB | Series X only: makes the game's streaming heap smaller, for a PC with little RAM (all game memory is pinned RAM here). The author of the change (Simo) reports on 16 GB of RAM, RX 9070 and Ryzen 7 5700X3D: the stock size was OOM-killed, 3977 ran through with at least 1.8 GB of RAM free and a p99 frame time of 80 ms against 150-238 ms; not measured by us. Below 1024 the game stops at start. Only for the known retail build. | Less room for what the game streams in. |
 
 </details>
 
@@ -1307,6 +1367,9 @@ For logs and tests:
 | --- | --- | --- | --- | --- |
 | `DARNER_CONTROLS` | keyboard, gamepad, dualsense, empty = auto | auto (not set) | Which input the game reads. Auto shows controller prompts (keyboard ones when mouse and keyboard is on); keyboard makes the game always see keyboard and mouse with keyboard prompts; gamepad and dualsense are controllers only, dualsense reading a PS5 controller directly. Also in F1: CONTROLS > CONTROLS. | None. |
 | `DARNER_DUALSENSE` | 0 = off, 1 = always, unset = auto | auto (not set) | Reading PlayStation controllers (DualSense and DualShock 4) directly. Auto reads them only while no Xbox-style controller is connected; 1 reads them alongside; 0 never. | None. |
+| `DARNER_DS_TRIGGERS` | 1, 2, 3 | off (not set) | 1: a DualSense read directly (`DARNER_DUALSENSE`) gets the title's adaptive-trigger effects (resistance and weapon stops over the part of the pull the title asks for, released when an effect ends) and trigger rumble as trigger vibration. 2: a fixed full-strength effect, to check that the pad takes it. 3: two of the title's PlayStation presets (brake curve on the left, rifle break on the right), to feel them. Only for the known build; any other leaves the triggers alone. | None. |
+| `DARNER_DS_TRIGGER_RUMBLE` | wall | vibration (not set) | With DARNER_DS_TRIGGERS=1: trigger rumble as a firm wall instead of a vibration. | None. |
+| `DARNER_DS_LIGHTBAR` | #RRGGBB, red, amber, magenta, white | the pad's own (not set) | The light bar colour of a DualSense read directly. | None. |
 | `DARNER_GENERIC_PADS` | 0 = off | on (not set) | Reads generic USB and Bluetooth controllers that are neither Xbox nor PlayStation pads (no-name "USB Gamepad" pads, Logitech in DirectInput mode, Switch Pro Controller). 0 ignores them. | None. |
 | `DARNER_HID_PADS` | 0 = off | on (not set) | Reads a Stadia controller (USB or Bluetooth), which Windows does not show as an Xbox pad. 0 does not look for one. | None. |
 | `DARNER_TRAINER` | 1 = on | off (not set) | For a mod menu that runs inside the game (the Z-ROX trainer): it gets the controller's buttons through a shared page, so RB + D-pad left opens it, and while it is open the D-pad, A, B, LB and RB drive the menu, not the game. The page is Zettrox's (`cgbj-controller-hold.patch`, GPL-3.0). | None. |
@@ -1330,6 +1393,7 @@ For logs and tests:
 | `DARNER_MOUSE_STICK` | 0 = off | on (not set) | *Advanced.* With mouse capture on and MOUSE AND KEYBOARD off, the mouse moves the stand-in controller's right stick and its buttons pull the triggers. 0 turns that off. | None. |
 | `DARNER_MOUSE_WARP` | 1 = on | off (not set) | *Advanced.* With mouse capture (and MOUSE AND KEYBOARD off), puts the pointer back in the middle of the window after each move, so turning does not stop at the window's edge. | None. |
 | `DARNER_NATIVE_MOUSE` | 0 = off | on (with MOUSE AND KEYBOARD) | *Advanced.* With MOUSE AND KEYBOARD on, the mouse turns the camera directly (1:1 aiming) instead of through a stand-in stick. 0 turns that off. | None. |
+| `DARNER_WHEEL_HOLD` | 1 = on | off | *Advanced.* With MOUSE AND KEYBOARD and the native mouse on, in the driver seat: right mouse held after the radial wheel opened keeps the wheel open until the button is let go. Off: the wheel can open and close in a loop while right mouse is held. | None. |
 | `DARNER_ONE_PAD` | 0 = off | on (not set) | *Advanced.* The game sees one controller that is always there, fed by the keyboard and every real controller. This stops the controller-disconnected screen when a pad is switched on, and a pad listed twice counting as two players. 0 shows each pad separately. | None. |
 
 For logs and tests:
@@ -1337,7 +1401,7 @@ For logs and tests:
 | Setting | Values | Default | What it does |
 | --- | --- | --- | --- |
 | `DARNER_MENU_KEY_BINDINGS` | none (not a setting) | not set | The internal name of the KEY BINDINGS button in the F1 menu. It stores nothing; the keys are saved in bindings.ini. |
-| `DARNER_PROMPTS` | playstation, auto, xbox | Xbox pictures (not set) | `xbox`: the Xbox button pictures even with MOUSE AND KEYBOARD on or CONTROLS KEYBOARD (keys still work). `playstation`: PlayStation button prompts (cross, circle, square, triangle, L1/R1/L2/R2, touchpad) whatever pad is in use, for a PlayStation pad through a remapper. `auto`: PlayStation prompts when a DualSense, DualSense Edge or DualShock 4 is connected at the start (read from the HID device list; nothing is opened). Keyboard prompts (CONTROLS KEYBOARD, MOUSE AND KEYBOARD) come first. CONTROLS DUALSENSE gives PlayStation prompts too. | None. |
+| `DARNER_PROMPTS` | playstation, xbox, auto | auto (not set) | `auto`: PlayStation button prompts (cross, circle, square, triangle, L1/R1/L2/R2, touchpad) when a DualSense, DualSense Edge or DualShock 4 is connected at the start (read from the HID device list; nothing is opened), Xbox pictures otherwise. `playstation`: PlayStation prompts whatever pad is in use, for a PlayStation pad through a remapper that hides it. `xbox`: the Xbox button pictures whatever is connected, and even with MOUSE AND KEYBOARD on or CONTROLS KEYBOARD (keys still work). Otherwise keyboard prompts (CONTROLS KEYBOARD, MOUSE AND KEYBOARD) come first. CONTROLS DUALSENSE gives PlayStation prompts too. | None. |
 
 </details>
 
@@ -2180,7 +2244,10 @@ copy darner.example.toml darner.toml      # then set game_dir to your dump's fol
 scripts\play-nvidia.ps1 -Exe 'D:\Games\MyDump\game_scarlett_master.exe'
 ```
 
-The first start builds the layer (a few minutes). `Get-NVIDIA-DLSS.cmd` gets
+The first start builds the layer (a few minutes): the fast build, unless you
+add `-Build release` (see *Fast and release builds* near the top).
+`Get-D3D12.cmd` puts its runtime beside the release build; for the fast one
+the script fetches it itself when Windows needs it. `Get-NVIDIA-DLSS.cmd` gets
 NVIDIA's files from
 [NVIDIA-RTX/Streamline](https://github.com/NVIDIA-RTX/Streamline) into
 `nvidia-sdk\` (git-ignored). They are NVIDIA's, under NVIDIA's licences, which
@@ -2192,7 +2259,7 @@ folder if you have the Streamline SDK already.
 
 | Option | What |
 |---|---|
-| *(none)* | Series X profile, 2560x1440, DLSS Quality, no frame rate cap, frame generation ready but off |
+| *(none)* | the fast build (`target\fast`), Series X profile, 2560x1440, DLSS Quality, no frame rate cap, frame generation ready but off |
 | `-FrameGen`, `-FrameGenX 4` | frame generation on from the start, 2 to 6 frames shown for each one rendered |
 | `-Dlss off` / `dlaa` / `balanced` / `performance` | the title's own upscaling, or another DLSS mode |
 | `-Fps 60` | a frame rate cap (30 is the title's own) |
@@ -2203,6 +2270,7 @@ folder if you have the Streamline SDK already.
 | `-Preload` | every shader and the pipelines of earlier runs made before the game starts (once per build or driver; what is done is kept), with a progress window over the title's own splash screen: the step, how far it is, about how long is left, and Skip (or Esc) to start the game at once |
 | `-Splash <file or URL>` / `-NoPreloadWindow` | another picture behind the preload's window (a URL is fetched once into `%LOCALAPPDATA%\darner\splash`) / the preload's progress in the console only |
 | `-Build diag` | the diagnostics build (slower; captures, timelines, recording time in the F3 panel) |
+| `-Build release` | the fully optimised build in `target\release` (about 11 minutes to build instead of 2 to 3; for frame rates and performance reports; see *Fast and release builds*) |
 | `-More @{DARNER_X='1'}`, `-More DARNER_X=1` | add or override any switch (the second form where a hashtable cannot be written: PLAY_FRAMEGEN.cmd) |
 
 The script reads F1 settings from `darner-settings.txt` in `DARNER_HOME`

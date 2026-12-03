@@ -278,6 +278,8 @@ pub mod root;
 #[cfg(windows)]
 mod safecopy;
 #[cfg(windows)]
+mod mip_bias;
+#[cfg(windows)]
 mod sampler;
 #[cfg(windows)]
 mod sampled;
@@ -306,6 +308,12 @@ pub mod signature;
 pub mod start_notice;
 #[cfg(windows)]
 pub mod streamline;
+/// The PC's card, memory and monitor, and the F1 settings picked from them.
+#[cfg(windows)]
+pub mod rig;
+/// The F1 menu's rows, presets and settings file, for a launcher.
+#[cfg(windows)]
+pub mod settings;
 pub mod title_window;
 #[cfg(windows)]
 pub mod upscale_fallback;
@@ -314,9 +322,11 @@ mod sharpen;
 mod stall;
 mod switch;
 mod hot;
-// Also in builds with the `ab` feature alone (A/B in a release build).
+// Also in builds with the `ab` feature alone (A/B in a release build). Public (hidden) so that
+// `toggled!` and `asked_for!`, which reach `$crate::ab`, work in the crates that use darner-gpu.
 #[cfg(all(windows, any(feature = "diagnostics", feature = "ab")))]
-mod ab;
+#[doc(hidden)]
+pub mod ab;
 
 /// Whether `switch` is on now, if `DARNER_AB` names it (switches another
 /// crate reads, as `darner-hle` the title's processors).
