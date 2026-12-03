@@ -142,7 +142,7 @@
     "launcher.preload.window_title": "Darner: preloading shaders",
     "launcher.sdk.ada_host_file_missing": "The optional Ada MFG host is missing {0} in {1}",
     "launcher.sdk.d3d12_fetch_failed": "Microsoft's Direct3D 12 runtime did not arrive: every shader would be refused. `{0} get-d3d12` tries again.",
-    "launcher.sdk.fsr3_fetch": "85 MB, once). Needed only on cards without DLSS frame generation, or with FSR 3 chosen in F1.",
+    "launcher.sdk.fsr3_fetch": "85 MB, once, with the FSR 4 upscaler). Frame generation needs them only on cards without DLSS frame generation, or with FSR 3 chosen in F1.",
     "launcher.sdk.fsr3_missing": "No AMD FSR 3 files in {0}: Get-AMD-FSR.cmd in the repository's folder fetches them from AMD (about",
     "launcher.sdk.fsr_fetch": "85 MB, once). Without them the title upscales on its own.",
     "launcher.sdk.fsr_missing": "No AMD FSR files in {0}: Get-AMD-FSR.cmd in the repository's folder fetches them from AMD (about",

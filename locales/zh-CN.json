@@ -145,7 +145,7 @@
     "launcher.preload.window_title": "Darner 正在预编译着色器",
     "launcher.sdk.ada_host_file_missing": "Ada MFG 主程序缺少 {0}，应位于 {1}。",
     "launcher.sdk.d3d12_fetch_failed": "未获取到 Microsoft Direct3D 12 运行时，着色器将无法加载。可运行 `{0} get-d3d12` 重试。",
-    "launcher.sdk.fsr3_fetch": "（约 85 MB，仅需一次）。仅在显卡不支持 DLSS 帧生成，或在 F1 菜单中选择 FSR 3 时需要。",
+    "launcher.sdk.fsr3_fetch": "（约 85 MB，含 FSR 4 超分辨率文件，仅需一次）。帧生成仅在显卡不支持 DLSS 帧生成，或在 F1 菜单中选择 FSR 3 时需要这些文件。",
     "launcher.sdk.fsr3_missing": "目录 {0} 中没有 AMD FSR 3 文件。仓库中的 Get-AMD-FSR.cmd 可从 AMD 下载",
     "launcher.sdk.fsr_fetch": "（约 85 MB，仅需一次）。未安装时由游戏自行进行超分辨率处理。",
     "launcher.sdk.fsr_missing": "目录 {0} 中没有 AMD FSR 文件。仓库中的 Get-AMD-FSR.cmd 可从 AMD 下载",
