@@ -1549,7 +1549,10 @@ fn advice(s: &Sample) -> Vec<String> {
         }
     };
     let capped = s.cap > 0.0 && s.fps >= s.cap * 0.95;
-    let gpu = s.gpu_ms >= s.ms * 0.85 || s.wait_ms >= s.ms * 0.25;
+    // Waits for the card count only while it is busy half the frame or more: copying back
+    // waits for the card to finish what it reads, and on a fast card at the lowest resolution
+    // (RTX 3080 Ti, 18 ms busy of 61) that said "your GPU is fully busy" with the CPU the limit.
+    let gpu = s.gpu_ms >= s.ms * 0.85 || (s.wait_ms >= s.ms * 0.25 && s.gpu_ms >= s.ms * 0.5);
     let gpu_help = if s.rays {
         "TURN OFF RAY TRACING IN F1, OR PICK A LOWER DLSS MODE"
     } else if matches!(s.dlss, Some("quality" | "dlaa") | None) {
@@ -2278,6 +2281,11 @@ mod tests {
         assert!(lines[2].contains("TURN OFF RAY TRACING"), "{lines:?}");
         let cpu = advice(&Sample { gpu_ms: 20.0, ..base });
         assert!(cpu[1].starts_with("LIMIT: YOUR CPU") && cpu[1].contains("WAITS 30"), "{cpu:?}");
+        // Waiting on an idle card (copying back) is not a busy card.
+        let copying = advice(&Sample { ms: 61.0, gpu_ms: 18.0, wait_ms: 16.0, ..base });
+        assert!(copying[1].starts_with("LIMIT: YOUR CPU"), "{copying:?}");
+        let waited = advice(&Sample { gpu_ms: 30.0, wait_ms: 15.0, ..base });
+        assert!(waited[1].starts_with("LIMIT: YOUR GPU"), "{waited:?}");
         let busy = advice(&Sample { making: 40, dropped: 12.0, vram: 10.0, ..base });
         assert!(busy[1].starts_with("LIMIT: 40 SHADERS") && busy[3].starts_with("ALSO: YOUR GPU") && busy[5].starts_with("ALSO: WINDOWS VRAM BUDGET"), "{busy:?}");
         assert_eq!(busy.len(), ADVICE_LINES);
