@@ -54,6 +54,14 @@ const FSR_FILES: [&str; 2] = ["amd_fidelityfx_loader_dx12.dll", "amd_fidelityfx_
 /// The AMD PC upscaler DLL (FidelityFX SDK 2.x, used for FSR 4 / FSR 3.1).
 const FSR_UPSCALER_FILE: &str = "amd_fidelityfx_upscaler_dx12.dll";
 
+/// `DARNER_EXACT64` without ray tracing: the two programs CodeFloe issue 267 found right with it off.
+const EXACT64_NO_RT: &str = "71883e40620a567a+7168dd781ca7efb9";
+/// `DARNER_EXACT64` with ray tracing (F1 RAY TRACING software or hardware): all three. Left out,
+/// 34992f2b65a789a5 (the census names it CS_TemporalResolve1_Alpha) takes the ray-traced
+/// reflections off windows and other see-through surfaces (RTX 2080 Ti, hardware ray tracing,
+/// 2026-12-03: none on the house's windows without it, there again with it).
+const EXACT64_RT: &str = "1";
+
 /// The settings the title is started with (`scripts\play-nvidia.ps1` has
 /// the same, with what each is for).
 const SETTINGS: &[(&str, &str)] = &[
@@ -245,10 +253,11 @@ const SETTINGS: &[(&str, &str)] = &[
     // barrier, so they translate instead of being dropped: their absence left reflections
     // smeared and ghosting (#74, #41). City flights 2026-12-02: 15.22/14.31 fps against 15.29, no
     // deaths, recordings clean (no garbage on glass or cars). Part of the shader cache key.
-    // The SSR pre-pass (34992f2b65a789a5) is left out: folded, it washed out the phone's screen and
-    // glass (#267, the reporter's per-hash runs: the two resolves alone look right, it alone does
-    // not). `--set DARNER_EXACT64=1` folds all three again.
-    ("DARNER_EXACT64", "71883e40620a567a+7168dd781ca7efb9"),
+    // Without ray tracing 34992f2b65a789a5 is left out: folded, it washed out the phone's screen and
+    // glass (CodeFloe issue 267, ray tracing off; the reporter's per-hash runs: the other two alone look right, it
+    // alone does not). With ray tracing it stays ([`EXACT64_RT`]). `--set DARNER_EXACT64=1` folds
+    // all three again.
+    ("DARNER_EXACT64", EXACT64_NO_RT),
     // While DLSS loads, NGX and CUDA reserve 36,864 MB and 20,480 MB at fixed addresses inside the
     // title's window [4 GiB, 128 GiB); on many PCs the title's 6.5 GB heap then found no room and a
     // 2.4 GB reservation after it was refused, and the title ended at start (#238, #291, a Fluxer
@@ -400,10 +409,28 @@ fn offer_auto_detect(home: &Path) {
         rec.preset.to_uppercase(),
         rec.reasons.join("; ")
     );
-    print!("Apply them now? Only settings you have not changed are set; this is asked once. [Y/n] ");
+    print!(
+        "Apply them now? Only settings you have not changed are set; this is asked once. [Y/n] \
+         (no answer in {} s: not applied) ",
+        OFFER_WAIT.as_secs()
+    );
     let _ = std::io::stdout().flush();
-    let mut answer = String::new();
-    let _ = std::io::stdin().read_line(&mut answer);
+    // A start nobody watches (a launcher or script with a console of its own) must not wait
+    // here for ever: the answer is read on a thread of its own and given up on after a while.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _ = std::thread::Builder::new().name("auto-offer".into()).spawn(move || {
+        let mut answer = String::new();
+        let _ = std::io::stdin().read_line(&mut answer);
+        let _ = tx.send(answer);
+    });
+    let Ok(answer) = rx.recv_timeout(OFFER_WAIT) else {
+        println!();
+        println!("No answer: not applied. `darner rig --write` or F1 AUTO-DETECT applies them later.");
+        if let Err(e) = darner_hle::settings::write(&file, &offered_note(&file)) {
+            println!("could not note the offer in {}: {e}", file.display());
+        }
+        return;
+    };
     if answer.trim().to_ascii_lowercase().starts_with('n') {
         println!("Not applied. `darner rig --write` applies them later; F1 changes any setting.");
     } else {
@@ -413,15 +440,24 @@ fn offer_auto_detect(home: &Path) {
             Err(e) => println!("{e:#}"),
         }
     }
-    // A file made here gets this build's settings version, like auto-detect's own write, so the
-    // next start does not ask its one-time question about it.
+    if let Err(e) = darner_hle::settings::write(&file, &offered_note(&file)) {
+        println!("could not note the answer in {}: {e}", file.display());
+    }
+}
+
+/// How long the one-time offer waits for an answer.
+#[cfg(windows)]
+const OFFER_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// The lines that mark the offer as made. A file made here gets this build's settings version,
+/// like auto-detect's own write, so the next start does not ask its one-time question about it.
+#[cfg(windows)]
+fn offered_note(file: &Path) -> Vec<(&'static str, &'static str)> {
     let mut note = vec![(AUTO_OFFERED, "1")];
     if !file.exists() {
         note.push(settings_version());
     }
-    if let Err(e) = darner_hle::settings::write(&file, &note) {
-        println!("could not note the answer in {}: {e}", file.display());
-    }
+    note
 }
 
 /// Puts the per-start picks of `darner_gpu::rig::per_start` (play-rig's two rules: the texture
@@ -1369,6 +1405,10 @@ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (
         "off"
     };
     s.insert(RT.to_owned(), rt.to_owned());
+    // The default exact programs follow ray tracing; any other value set by hand stays.
+    if rt != "off" && s.get("DARNER_EXACT64").is_some_and(|v| v == EXACT64_NO_RT) {
+        s.insert("DARNER_EXACT64".to_owned(), EXACT64_RT.to_owned());
+    }
     let mut set = |k: &str, v: &str| drop(s.insert(k.to_owned(), v.to_owned()));
     set("DARNER_MENU_CONSOLE", if series_s { "series-s" } else { "series-x" });
     set("DARNER_MENU_RES", res);
@@ -1474,18 +1514,27 @@ pub(crate) fn record_startup_error(error: &anyhow::Error) {
     }
 }
 
+/// Windows PowerShell running a fetcher `script` into `to`. Without the
+/// caller's `PSModulePath`: started from PowerShell 7, it names 7's modules
+/// first, Windows PowerShell then loads 7's Microsoft.PowerShell.Utility,
+/// which it cannot use, and `Get-FileHash` is missing. Windows PowerShell
+/// rebuilds its own path when the variable is not set.
+fn run_fetcher(script: &Path, to: &Path) -> std::io::Result<std::process::ExitStatus> {
+    std::process::Command::new("powershell.exe")
+        .env_remove("PSModulePath")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(script)
+        .arg("-To")
+        .arg(to)
+        .status()
+}
+
 /// Runs the fetcher: NVIDIA's files from NVIDIA's GitHub into `to`.
 fn fetch(to: &Path) -> Result<()> {
     std::fs::create_dir_all(to).with_context(|| format!("creating {}", to.display()))?;
     let script = to.join("get-nvidia-sdks.ps1");
     std::fs::write(&script, FETCH).with_context(|| format!("writing {}", script.display()))?;
-    let status = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
-        .arg(&script)
-        .arg("-To")
-        .arg(to)
-        .status()
-        .context("starting Windows PowerShell")?;
+    let status = run_fetcher(&script, to).context("starting Windows PowerShell")?;
     let _ = std::fs::remove_file(&script);
     anyhow::ensure!(
         status.success() && fetched_streamline(&to.join("Streamline").join("bin").join("x64")),
@@ -1602,13 +1651,7 @@ fn fetch_fsr(to: &Path) -> Result<()> {
     std::fs::create_dir_all(to).with_context(|| format!("creating {}", to.display()))?;
     let script = to.join("get-amd-fsr.ps1");
     std::fs::write(&script, FETCH_FSR).with_context(|| format!("writing {}", script.display()))?;
-    let status = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
-        .arg(&script)
-        .arg("-To")
-        .arg(to)
-        .status()
-        .context("starting Windows PowerShell")?;
+    let status = run_fetcher(&script, to).context("starting Windows PowerShell")?;
     let _ = std::fs::remove_file(&script);
     anyhow::ensure!(
         status.success() && has_fsr(to) && has_pc_fsr(to),
@@ -1745,13 +1788,7 @@ fn fetch_mfg(to: &Path) -> Result<()> {
     std::fs::create_dir_all(to).with_context(|| format!("creating {}", to.display()))?;
     let script = to.join("get-mfg-unlocker.ps1");
     std::fs::write(&script, FETCH_MFG).with_context(|| format!("writing {}", script.display()))?;
-    let status = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
-        .arg(&script)
-        .arg("-To")
-        .arg(to)
-        .status()
-        .context("starting Windows PowerShell")?;
+    let status = run_fetcher(&script, to).context("starting Windows PowerShell")?;
     let _ = std::fs::remove_file(&script);
     anyhow::ensure!(
         status.success() && to.join(MFG_DLL).is_file(),
@@ -1999,13 +2036,7 @@ fn fetch_d3d12(to: &Path) -> Result<()> {
     std::fs::create_dir_all(to).with_context(|| format!("creating {} (beside darner.exe)", to.display()))?;
     let script = std::env::temp_dir().join(format!("darner-get-d3d12-{}.ps1", std::process::id()));
     std::fs::write(&script, FETCH_D3D12).with_context(|| format!("writing {}", script.display()))?;
-    let status = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
-        .arg(&script)
-        .arg("-To")
-        .arg(to)
-        .status()
-        .context("starting Windows PowerShell")?;
+    let status = run_fetcher(&script, to).context("starting Windows PowerShell")?;
     let _ = std::fs::remove_file(&script);
     anyhow::ensure!(
         status.success() && to.join("D3D12Core.dll").is_file(),
@@ -3211,6 +3242,24 @@ DARNER_MENU_ULTRA=1
         assert_eq!(get(&run("DARNER_HW_RT=1\r\n"), "DARNER_MENU_RT").as_deref(), Some("hardware"));
         assert_eq!(get(&run("DARNER_BVH_BUILDER=1\r\n"), "DARNER_MENU_RT").as_deref(), Some("software"));
         assert_eq!(get(&run(""), "DARNER_MENU_RT").as_deref(), Some("off"));
+    }
+
+    #[test]
+    fn exact_programs_follow_ray_tracing() {
+        let run = |text: &str, more: &[&str]| {
+            let mut o = options();
+            o.more = more.iter().map(|m| (*m).to_owned()).collect();
+            settings(&o, &parse_menu(text), Some(Path::new("sdk"))).0
+        };
+        let exact = |s: &BTreeMap<String, String>| s.get("DARNER_EXACT64").cloned();
+        assert_eq!(exact(&run("", &[])).as_deref(), Some(EXACT64_NO_RT));
+        assert_eq!(exact(&run("DARNER_MENU_RT=off\r\n", &[])).as_deref(), Some(EXACT64_NO_RT));
+        assert_eq!(exact(&run("DARNER_MENU_RT=software\r\n", &[])).as_deref(), Some(EXACT64_RT));
+        assert_eq!(exact(&run("DARNER_MENU_RT=hardware\r\n", &[])).as_deref(), Some(EXACT64_RT));
+        assert_eq!(exact(&run("", &["DARNER_HW_RT=1"])).as_deref(), Some(EXACT64_RT));
+        // Set by hand, it stays.
+        assert_eq!(exact(&run("DARNER_MENU_RT=hardware\r\n", &["DARNER_EXACT64=71883e40"])).as_deref(), Some("71883e40"));
+        assert_eq!(exact(&run("", &["DARNER_EXACT64=1"])).as_deref(), Some("1"));
     }
 
     #[test]
