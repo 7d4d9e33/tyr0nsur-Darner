@@ -3170,11 +3170,16 @@ pub(crate) enum FramegenReading {
     /// The FSR backend enables 2x but exposes no presented-frame counter: the
     /// version of AMD's frame generation provider, where AMD said which.
     Fsr(Option<String>),
+    /// FSR 4 frame generation asked for, but left off: the swap chain is HDR.
+    FsrOffHdr,
 }
 
 pub(crate) fn framegen_reading() -> FramegenReading {
     if fsr::shown_per_frame().is_some() {
         return FramegenReading::Fsr(fsr::generator_version());
+    }
+    if fsr::hdr_refused() {
+        return FramegenReading::FsrOffHdr;
     }
     match FG_PER.load(Relaxed) {
         FG_DISABLED => FramegenReading::Off,

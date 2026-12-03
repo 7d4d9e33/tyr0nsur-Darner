@@ -310,6 +310,8 @@ static ML_ACTIVE: AtomicBool = AtomicBool::new(false);
 /// AMD's name for the frame generation provider behind the last context made
 /// (such as "4.0.2" or "3.1.6"), for the F3 panel.
 static GENERATOR: Mutex<Option<String>> = Mutex::new(None);
+/// FSR 4 frame generation was asked for and left off for an HDR swap chain.
+static HDR_REFUSED: AtomicBool = AtomicBool::new(false);
 static GENERATED_DISPATCHES: AtomicU64 = AtomicU64::new(0);
 /// Frame generation ran on the last present.
 static ON: AtomicBool = AtomicBool::new(false);
@@ -376,6 +378,11 @@ pub(crate) fn loaded() -> bool {
 
 pub(crate) fn ml_active() -> bool {
     ML_ACTIVE.load(Acquire)
+}
+
+/// Whether FSR 4 frame generation was left off for an HDR swap chain.
+pub(crate) fn hdr_refused() -> bool {
+    HDR_REFUSED.load(Relaxed)
 }
 
 /// The frame generation provider's version, where AMD said which.
@@ -571,6 +578,7 @@ pub(crate) fn swap_chain(
             }
             Some(_) if desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM => {
                 tracing::warn!(format = desc.Format.0, "FSR 4 frame generation: only the donor's SDR swap-chain format is supported; using ordinary presents");
+                HDR_REFUSED.store(true, Relaxed);
                 return None;
             }
             selected => selected,

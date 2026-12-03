@@ -619,6 +619,7 @@
     "panel.frame_generation.fsr_target": "目标 2 倍",
     "panel.frame_generation.multiplier": "帧生成 {0} 倍",
     "panel.frame_generation.off": "关闭",
+    "panel.frame_generation.off_hdr": "关闭（HDR）",
     "panel.frame_generation.shown_fps": "输出 {0} FPS",
     "panel.frame_generation.waiting_for_present": "等待显示",
     "panel.fsr.mode.native": "原生",

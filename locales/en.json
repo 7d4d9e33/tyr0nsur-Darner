@@ -625,6 +625,7 @@
     "panel.frame_generation.fsr_target": "TARGET 2X",
     "panel.frame_generation.multiplier": "FRAME GEN {0}X",
     "panel.frame_generation.off": "OFF",
+    "panel.frame_generation.off_hdr": "OFF (HDR)",
     "panel.frame_generation.shown_fps": "SHOWN {0} FPS",
     "panel.frame_generation.waiting_for_present": "WAITING FOR PRESENT",
     "panel.fsr.mode.native": "NATIVE",
