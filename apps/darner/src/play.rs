@@ -313,11 +313,8 @@ pub(crate) fn linux_tmpfs_mirrors() -> Option<std::path::PathBuf> {
     }
     let folder = shm.join("darner-cpu-mirrors");
     std::fs::create_dir_all(&folder).ok()?;
-    // Files of a run that crashed stay in RAM until removed; the previous process is gone
-    // (`lifecycle::wait_for_previous` ran before this).
-    for entry in std::fs::read_dir(&folder).ok()?.flatten() {
-        let _ = std::fs::remove_file(entry.path());
-    }
+    // Files of a run that crashed stay in RAM until removed: `cpu_mirror_files` removes them,
+    // here and in the cache folder.
     println!("cpu mirrors    on tmpfs (/dev/shm, {room_gb} GB free): no disk file system locks (DARNER_MIRRORS_TMPFS=0 for the cache folder)");
     Some(folder)
 }
