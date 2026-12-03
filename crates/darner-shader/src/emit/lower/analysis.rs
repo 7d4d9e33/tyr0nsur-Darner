@@ -1164,9 +1164,9 @@ pub(super) fn lds_analyze(
     res: &crate::resource::Resources,
     cs: crate::native::ComputeIo,
     all: &[bool],
-    unordered: &HashSet<(usize, usize)>,
+    schedule: crate::emit::lds::Scheduling<'_>,
 ) -> Result<Vec<(bool, bool)>, crate::emit::lds::Refusal> {
-    crate::emit::lds::analyze(p, st, io, res, cs, all, unordered)
+    crate::emit::lds::analyze(p, st, io, res, cs, all, schedule)
 }
 
 pub(in crate::emit) fn wave64_why_reasons(
