@@ -2974,7 +2974,7 @@ mod binds {
 
     pub(super) const SENSITIVITY: &str = "Sensitivity";
     /// The name in the file, and on the line.
-    pub(super) const ROWS: [(&str, &str); 21] = [
+    pub(super) const ROWS: [(&str, &str); 25] = [
         ("MoveUp", "MOVE FORWARD"),
         ("MoveDown", "MOVE BACK"),
         ("MoveLeft", "MOVE LEFT"),
@@ -2995,6 +2995,10 @@ mod binds {
         ("DpadDown", "D-PAD DOWN"),
         ("DpadLeft", "D-PAD LEFT"),
         ("DpadRight", "D-PAD RIGHT"),
+        ("LookUp", "LOOK UP (KEYS)"),
+        ("LookDown", "LOOK DOWN (KEYS)"),
+        ("LookLeft", "LOOK LEFT (KEYS)"),
+        ("LookRight", "LOOK RIGHT (KEYS)"),
         (SENSITIVITY, "MOUSE SENSITIVITY"),
     ];
 

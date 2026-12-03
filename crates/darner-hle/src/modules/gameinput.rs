@@ -496,9 +496,10 @@ fn bindings_only() -> bool {
 }
 
 /// The stand-in pad from `bindings.ini` alone: `bound` its buttons, `axes` its trigger and
-/// left-stick keys in `mnk::AXES`' order (LT, RT, MoveLeft, MoveRight, MoveDown, MoveUp). Driving,
+/// stick keys in `mnk::AXES`' order (LT, RT, MoveLeft, MoveRight, MoveDown, MoveUp, LookLeft,
+/// LookRight, LookDown, LookUp; the mouse's look is merged in after). Driving,
 /// MoveUp and MoveDown also press the right and left triggers, as the table's W and S do.
-fn bound_only_pad(keys: &[KeyState], bound: &[(u8, u32)], axes: &[Vec<u8>; 6], driving: bool) -> PadState {
+fn bound_only_pad(keys: &[KeyState], bound: &[(u8, u32)], axes: &[Vec<u8>; 10], driving: bool) -> PadState {
     // A bound letter counts by its place, as the table's do ([`pad_key`]); other keys by
     // their virtual key.
     let held = |vk: u8| keys.iter().any(|k| pad_key(k) == vk || same_key(vk, k.virtual_key));
@@ -506,7 +507,8 @@ fn bound_only_pad(keys: &[KeyState], bound: &[(u8, u32)], axes: &[Vec<u8>; 6], d
     let buttons = bound.iter().fold(0, |all, &(vk, bit)| if held(vk) { all | bit } else { all });
     let (lt, rt, left_x, up, down) = (axis(0), axis(1), axis(3) - axis(2), axis(5), axis(4));
     let (left_trigger, right_trigger, left_y) = if driving { (lt.max(down), rt.max(up), 0.0) } else { (lt, rt, up - down) };
-    PadState { buttons, left_trigger, right_trigger, left_x, left_y, ..Default::default() }
+    let (right_x, right_y) = (axis(7) - axis(6), axis(9) - axis(8));
+    PadState { buttons, left_trigger, right_trigger, left_x, left_y, right_x, right_y }
 }
 
 fn fallback_for_seat(keys: &[KeyState], seat: VehicleSeat) -> PadState {
@@ -4609,6 +4611,18 @@ mod tests {
         let hub = Hub::new(Box::new(Fake(Arc::clone(&host))), one_pad);
         hub.poll();
         (hub, host)
+    }
+
+    /// With bindings only, the file's look keys push the right stick (car jack, fishing).
+    #[test]
+    fn bound_look_keys_push_the_right_stick() {
+        let mut axes: [Vec<u8>; 10] = Default::default();
+        axes[6] = vec![0x25];
+        axes[9] = vec![0x26];
+        let pad = bound_only_pad(&[key(0x25), key(0x26)], &[], &axes, false);
+        assert_eq!((pad.right_x, pad.right_y, pad.left_x), (-1.0, 1.0, 0.0));
+        let pad = bound_only_pad(&[], &[], &axes, false);
+        assert_eq!((pad.right_x, pad.right_y), (0.0, 0.0));
     }
 
     fn key(virtual_key: u8) -> KeyState {
