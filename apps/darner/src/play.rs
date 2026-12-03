@@ -400,10 +400,28 @@ fn offer_auto_detect(home: &Path) {
         rec.preset.to_uppercase(),
         rec.reasons.join("; ")
     );
-    print!("Apply them now? Only settings you have not changed are set; this is asked once. [Y/n] ");
+    print!(
+        "Apply them now? Only settings you have not changed are set; this is asked once. [Y/n] \
+         (no answer in {} s: not applied) ",
+        OFFER_WAIT.as_secs()
+    );
     let _ = std::io::stdout().flush();
-    let mut answer = String::new();
-    let _ = std::io::stdin().read_line(&mut answer);
+    // A start nobody watches (a launcher or script with a console of its own) must not wait
+    // here for ever: the answer is read on a thread of its own and given up on after a while.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _ = std::thread::Builder::new().name("auto-offer".into()).spawn(move || {
+        let mut answer = String::new();
+        let _ = std::io::stdin().read_line(&mut answer);
+        let _ = tx.send(answer);
+    });
+    let Ok(answer) = rx.recv_timeout(OFFER_WAIT) else {
+        println!();
+        println!("No answer: not applied. `darner rig --write` or F1 AUTO-DETECT applies them later.");
+        if let Err(e) = darner_hle::settings::write(&file, &offered_note(&file)) {
+            println!("could not note the offer in {}: {e}", file.display());
+        }
+        return;
+    };
     if answer.trim().to_ascii_lowercase().starts_with('n') {
         println!("Not applied. `darner rig --write` applies them later; F1 changes any setting.");
     } else {
@@ -413,15 +431,24 @@ fn offer_auto_detect(home: &Path) {
             Err(e) => println!("{e:#}"),
         }
     }
-    // A file made here gets this build's settings version, like auto-detect's own write, so the
-    // next start does not ask its one-time question about it.
+    if let Err(e) = darner_hle::settings::write(&file, &offered_note(&file)) {
+        println!("could not note the answer in {}: {e}", file.display());
+    }
+}
+
+/// How long the one-time offer waits for an answer.
+#[cfg(windows)]
+const OFFER_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// The lines that mark the offer as made. A file made here gets this build's settings version,
+/// like auto-detect's own write, so the next start does not ask its one-time question about it.
+#[cfg(windows)]
+fn offered_note(file: &Path) -> Vec<(&'static str, &'static str)> {
     let mut note = vec![(AUTO_OFFERED, "1")];
     if !file.exists() {
         note.push(settings_version());
     }
-    if let Err(e) = darner_hle::settings::write(&file, &note) {
-        println!("could not note the answer in {}: {e}", file.display());
-    }
+    note
 }
 
 /// Puts the per-start picks of `darner_gpu::rig::per_start` (play-rig's two rules: the texture
