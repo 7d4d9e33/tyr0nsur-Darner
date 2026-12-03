@@ -335,6 +335,7 @@ const KEPT: &[&str] = &[
     // (Said by `darner_core::folders::apply`: these two came from F1's picks, not from Windows.)
     "DARNER_HOME_PICKED",
     "DARNER_CACHE_DIR_PICKED",
+    "DARNER_KEEP_OLD_SHADERS",
     "DARNER_ADAPTER",
     "DARNER_CONFIG",
     "DARNER_GAME_DIR",
@@ -2840,6 +2841,8 @@ mod tests {
         for name in ["DARNER_HOME", "DARNER_Home", "DARNER_CACHE_DIR", "DARNER_DATA_DIR"] {
             assert!(!stale_switch(name), "{name}");
         }
+        assert!(!stale_switch("DARNER_KEEP_OLD_SHADERS"));
+        assert!(!stale_switch("Darner_Keep_Old_Shaders"));
         assert!(stale_switch("DARNER_PRELOAD"));
         assert!(stale_switch("DARNER_LOG_FILE"));
     }
