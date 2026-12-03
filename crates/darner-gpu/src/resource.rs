@@ -6687,6 +6687,35 @@ fn host_texture_as(
 }
 
 #[cfg(windows)]
+thread_local! {
+    /// When set (inside a one-shot decoration bake such as `PS_BakeDecorations_*`),
+    /// `Pooled::Deferred` falls back to a committed host texture instead of
+    /// deferring and baking `neutral()` (white/gray skin) permanently onto a ped.
+    static BAKE_ALLOW_COMMITTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` allowing `Pooled::Deferred` to fall back to a committed host
+/// texture (unless commit headroom is critical) so one-shot decoration bakes
+/// never lose a skin/decal source texture.
+#[cfg(windows)]
+pub(crate) fn with_bake_fallback<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            BAKE_ALLOW_COMMITTED.with(|flag| flag.set(self.0));
+        }
+    }
+    let prev = BAKE_ALLOW_COMMITTED.with(|flag| flag.replace(true));
+    let _guard = Restore(prev);
+    f()
+}
+
+#[cfg(windows)]
+fn bake_committed_fallback(critical_commit: bool) -> bool {
+    !critical_commit && BAKE_ALLOW_COMMITTED.with(std::cell::Cell::get)
+}
+
+#[cfg(windows)]
 enum TextureAllocError {
     /// Intentional deferral by `DARNER_TEX_PARK` (shared GPU memory or host RAM
     /// ceiling reached): defer this texture without triggering the global 500 ms
@@ -6787,7 +6816,9 @@ fn try_host_texture(
                 return Ok(Some((t, None)));
             }
             crate::pool::Pooled::Deferred => {
-                return Err(TextureAllocError::ParkDeferred);
+                if !bake_committed_fallback(crate::residency::critical_commit()) {
+                    return Err(TextureAllocError::ParkDeferred);
+                }
             }
             crate::pool::Pooled::Unpooled => {}
         }
@@ -11287,6 +11318,21 @@ float4 lit() : SV_Target { return 1.0; }
             assert_eq!((footprint.Footprint.Width, footprint.Footprint.Height), (16, 16));
         }
         assert!(host_target(texture.0, 4).is_none(), "beyond both planes");
+    }
+    #[cfg(windows)]
+    #[test]
+    fn bake_fallback_allows_committed_only_inside_scope_and_not_when_critical() {
+        assert!(!super::bake_committed_fallback(false));
+        assert!(!super::bake_committed_fallback(true));
+        super::with_bake_fallback(|| {
+            assert!(super::bake_committed_fallback(false));
+            assert!(!super::bake_committed_fallback(true));
+            super::with_bake_fallback(|| {
+                assert!(super::bake_committed_fallback(false));
+            });
+            assert!(super::bake_committed_fallback(false));
+        });
+        assert!(!super::bake_committed_fallback(false));
     }
 }
 
