@@ -795,12 +795,20 @@ fn twin_texture(
                 Some(&mut bytes),
             );
         }
-        let Some(buffer) = host.uav_buffer(bytes) else {
-            TWINS[1].fetch_add(1, Relaxed);
-            return None;
-        };
-        crate::cardledger::retag(&buffer, crate::cardledger::Kind::TwinTexture);
-        Some(buffer)
+        // A one-plane texture whose layout the host does not give (`u64::MAX`, run twinbuf
+        // 2026-12-03) keeps the whole-texture copy rather than going without a twin.
+        if !stencil && bytes == u64::MAX {
+            static TOLD: std::sync::Once = std::sync::Once::new();
+            TOLD.call_once(|| tracing::info!(desc = ?of, "depth twin kept on a whole copy: no copy layout for it (DARNER_TWIN_VIA_BUFFER)"));
+            None
+        } else {
+            let Some(buffer) = host.uav_buffer(bytes) else {
+                TWINS[1].fetch_add(1, Relaxed);
+                return None;
+            };
+            crate::cardledger::retag(&buffer, crate::cardledger::Kind::TwinTexture);
+            Some(buffer)
+        }
     } else {
         None
     };
