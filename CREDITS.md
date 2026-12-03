@@ -36,6 +36,8 @@ The name Darner was suggested by [u/Virtual_Spare_3037](https://www.reddit.com/u
 - Alilou92
 - Alxspb
 - Andrea Casale
+- Andrew Song
+- andrewpozdnakov7-jpg
 - Andreww2009
 - AnoHunted
 - armin
