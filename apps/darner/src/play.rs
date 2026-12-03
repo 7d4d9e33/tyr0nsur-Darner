@@ -853,6 +853,7 @@ const SAFE_START_LEAVES_OUT: &[&str] = &[
     "DARNER_VRAM_BUDGET_MB",
     "DARNER_TEXTURE_QUALITY",
     "DARNER_FULLSCREEN",
+    "DARNER_HDR",
 ];
 
 /// Whether a Shift key is held as the program starts.

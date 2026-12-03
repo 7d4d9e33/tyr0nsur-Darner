@@ -355,6 +355,13 @@ mod root_args;
 
 #[cfg(windows)]
 pub use host::on_failure;
+/// Host HDR display luminance `[min, max, max_full_frame]` in nits when `DARNER_HDR=1`.
+#[cfg(windows)]
+pub use host::hdr_display_info;
+#[cfg(not(windows))]
+pub fn hdr_display_info() -> Option<[f32; 3]> {
+    None
+}
 pub use host::log_defrag_counters;
 
 /// Drops spare D3D12 upload scratch buffers to reclaim Windows committed memory.
