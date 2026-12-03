@@ -5280,22 +5280,26 @@ fn compact_plan(memory: Option<[u64; 4]>) -> Option<std::collections::HashSet<(u
 }
 
 /// Parked blocks of `held` bytes with `free` of them free hold more holes than
-/// is worth keeping: [`PARK_WASTE`] or more free, and more free than taken.
+/// is worth keeping: [`PARK_WASTE`] or more free, and at least a third of them free.
 ///
 /// #201 (RTX 3090, 64 GB of RAM, 83 minutes on v2026.12.02.01): 137 parked blocks held 8,768 MB
 /// for 1.5 to 2.3 GB of textures, 99 of them under a quarter full; the PC's memory shared with
 /// the card grew from 3.1 to 15.8 GB. With 20 GB of RAM free and the shared memory under its
 /// line, neither the commit nor the park's room made compaction run, and a block with one
 /// texture left in it is never given back.
+///
+/// #297 (RTX 4070 SUPER 12 GB, 84 minutes on .02.02): the blocks grew to 3,776 MB and were
+/// never given back, with 1.1 to 1.9 GB of them free for the last half hour; the old line
+/// (2 GB free and more free than taken) never met it.
 #[cfg(windows)]
 fn park_wasteful(held: u64, free: u64) -> bool {
-    free >= PARK_WASTE && free.saturating_mul(2) > held
+    free >= PARK_WASTE && free.saturating_mul(3) >= held
 }
 
 /// Free bytes in parked blocks from which they are compacted whatever the PC's room
 /// (`DARNER_PARK_COMPACT_WASTE=1`, off by default until tested in long runs).
 #[cfg(windows)]
-const PARK_WASTE: u64 = 2 << 30;
+const PARK_WASTE: u64 = 1 << 30;
 
 /// Lets the idle textures of `sparse` blocks go ([`compact_plan`]), as the
 /// sweep lets an idle texture go: held by its title texture alone, no list
@@ -6312,9 +6316,12 @@ mod park_waste_tests {
     fn parked_blocks_mostly_holes_are_compacted() {
         // #201 at the end: 137 blocks, 8,768 MB, 6,672 MB free.
         assert!(park_wasteful(8768 * MB, 6672 * MB));
-        // Under 2 GB free, or no more free than taken: kept as before.
-        assert!(!park_wasteful(3000 * MB, 1900 * MB));
-        assert!(!park_wasteful(9000 * MB, 4000 * MB));
+        // #297: 59 blocks, 3,776 MB, 1,327 MB free; 23 blocks, 1,472 MB, 1,086 MB free.
+        assert!(park_wasteful(3776 * MB, 1327 * MB));
+        assert!(park_wasteful(1472 * MB, 1086 * MB));
+        // Under 1 GB free, or under a third free: kept as before.
+        assert!(!park_wasteful(1472 * MB, 938 * MB));
+        assert!(!park_wasteful(9000 * MB, 2900 * MB));
     }
 }
 
