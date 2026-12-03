@@ -601,6 +601,73 @@ pub fn recommend(hw: &Hardware) -> Recommendation {
     }
 }
 
+/// The memory play-rig keeps for DLSS frame generation (`$FrameGenVramMB`, 2300 MB).
+const FRAMEGEN_VRAM_MB: u64 = 2300;
+
+/// Switches chosen at each start from the PC and never saved: `(switch, value, reason)`.
+///
+/// These are not the saved picks of [`recommend`] (the F1 rows the player may change): they are
+/// engine switches, worked out again at every start from what the PC has free right then, and
+/// they sit below everything the player set (the settings file, `--set`). Only
+/// `scripts\play-rig.ps1`'s two rules, copied with the same thresholds, and nothing else:
+///
+/// * `DARNER_TEXTURE_ROOM_PERCENT` (play-rig.ps1 lines 450-463): with frame generation at 2x or
+///   more, the card's budget (93.3 % of its own memory) less 2300 MB for frame generation, as a
+///   percent of the budget, rounded down and held to 80..=90; set only when above 80 (a 12 GB card
+///   gets the layer's own 80).
+/// * `DARNER_PIPELINE_WORKERS` (lines 473-478): `2` under 26 GB of commit free, `4` under 32 GB
+///   (the figure rounded to 0.1 GB, as the script does); the layer's own choice above that. A
+///   commit figure of 0 is "not known" here and sets nothing.
+///
+/// `framegen_x` is the frame generation factor this start runs with (0 off).
+pub fn per_start(hw: &Hardware, framegen_x: u32) -> Vec<(&'static str, String, String)> {
+    let mut out = Vec::new();
+    if framegen_x >= 2
+        && let Some(gpu) = &hw.gpu
+        && gpu.dedicated_mb > 0
+    {
+        let budget = gpu.dedicated_mb as f64 * 0.933;
+        let percent = (100.0 * (budget - FRAMEGEN_VRAM_MB as f64) / budget)
+            .floor()
+            .clamp(80.0, 90.0) as u32;
+        if percent > 80 {
+            out.push((
+                "DARNER_TEXTURE_ROOM_PERCENT",
+                percent.to_string(),
+                format!(
+                    "{:.0} GB card, about {:.1} GB kept for frame generation instead of the 12 GB card's fifth (play-rig)",
+                    gpu.dedicated_mb as f64 / 1024.0,
+                    (100 - percent) as f64 * budget / 100.0 / 1024.0
+                ),
+            ));
+        }
+    }
+    if hw.commit_free_mb > 0 {
+        let free = (hw.commit_free_mb as f64 / 1024.0 * 10.0).round() / 10.0;
+        let (tight, comfort) = (
+            (COMMIT_TIGHT_MB / 1024) as f64,
+            (COMMIT_COMFORT_MB / 1024) as f64,
+        );
+        if free < tight {
+            out.push((
+                "DARNER_PIPELINE_WORKERS",
+                "2".to_owned(),
+                format!("only {free:.1} GB of commit free (play-rig)"),
+            ));
+        } else if free < comfort {
+            out.push((
+                "DARNER_PIPELINE_WORKERS",
+                "4".to_owned(),
+                format!(
+                    "{free:.1} GB of commit free, under the {} GB the game wants (play-rig)",
+                    comfort as u32
+                ),
+            ));
+        }
+    }
+    out
+}
+
 /// How [`to_write`] treats the player's saved rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fill {
@@ -1195,6 +1262,53 @@ mod tests {
             );
         }
         assert_eq!(rec.get(RT), Some("off"), "{:?}", rec.settings);
+    }
+
+    #[test]
+    fn per_start_texture_room_by_card_size() {
+        let on = |mb: u64, x: u32| {
+            let mut hw = pc("NVIDIA GeForce RTX 4080", NVIDIA, 15_000, 1440, 144);
+            hw.gpu.as_mut().unwrap().dedicated_mb = mb;
+            per_start(&hw, x)
+                .into_iter()
+                .find(|(k, _, _)| *k == "DARNER_TEXTURE_ROOM_PERCENT")
+                .map(|(_, v, _)| v)
+        };
+        // 16376 MB: budget 15280, (15280 - 2300) / 15280 = 84.9 -> 84.
+        assert_eq!(on(16_376, 2).as_deref(), Some("84"));
+        // 12 GB (12288 MB: budget 11464, 79.9 -> 79, held to 80): nothing set.
+        assert_eq!(on(12_288, 2), None);
+        // 32 GB: held to 90.
+        assert_eq!(on(32_768, 3).as_deref(), Some("90"));
+        // Frame generation off, or unknown card memory: nothing.
+        assert_eq!(on(16_376, 0), None);
+        assert_eq!(on(0, 2), None);
+    }
+
+    #[test]
+    fn per_start_workers_at_the_commit_thresholds() {
+        let at = |mb: u64| {
+            let mut hw = pc("NVIDIA GeForce RTX 2070 SUPER", NVIDIA, 7_400, 1440, 144);
+            hw.commit_free_mb = mb;
+            per_start(&hw, 0)
+                .into_iter()
+                .find(|(k, _, _)| *k == "DARNER_PIPELINE_WORKERS")
+                .map(|(_, v, _)| v)
+        };
+        assert_eq!(at(0), None);
+        assert_eq!(at(25 * 1024).as_deref(), Some("2"));
+        // 26.0 GB after rounding to 0.1: not tight any more.
+        assert_eq!(at(26 * 1024 - 2).as_deref(), Some("4"));
+        assert_eq!(at(26 * 1024).as_deref(), Some("4"));
+        assert_eq!(at(31 * 1024).as_deref(), Some("4"));
+        assert_eq!(at(32 * 1024), None);
+        assert_eq!(at(40 * 1024), None);
+        // Nothing but these two switches is ever chosen.
+        let hw = pc("NVIDIA GeForce RTX 4090", NVIDIA, 23_000, 2160, 144);
+        assert!(per_start(&hw, 2).iter().all(|(k, _, _)| matches!(
+            *k,
+            "DARNER_TEXTURE_ROOM_PERCENT" | "DARNER_PIPELINE_WORKERS"
+        )));
     }
 
     #[test]

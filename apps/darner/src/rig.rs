@@ -195,6 +195,19 @@ pub(crate) fn run(home: Option<PathBuf>, write_it: bool, apply: bool) -> Result<
     for note in &rec.notes {
         println!("  note: {note}");
     }
+    // What `darner play` adds at every start (never saved; `DARNER_AUTO_SWITCHES=0` turns it off).
+    let frame_gen = settings::saved(&lines, "DARNER_MENU_FRAMEGEN")
+        .or(rec.get("DARNER_MENU_FRAMEGEN"))
+        .and_then(|v| v.parse::<u32>().ok())
+        .map_or(0, |n| if n == 1 { 2 } else { n });
+    println!("per start (not saved; your own value for any of these wins; DARNER_AUTO_SWITCHES=0 turns them off):");
+    let per_start = rig::per_start(&hw, frame_gen);
+    for (key, value, reason) in &per_start {
+        println!("  {key}={value}    ({reason})");
+    }
+    if per_start.is_empty() {
+        println!("  none for this PC");
+    }
     if apply {
         let done = detect_again(&home, &rec)?;
         println!();

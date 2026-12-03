@@ -1084,8 +1084,8 @@ fn without_parenthetical(text: &str) -> Option<&str> {
 }
 
 /// A change as one line: `DLSS: QUALITY (YOURS) -> PERFORMANCE`. When too long, the old value
-/// loses its trailing parenthetical (`(THE GAME)`) as a whole, then the label is shortened,
-/// then the old value loses whole words: never part of a word, never the new value.
+/// loses its trailing parenthetical (`(THE GAME)`) as a whole, then whole words, then the label is
+/// shortened (its own parenthetical first): never part of a word, never the new value.
 fn change_line(change: &crate::rig::Change) -> String {
     let width = COLUMNS as usize - 2;
     let item = ITEMS.iter().find(|i| i.var == change.key);
@@ -1112,15 +1112,16 @@ fn change_line(change: &crate::rig::Change) -> String {
     {
         old = short;
     }
+    // Whole words of the old value go before the label is touched, so "(SERIES X)" stays.
     while !fits(&line(label, old)) {
-        match without_parenthetical(label).or_else(|| without_last_word(label)) {
-            Some(short) => label = short,
+        match without_last_word(old) {
+            Some(short) => old = short,
             None => break,
         }
     }
     while !fits(&line(label, old)) {
-        match without_last_word(old) {
-            Some(short) => old = short,
+        match without_parenthetical(label).or_else(|| without_last_word(label)) {
+            Some(short) => label = short,
             None => break,
         }
     }
@@ -3704,7 +3705,7 @@ mod tests {
         use crate::rig::{Change, Origin};
         let long = Change { key: X_RES, old: Some("1080to1440".to_owned()), was: Origin::Player, new: "4k" };
         let line = change_line(&long);
-        assert_eq!(line, "RESOLUTION: 1920X1080 TO 2560X1440 (YOURS) -> 3840X2160");
+        assert!(line.starts_with("RESOLUTION (SERIES X): "), "{line}");
         assert!(line.ends_with(" -> 3840X2160"), "{line}");
         let s = change_line(&Change { key: S_RES, old: Some("626".to_owned()), was: Origin::Auto, new: "540" });
         assert_eq!(s, "RESOLUTION (SERIES S): 1113X626 (AUTO) -> 960X540");
