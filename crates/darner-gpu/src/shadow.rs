@@ -1650,6 +1650,21 @@ mod window_mapped_default_tests {
         assert_eq!(window_mapped_default(false, false, true), 4096);
         assert_eq!(window_mapped_default(false, false, false), 0);
     }
+
+    #[test]
+    fn bar_percent_and_shared_pressure_behave_as_expected() {
+        // Explicit DARNER_WINDOWS_BAR_PERCENT overrides the 80% / queue_line clamp.
+        assert!(super::window_mapped_fits_budget([1000, 880, 1000, 300], 10, 780, Some(90)));
+        assert!(!super::window_mapped_fits_budget([1000, 900, 1000, 300], 10, 780, Some(90)));
+        // Unset: 80% / queue_line normally, relaxing to 90% when shared >= 70%.
+        assert!(!super::window_mapped_fits_budget([1000, 850, 1000, 500], 0, 900, None));
+        assert!(super::window_mapped_fits_budget([1000, 850, 1000, 750], 0, 900, None));
+        // Shared pressure idle eviction thresholds.
+        assert_eq!(super::shared_pressure_idle_ms(Some([1000, 500, 1000, 650])), None);
+        assert_eq!(super::shared_pressure_idle_ms(Some([1000, 500, 1000, 720])), Some(5_000));
+        assert_eq!(super::shared_pressure_idle_ms(Some([1000, 500, 1000, 820])), Some(2_000));
+        assert_eq!(super::shared_pressure_idle_ms(Some([1000, 500, 1000, 900])), Some(500));
+    }
 }
 
 /// Bytes alive of windows in card memory the CPU maps.
@@ -1662,11 +1677,62 @@ static WINDOW_MAPPED_BYTES: AtomicU64 = AtomicU64::new(0);
 /// window in the PC's memory and its shaders read them across the bus, the
 /// frame's largest cost there (60 ms of the card a frame at 640x360). With
 /// the textures' line lowered, a line above it gives the windows that room.
-fn window_mapped_percent() -> u64 {
-    static P: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+/// Explicit `DARNER_WINDOWS_BAR_PERCENT` (50 to 97), if set.
+fn window_mapped_percent_explicit() -> Option<u64> {
+    static P: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
     *P.get_or_init(|| {
-        std::env::var("DARNER_WINDOWS_BAR_PERCENT").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(80).clamp(50, 97)
+        std::env::var("DARNER_WINDOWS_BAR_PERCENT")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map(|p| p.clamp(50, 97))
     })
+}
+
+/// Whether a new BAR window of `size` fits inside the local VRAM cap.
+/// When `DARNER_WINDOWS_BAR_PERCENT` is explicitly set, honor it directly so
+/// an 8 GB card can place BAR windows above the texture park's line instead of
+/// reading them across PCIe. Otherwise keep the 80% / `room_line` cap,
+/// relaxing to 90% when shared GPU memory is >= 70% full on 16 GB hosts.
+fn window_mapped_fits_budget(video: [u64; 4], size: u64, queue_line: u64, explicit_pct: Option<u64>) -> bool {
+    let [budget, used, shared_budget, shared_used] = video;
+    if budget == 0 {
+        return true;
+    }
+    let limit = if let Some(pct) = explicit_pct {
+        budget / 100 * pct
+    } else if shared_budget > 0 && shared_used >= shared_budget / 10 * 7 {
+        budget / 100 * 90
+    } else {
+        card_copy_line(budget, 80, queue_line)
+    };
+    used.saturating_add(size) <= limit
+}
+
+/// `DARNER_SHARED_PRESSURE=1` (off, #122): with the PC's memory shared with the card 70 %
+/// full or more, card windows may take up to 90 % of the card (not 80 %), and idle windows
+/// are let go sooner ([`shared_pressure_idle_ms`]). Measured only with an explicit
+/// `DARNER_WINDOWS_BAR_PERCENT`, not as a default.
+fn shared_pressure() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("DARNER_SHARED_PRESSURE").is_some_and(|v| v == "1"))
+}
+
+/// Tightens loose-window idle eviction as DXGI shared GPU memory fills on
+/// 16 GB hosts (5 s at >= 70%, 2 s at >= 80%, 500 ms at >= 88%).
+fn shared_pressure_idle_ms(video: Option<[u64; 4]>) -> Option<u64> {
+    let [_, _, shared_budget, shared_used] = video?;
+    if shared_budget == 0 {
+        return None;
+    }
+    if shared_used >= shared_budget / 100 * 88 {
+        Some(500)
+    } else if shared_used >= shared_budget / 100 * 80 {
+        Some(2_000)
+    } else if shared_used >= shared_budget / 100 * 70 {
+        Some(5_000)
+    } else {
+        None
+    }
 }
 
 /// A buffer for a window of `size` bytes in card memory the CPU maps, if it is
@@ -1681,9 +1747,9 @@ fn window_mapped_for(size: u64) -> Option<(ID3D12Resource, *mut u8)> {
     if !host.mapped_card_memory() {
         return None;
     }
-    // (and not past the texture queue's line, as other copies: [`card_copy_line`])
-    if let Some([budget, used, ..]) = host.video_memory()
-        && used + size > card_copy_line(budget, 80, crate::resource::room_line(budget)).min(budget / 100 * window_mapped_percent())
+    // (The shared-memory relaxing only with `DARNER_SHARED_PRESSURE=1`.)
+    if let Some(video) = host.video_memory().map(|[b, u, sb, su]| if shared_pressure() { [b, u, sb, su] } else { [b, u, 0, 0] })
+        && !window_mapped_fits_budget(video, size, crate::resource::room_line(video[0]), window_mapped_percent_explicit())
     {
         return None;
     }
@@ -7696,7 +7762,12 @@ pub(crate) fn let_go_idle() {
         }
         // (Measured on the sweep's thread, `crate::host::sweeper`.)
         let held = std::time::Instant::now();
-        let idle_ms = crate::host::ram_idle_ms(crate::host::available_physical_ram());
+        let mut idle_ms = crate::host::ram_idle_ms(crate::host::available_physical_ram());
+        if shared_pressure()
+            && let Some(shared_ms) = shared_pressure_idle_ms(host().and_then(|h| h.video_memory()))
+        {
+            idle_ms = idle_ms.min(shared_ms);
+        }
         let card_ms = card_windows_idle_ms();
         let idle: Vec<(u64, u64)> = map
             .iter()
