@@ -615,6 +615,20 @@ fn main() -> Result<()> {
             println!("{line}");
         }
     }
+    // (After the carry-over, which wants the new folder absent, and after the F1 picks,
+    // which win.)
+    // %LOCALAPPDATA%\darner refused (os error 5): the settings, logs and caches go where this
+    // process can write instead.
+    #[cfg(windows)]
+    if !only_looking
+        // SAFETY: no other thread is started yet.
+        && let Some(low) = unsafe { darner_core::config::home_fallback() }
+    {
+        println!(
+            r"Darner: %LOCALAPPDATA%\darner cannot be written by this program (access denied), so its settings, logs and caches are kept in {} instead. Set DARNER_HOME to choose another folder.",
+            low.display()
+        );
+    }
     #[cfg(windows)]
     match_d3d12_core();
     #[cfg(windows)]
