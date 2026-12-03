@@ -1033,6 +1033,30 @@ pub fn highest_shader_model() -> Option<(u32, u32)> {
 /// [`highest_shader_model`] does, and for the same reason in a process of its own
 /// (`darner hardware-rt`). `None`: no device.
 pub fn card_hardware_rt() -> Option<bool> {
+    Some(crate::hwrt::supported(&game_device()?))
+}
+
+/// Whether the game's card offers GPU upload heaps (memory of its own the CPU maps: Resizable
+/// BAR, and a Windows and driver that have them), asked of a device of our own; `None`: no
+/// device.
+pub fn card_upload_heaps() -> Option<bool> {
+    let device = game_device()?;
+    let mut options = windows::Win32::Graphics::Direct3D12::D3D12_FEATURE_DATA_D3D12_OPTIONS16::default();
+    // SAFETY: writes `options` of the given size.
+    let ok = unsafe {
+        device
+            .CheckFeatureSupport(
+                windows::Win32::Graphics::Direct3D12::D3D12_FEATURE_D3D12_OPTIONS16,
+                (&raw mut options).cast(),
+                size_of_val(&options) as u32,
+            )
+            .is_ok()
+    };
+    Some(ok && options.GPUUploadHeapSupported.as_bool())
+}
+
+/// A device on the game's card (else the first adapter), for the questions above.
+fn game_device() -> Option<ID3D12Device> {
     use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
     let (adapter, _) = game_adapter()?;
     // SAFETY: a plain D3D12 call with an owned result.
@@ -1045,7 +1069,7 @@ pub fn card_hardware_rt() -> Option<bool> {
         }
         device?
     };
-    Some(crate::hwrt::supported(&device))
+    Some(device)
 }
 
 /// The PC's RAM in bytes and its page files as Windows keeps them (`PagingFiles`

@@ -1555,6 +1555,37 @@ fn older_rtx(name: &str) -> bool {
     darner_hle::streamline::rtx_generation(name).is_some_and(|(series, workstation)| !workstation && matches!(series, 20 | 30))
 }
 
+/// What [`prepare`] sets on an AMD card whose player set neither the relay nor placed constants,
+/// by `DARNER_AMD_LOSS_GUARD` (`relay0` when unset: the relay at stage 0; `split`: placed
+/// constants off where the card has GPU upload heaps, else the relay at stage 0; `off`: nothing).
+/// `upload_heaps` is asked only for `split`.
+fn amd_loss_guard(guard: Option<&str>, upload_heaps: impl FnOnce() -> bool) -> Vec<(&'static str, &'static str)> {
+    match guard.map(str::trim) {
+        Some("off" | "0") => Vec::new(),
+        Some("split") if upload_heaps() => vec![("DARNER_PLACED_CONSTANTS", "0")],
+        _ => vec![("DARNER_RELAY", "0")],
+    }
+}
+
+/// Whether the game's card has GPU upload heaps, asked by a process of our own (`darner
+/// hardware-rt`, as [`card_has_hardware_rt`]). `false` when it cannot tell.
+#[cfg(windows)]
+fn card_has_upload_heaps() -> bool {
+    let Ok(program) = std::env::current_exe() else { return false };
+    std::process::Command::new(program)
+        .arg("hardware-rt")
+        .env_remove("DARNER_LOG_FILE")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).lines().any(|l| l.trim() == "gpu upload heaps"))
+}
+
+#[cfg(not(windows))]
+fn card_has_upload_heaps() -> bool {
+    false
+}
+
 /// Whether the player set `key` themselves: a line of the settings file (F1 writes there), a
 /// `--set`, or the environment; not a default of darner.exe's.
 fn player_set(menu: &[(String, String)], o: &Play, key: &str) -> bool {
@@ -2228,9 +2259,19 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
     // minutes (RX 6700 XT, RX 6800, RX 7900 GRE) played 20 to 50 minutes clean.
     // DARNER_PLACED_CONSTANTS=0 at stage 2 did not stop it (RX 6700 XT). Stage 0 costs about
     // half the frame rate.
-    if !player_set(&menu, o, "DARNER_RELAY") && darner_hle::streamline::adapter_name().is_some_and(|c| amd_card(&c)) {
-        s.insert("DARNER_RELAY".to_owned(), "0".to_owned());
-        println!("AMD card: RELAY is at stage 0 (fewer device losses, lower frame rate); set RELAY in F1 to change it.");
+    // `DARNER_AMD_LOSS_GUARD=split`: with GPU upload heaps (Resizable BAR on) the relay stays and
+    // placed constants go instead (an RX 6700 XT with Resizable BAR lost the card in 3 of 4 runs at
+    // stage 2 and got past the spot with DARNER_PLACED_CONSTANTS=0 at full speed; the same card
+    // without it lost the card with that too). `off`: neither.
+    if !player_set(&menu, o, "DARNER_RELAY")
+        && !player_set(&menu, o, "DARNER_PLACED_CONSTANTS")
+        && darner_hle::streamline::adapter_name().is_some_and(|c| amd_card(&c))
+    {
+        let guard = s.get("DARNER_AMD_LOSS_GUARD").cloned().or_else(|| std::env::var("DARNER_AMD_LOSS_GUARD").ok());
+        for (k, v) in amd_loss_guard(guard.as_deref(), card_has_upload_heaps) {
+            s.insert(k.to_owned(), v.to_owned());
+            println!("AMD card: {k}={v} (fewer device losses; set it in F1 or darner-settings.txt to change it).");
+        }
     }
     // MFG Unlocker (F1, MFG UNLOCKER): DLSS frame generation on RTX 20 and 30 cards. Asked once
     // on such a card with DLSS on, where the choice was never made and no mod DLL is beside us.
@@ -3291,6 +3332,16 @@ DARNER_MENU_S_RES=360
         assert!(fg("NVIDIA RTX PRO 4000 Blackwell SFF Edition") && fg("NVIDIA RTX PRO 6000 Blackwell Workstation Edition"));
         assert!(fg("NVIDIA RTX 2000 Ada Generation") && fg("NVIDIA RTX 6000 Ada Generation") && fg("NVIDIA RTX 3500 Ada Generation Laptop GPU"));
         assert!(!fg("Quadro RTX 5000") && !fg("NVIDIA Quadro RTX 4000") && !fg("NVIDIA RTX A4500") && !fg("NVIDIA RTX A500 Laptop GPU"));
+    }
+
+    #[test]
+    fn the_amd_loss_guard_picks_by_upload_heaps_only_when_split() {
+        use super::amd_loss_guard as g;
+        assert_eq!(g(None, || panic!("not asked")), vec![("DARNER_RELAY", "0")]);
+        assert_eq!(g(Some("relay0"), || panic!("not asked")), vec![("DARNER_RELAY", "0")]);
+        assert_eq!(g(Some("split"), || true), vec![("DARNER_PLACED_CONSTANTS", "0")]);
+        assert_eq!(g(Some("split"), || false), vec![("DARNER_RELAY", "0")]);
+        assert!(g(Some("off"), || panic!("not asked")).is_empty());
     }
 
     #[test]

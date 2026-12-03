@@ -856,6 +856,11 @@ fn main() -> Result<()> {
                 Some(false) => println!("no dxr 1.1"),
                 None => println!("no device"),
             }
+            match darner_hle::streamline::card_upload_heaps() {
+                Some(true) => println!("gpu upload heaps"),
+                Some(false) => println!("no gpu upload heaps"),
+                None => {}
+            }
             Ok(())
         }
         Command::Run {
