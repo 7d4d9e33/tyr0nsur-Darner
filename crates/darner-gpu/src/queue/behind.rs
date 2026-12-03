@@ -146,6 +146,9 @@ struct State<W> {
     /// Since when a present has stood behind work whose parts are not known
     /// yet, with nothing going.
     stuck: Option<Instant>,
+    /// Entries numbered below this go the way those before a present go: a
+    /// blocking fence wait nothing met asked for it ([`Lane::force`]).
+    force_before: u64,
 }
 
 impl<W> State<W> {
@@ -209,6 +212,7 @@ impl<W: Work> Lane<W> {
                 runs: 0,
                 floors: Vec::new(),
                 stuck: None,
+                force_before: 0,
             }),
             work: Condvar::new(),
             moved: Condvar::new(),
@@ -264,6 +268,23 @@ impl<W: Work> Lane<W> {
         if state.items.is_empty() {
             return;
         }
+        state.asked += 1;
+        gaps::change(Change::Notify);
+        drop(state);
+        self.work.notify_one();
+    }
+
+    /// Has everything in the line now go as what is before a present goes,
+    /// met or not: for a blocking fence wait that nothing met
+    /// (`super::force_held`). Without it the line stood at a wait nobody
+    /// meets until a present came, and none comes when the thread that
+    /// presents is the one that waits.
+    pub(super) fn force(&self) {
+        let mut state = self.lock();
+        if state.items.is_empty() {
+            return;
+        }
+        state.force_before = state.next;
         state.asked += 1;
         gaps::change(Change::Notify);
         drop(state);
@@ -478,7 +499,8 @@ impl<W: Work> Lane<W> {
                     (present, true)
                 } else {
                     let state = self.lock();
-                    if !super::forces() || !state.items.iter().any(|e| e.number < limit && e.what.shows()) {
+                    let present = state.items.iter().any(|e| e.number < limit && e.what.shows());
+                    if !super::forces() || !(present || first < state.force_before) {
                         return Err(blocked());
                     }
                     (first, true)
@@ -1030,6 +1052,11 @@ pub(super) fn wake() {
     LANE.wake();
 }
 
+/// [`Lane::force`] of the line.
+pub(super) fn force() {
+    LANE.force();
+}
+
 /// This thread does work the line waits for.
 pub(super) fn no_drain_here() {
     OURS.set(true);
@@ -1484,6 +1511,26 @@ mod tests {
         assert_eq!(FORCED_HERE.get(), 1);
         let state = lane.lock();
         assert_eq!((state.presents, state.runs, state.items.len()), (0, 0, 0));
+    }
+
+    /// A blocking fence wait that nothing met has what was given before it
+    /// go, met or not, as a present would; what comes later waits again.
+    #[test]
+    fn a_forced_fence_wait_has_what_is_before_it_go_without_a_present() {
+        let lane = Lane::new();
+        let log: Log = Default::default();
+        let f = fence();
+        let run = |name| T::Run(name, log.clone());
+        lane.push(2, [T::Wait(f, 9), run("held")]);
+        look(&lane);
+        assert!(log.lock().unwrap().is_empty(), "the wait holds its queue");
+        let forced = FORCED_HERE.get();
+        lane.force();
+        lane.push(2, [T::Wait(f, 10), run("held again")]);
+        look(&lane);
+        assert_eq!(*log.lock().unwrap(), ["held"]);
+        assert_eq!(FORCED_HERE.get(), forced + 1);
+        assert_eq!(lane.lock().items.len(), 2, "what came after the force waits");
     }
 
     /// Work whose parts are not known holds a present, which is not forced
