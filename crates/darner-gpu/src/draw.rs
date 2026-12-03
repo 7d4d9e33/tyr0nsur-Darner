@@ -2853,14 +2853,7 @@ impl State {
         // this, a pipeline whose root signature the previous recording bound
         // skipped `Set*RootSignature` on the new recording, whose draws the
         // driver refused at `Close` (0x80070057).
-        let list_now = (std::ptr::from_ref(list) as usize, list.epoch());
-        if self.host_list != list_now {
-            self.host_list = list_now;
-            self.host_pipeline = 0;
-            self.host_roots = [0; 2];
-            self.host_heaps = [0; 2];
-            self.host_heaps_set = false;
-        }
+        self.follow_host_list(list);
         if p.compute || p.mesh != mesh {
             once!(mesh, "a draw or mesh dispatch with another kind of pipeline");
             return false;
@@ -2976,6 +2969,23 @@ impl State {
         true
     }
 
+    /// Clears the tracking of what the host list has bound (`host_roots`,
+    /// `host_pipeline`, `host_heaps`) when `list` is another host list, or the
+    /// same one in a new recording (its epoch changed): that recording has
+    /// none of it bound. Draws and mesh dispatches come through
+    /// [`State::prepare_for`], dispatches straight to [`State::bind`]; both
+    /// call this.
+    fn follow_host_list(&mut self, list: &HostList) {
+        let list_now = (std::ptr::from_ref(list) as usize, list.epoch());
+        if self.host_list != list_now {
+            self.host_list = list_now;
+            self.host_pipeline = 0;
+            self.host_roots = [0; 2];
+            self.host_heaps = [0; 2];
+            self.host_heaps_set = false;
+        }
+    }
+
     /// A descriptor a shader reads through a table: its host slot made if
     /// it changed, constant data copied, textures made readable.
     /// What draws and dispatches share: heaps, our root signature, the
@@ -2983,6 +2993,10 @@ impl State {
     /// descriptors its tables hold.
     /// False if a required heap or root SRV is unavailable.
     pub(crate) fn bind(&mut self, list: &HostList, p: &HostPipeline, compute: bool) -> bool {
+        // Dispatches come here without `prepare_for`: the same check, so a
+        // dispatch first in a new recording sets its root signature, heaps
+        // and pipeline instead of trusting the last recording's.
+        self.follow_host_list(list);
         #[cfg(feature = "diagnostics")]
         let _face = crate::facewatch::binding(p);
         #[cfg(feature = "diagnostics")]
