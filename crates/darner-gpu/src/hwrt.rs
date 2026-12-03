@@ -249,6 +249,34 @@ fn tx_copy_on() -> bool {
     *ON.get_or_init(|| !std::env::var_os("DARNER_HW_RT_TX_COPY").is_some_and(|v| v == "0"))
 }
 
+/// `DARNER_HW_RT_BLAS=0` (a test, #31): no BLAS is built or refitted on the
+/// card. The inputs are still sanitised and size answers still written, so
+/// every TLAS is built with all its instances masked (a BLAS never shown).
+/// Tells the BLAS builds apart from the TLAS builds in a device loss.
+fn blas_builds_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("DARNER_HW_RT_BLAS").is_none_or(|v| v != "0");
+        if !on {
+            tracing::warn!("hardware RT: no BLAS is built on the card (DARNER_HW_RT_BLAS=0); every instance is masked, RT shows nothing");
+        }
+        on
+    })
+}
+
+/// `DARNER_HW_RT_TLAS_INSTANCES=0` (a test, #31): every TLAS is built empty,
+/// with no instance remap before it; BLASes are built as usual.
+fn tlas_instances_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("DARNER_HW_RT_TLAS_INSTANCES").is_none_or(|v| v != "0");
+        if !on {
+            tracing::warn!("hardware RT: every TLAS is built with no instances (DARNER_HW_RT_TLAS_INSTANCES=0); RT shows nothing");
+        }
+        on
+    })
+}
+
 /// Converts a slice of `XboxGeometryDesc` (array or array-of-pointers) into
 /// owned geometry descriptions.
 ///
@@ -2911,6 +2939,16 @@ impl HwRtManager {
             Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
             ..Default::default()
         };
+        if !blas_builds_on() {
+            // Not built, not shown: only the size answers the title waits for.
+            for r in wave.drain(..) {
+                let sizes: Vec<(u64, u32)> = r.postbuild.iter().copied().filter(|&(_, t)| t == 0 || t == 3).collect();
+                if !sizes.is_empty() {
+                    self.emit_postbuild(list, list4, r.dest_as.gpu_va, r.dest_as.size, &sizes);
+                }
+            }
+            return;
+        }
 
         for r in wave.iter() {
             list.keep(&r.dest_as.buffer);
@@ -3906,7 +3944,7 @@ impl HwRtManager {
             let n = b.num_descs;
             let mut host_inst_va = 0u64;
             let mut dst_inst_used: Option<ID3D12Resource> = None;
-            if n > 0 && b.instance_descs_va != 0 {
+            if n > 0 && b.instance_descs_va != 0 && tlas_instances_on() {
                 let ibytes = u64::from(n) * 64;
                 let Some(src_shadow) = crate::shadow::find(b.instance_descs_va, ibytes) else {
                     tracing::warn!(
