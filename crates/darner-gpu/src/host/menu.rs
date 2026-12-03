@@ -867,9 +867,9 @@ fn about_item(var: &str) -> [&'static str; 3] {
             "CPU TIME, MORE CARD MEMORY.",
         ],
         "DARNER_PORT_CONSTANTS" => [
-            "A TEST, MEASURED MUCH SLOWER (3 FPS AGAINST 18): THE",
-            "CARD READS THE SMALL GRAPHICS HEAP OF THE GAME OVER THE",
-            "BUS INSTEAD OF A COPY. LEAVE IT OFF.",
+            "THE SMALL GRAPHICS HEAP OF THE GAME USED IN PLACE WHERE",
+            "IT CAN BE. ON BY DEFAULT, NOT ON RTX 30 CARDS. A TEST:",
+            "OFF IF THE PICTURE BREAKS.",
         ],
         "DARNER_THIN" => [
             "ON: THE DRAWING CALLS OF THE GAME ARE RECORDED ON OUR",
