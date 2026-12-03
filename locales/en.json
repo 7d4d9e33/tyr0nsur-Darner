@@ -628,6 +628,7 @@
     "panel.frame_generation.off_hdr": "OFF (HDR)",
     "panel.frame_generation.shown_fps": "SHOWN {0} FPS",
     "panel.frame_generation.waiting_for_present": "WAITING FOR PRESENT",
+    "panel.fsr.idle": "IDLE",
     "panel.fsr.mode.native": "NATIVE",
     "panel.graph.cpu": "CPU",
     "panel.graph.fps": "FPS/60",

@@ -1279,9 +1279,10 @@ pub(crate) fn upscaled_lately() -> Option<(&'static str, [u32; 2], [u32; 2], Opt
     })
 }
 
-/// The PC FidelityFX upscaler: AMD's provider version behind its context
-/// (such as "4.1.2"; `None` where AMD did not say), for the F3 panel.
-static HOST_UPSCALER: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+/// The PC FidelityFX upscaler, for the F3 panel: `None` before a context was
+/// made, then AMD's provider version behind it (such as "4.1.2"; `None` where
+/// AMD did not say).
+static HOST_UPSCALER: std::sync::Mutex<Option<Option<String>>> = std::sync::Mutex::new(None);
 
 /// When the PC FidelityFX upscaler last upscaled: milliseconds since
 /// `host_upscale_epoch`, plus one (0: never).
@@ -1303,19 +1304,18 @@ pub fn host_upscale_mode(mode: Mode) {
 
 /// A PC FidelityFX upscaler context was made, with AMD's provider `version`.
 pub fn host_upscaler_made(version: Option<String>) {
-    *HOST_UPSCALER.lock().unwrap_or_else(|e| e.into_inner()) = version;
+    *HOST_UPSCALER.lock().unwrap_or_else(|e| e.into_inner()) = Some(version);
 }
 
-/// The PC FidelityFX upscaler's provider version if it upscaled in the last
-/// two seconds ("?" where AMD did not say which), and its scale.
-pub(crate) fn host_upscaled_lately() -> Option<(String, Option<Mode>)> {
+/// Once a PC FidelityFX upscaler context was made: its provider version ("?"
+/// where AMD did not say which), its scale, and whether it upscaled in the
+/// last two seconds.
+pub(crate) fn host_upscaler() -> Option<(String, Option<Mode>, bool)> {
+    let version = HOST_UPSCALER.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
     let at = HOST_UPSCALED_AT.load(Relaxed);
     let now = host_upscale_epoch().elapsed().as_millis() as u64 + 1;
-    if at == 0 || now.saturating_sub(at) >= 2000 {
-        return None;
-    }
-    let version = HOST_UPSCALER.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    Some((version.unwrap_or_else(|| "?".to_owned()), HOST_UPSCALE_MODE.get().copied()))
+    let upscaling = at != 0 && now.saturating_sub(at) < 2000;
+    Some((version.unwrap_or_else(|| "?".to_owned()), HOST_UPSCALE_MODE.get().copied(), upscaling))
 }
 
 /// The render width over the output width of the last DLSS upscaling, as bits

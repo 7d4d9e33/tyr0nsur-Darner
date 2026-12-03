@@ -554,10 +554,14 @@ fn upscaler(dlss: Option<(&str, Option<char>)>) -> StatRow {
     }
 }
 
-/// The upscaling row while AMD's PC FidelityFX upscales: the version of the
-/// provider AMD's DLL chose (FSR 4.x, else FSR 3.1.x) and the scale.
-fn fsr_upscaler(version: &str, mode: Option<crate::streamline::Mode>) -> StatRow {
+/// The upscaling row once AMD's PC FidelityFX upscaler was made: the version
+/// of the provider AMD's DLL chose (FSR 4.x, else FSR 3.1.x), and the scale
+/// while it upscales, else idle (such as on a loading screen).
+fn fsr_upscaler(version: &str, mode: Option<crate::streamline::Mode>, upscaling: bool) -> StatRow {
     use crate::streamline::Mode;
+    if !upscaling {
+        return metric("panel.metric.fsr", format!("{version}  {}", tr("panel.fsr.idle")), theme::MUTED);
+    }
     let scale = mode.map(|mode| match mode {
         Mode::Dlaa => tr("panel.fsr.mode.native"),
         Mode::Quality => tr("panel.dlss.mode.quality"),
@@ -751,8 +755,8 @@ fn numbers(c: [f64; COUNTERS], ms: f64, worst: f64, cost: f64, pc: Pc, output: (
         build: env!("DARNER_BUILD").to_owned(),
         scene: dlss.map(|(_, scene, ..)| scene),
         output: dlss.map_or([output.0, output.1], |(_, _, out, _)| out),
-        upscaler: match (dlss, crate::streamline::host_upscaled_lately()) {
-            (None, Some((version, mode))) => fsr_upscaler(&version, mode),
+        upscaler: match (dlss, crate::streamline::host_upscaler()) {
+            (None, Some((version, mode, upscaling))) => fsr_upscaler(&version, mode, upscaling),
             _ => upscaler(dlss.map(|(mode, _, _, preset)| (mode, preset))),
         },
         framegen: generated(1e3 / ms.max(0.001), crate::streamline::framegen_reading()),
@@ -1925,10 +1929,11 @@ mod tests {
         assert_eq!(label_and_value(&upscaler(None)), ("DLSS", "OFF  THE TITLE UPSCALES"));
         rows_fit(&[upscaler(Some(("ultra performance", Some('M')))), upscaler(None)]);
         use crate::streamline::Mode;
-        assert_eq!(label_and_value(&fsr_upscaler("4.1.2", Some(Mode::Quality))), ("FSR", "4.1.2  QUALITY"));
-        assert_eq!(label_and_value(&fsr_upscaler("4.1.2", Some(Mode::Dlaa))), ("FSR", "4.1.2  NATIVE"));
-        assert_eq!(label_and_value(&fsr_upscaler("3.1.6", None)), ("FSR", "3.1.6"));
-        rows_fit(&[fsr_upscaler("4.1.2", Some(Mode::UltraPerformance))]);
+        assert_eq!(label_and_value(&fsr_upscaler("4.1.2", Some(Mode::Quality), true)), ("FSR", "4.1.2  QUALITY"));
+        assert_eq!(label_and_value(&fsr_upscaler("4.1.2", Some(Mode::Dlaa), true)), ("FSR", "4.1.2  NATIVE"));
+        assert_eq!(label_and_value(&fsr_upscaler("3.1.6", None, true)), ("FSR", "3.1.6"));
+        assert_eq!(label_and_value(&fsr_upscaler("4.1.2", Some(Mode::Quality), false)), ("FSR", "4.1.2  IDLE"));
+        rows_fit(&[fsr_upscaler("4.1.2", Some(Mode::UltraPerformance), true)]);
     }
 
     /// Each row's name and number lie beside each other inside the box, with a space
