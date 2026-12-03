@@ -1284,18 +1284,27 @@ pub(crate) fn upscaled_lately() -> Option<(&'static str, [u32; 2], [u32; 2], Opt
 /// (for the F3 panel).
 static HOST_UPSCALER: std::sync::Mutex<(Option<String>, Option<std::time::Instant>)> = std::sync::Mutex::new((None, None));
 
+/// The scale the PC FidelityFX upscaler's scene was set to at the start.
+static HOST_UPSCALE_MODE: OnceLock<Mode> = OnceLock::new();
+
+/// The scale the PC FidelityFX upscaler's scene was set to (the app's `DARNER_DLSS_MODE`, as
+/// it settled it for the console and output).
+pub fn host_upscale_mode(mode: Mode) {
+    let _ = HOST_UPSCALE_MODE.set(mode);
+}
+
 /// A PC FidelityFX upscaler context was made, with AMD's provider `version`.
 pub fn host_upscaler_made(version: Option<String>) {
     HOST_UPSCALER.lock().unwrap_or_else(|e| e.into_inner()).0 = version;
 }
 
 /// The PC FidelityFX upscaler's provider version if it upscaled in the last
-/// two seconds ("?" where AMD did not say which).
-pub(crate) fn host_upscaled_lately() -> Option<String> {
+/// two seconds ("?" where AMD did not say which), and its scale.
+pub(crate) fn host_upscaled_lately() -> Option<(String, Option<Mode>)> {
     let last = HOST_UPSCALER.lock().unwrap_or_else(|e| e.into_inner());
     let (version, at) = &*last;
     at.filter(|at| at.elapsed() < std::time::Duration::from_secs(2))
-        .map(|_| version.clone().unwrap_or_else(|| "?".to_owned()))
+        .map(|_| (version.clone().unwrap_or_else(|| "?".to_owned()), HOST_UPSCALE_MODE.get().copied()))
 }
 
 /// The render width over the output width of the last DLSS upscaling, as bits
