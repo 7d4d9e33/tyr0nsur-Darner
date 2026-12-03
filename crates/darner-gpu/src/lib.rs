@@ -278,6 +278,8 @@ pub mod root;
 #[cfg(windows)]
 mod safecopy;
 #[cfg(windows)]
+mod mip_bias;
+#[cfg(windows)]
 mod sampler;
 #[cfg(windows)]
 mod sampled;
