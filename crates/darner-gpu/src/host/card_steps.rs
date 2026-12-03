@@ -428,6 +428,14 @@ fn placed_fills() -> bool {
     *ON.get_or_init(|| crate::switch::on("DARNER_PLACED_FILLS"))
 }
 
+/// Whether stage 2 refuses the card's steps when a copy at its place would take its source
+/// under a flight's writes, or leave title memory without its bytes for a step that reads
+/// them there (`DARNER_PLACED_SOURCE_GUARD=1`, off: not yet shown to change a run, #288).
+fn placed_source_guard() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("DARNER_PLACED_SOURCE_GUARD"))
+}
+
 /// Fills of `does` that stand behind a copy at its place, read nothing but bytes it writes and
 /// would have to be done on the card (flights write what the copy reads or writes, or what
 /// the fill reads): they are made to read the same bytes where the copy takes them from.
@@ -517,6 +525,23 @@ fn placed_read_on_cpu(does: &[Does], written: &[(usize, usize)]) -> bool {
             Does::Placed { src, len: n, .. } => i != p && meet((src, src + n), to),
             _ => false,
         })
+    })
+}
+
+/// Why [`Host::take_steps`] refuses for [`placed_source_written`].
+const PLACED_SOURCE: &str = "a copy at its place takes its source on the CPU where flights may write";
+
+/// Whether a copy at its place in `runs` takes its source's bytes on the CPU (into its
+/// list's upload memory, `place::Placed::prepare`) where flights may write (`written`):
+/// [`place::Waits::Yes`], what `late_blocked` waits for. Steps on the card leave copies at
+/// their place to the CPU, so without the wait the card copies what was there before and the
+/// landing puts it into title memory as the card's.
+fn placed_source_written(written: &[(usize, usize)], runs: &[&HostList]) -> bool {
+    runs.iter().any(|list| {
+        list.deferred()
+            .copies
+            .iter()
+            .any(|step| matches!(step, Step::Placed(p) if matches!(p.waits(written), place::Waits::Yes)))
     })
 }
 
@@ -1968,9 +1993,17 @@ impl Host {
     ) -> Result<Option<Taken>, &'static str> {
         let mut spent = crate::timeline::span("steps on the card: chosen");
         let (mut does, steps) = does_of(written, runs);
+        // Taken steps skip the submission's other waits (`Host::submit` asks `late_blocked`
+        // only when none are), and a copy at its place is never asked for: refused here when
+        // it would take its source on the CPU under a flight's writes, or leave title memory
+        // without its bytes for a step that reads them there. The old wait covers both.
+        let guard = stage2 && placed_source_guard();
+        if guard && placed_source_written(written, runs) {
+            return Err(PLACED_SOURCE);
+        }
         let serve = placed_fills();
         let by_source = stage2 && !serve && placed_reads() && read_behind_placed(&mut does, written) > 0;
-        if by_source && placed_read_on_cpu(&does, written) {
+        if (by_source || guard && !serve) && placed_read_on_cpu(&does, written) {
             return Err(PLACED_READER);
         }
         let mut served = Vec::new();

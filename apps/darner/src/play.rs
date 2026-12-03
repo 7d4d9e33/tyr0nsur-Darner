@@ -355,6 +355,7 @@ const KEPT: &[&str] = &[
     "DARNER_MENU_MOUSE",
     "DARNER_VEHICLE_AUTO_CENTER",
     "DARNER_PROMPTS",
+    "DARNER_VIEW_START_REMAINDER",
 ];
 
 /// A `DARNER_...` variable (in any case, as Windows reads the names) that is not a kept path.
@@ -853,6 +854,7 @@ const SAFE_START_LEAVES_OUT: &[&str] = &[
     "DARNER_VRAM_BUDGET_MB",
     "DARNER_TEXTURE_QUALITY",
     "DARNER_FULLSCREEN",
+    "DARNER_HDR",
 ];
 
 /// Whether a Shift key is held as the program starts.

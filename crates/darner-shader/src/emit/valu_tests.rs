@@ -2641,6 +2641,66 @@ fn table_buffer(kind: ResourceType, entry: u32) -> UsedResource {
 }
 
 #[test]
+fn unaligned_raw_table_views_add_the_remainder_and_obey_logical_bounds() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mut body = s_load_dwordx4_off(8, 4, 0).to_vec();
+    body.extend(s_load_dwordx4_off(12, 4, 32));
+    body.extend(s_load_dwordx4_off(16, 4, 64));
+    // v0 is the dword index. load through the SRV, then write through the UAV.
+    body.extend(mubuf_idxen(0x0c, 2, 0, 8));
+    body.extend(mubuf_idxen(0x1c, 2, 0, 12));
+    body.extend(mubuf_idxen(0x1c, 2, 0, 16));
+    // A negative offset would land on the prefix if added before the check.
+    body.push(vop1(1, 4, 255));
+    body.push(u32::MAX - 3);
+    body.extend([0xe030_1000, 0x8002_0304]); // buffer_load_dword v3, v4, s[8:11] offen
+    body.extend([0xe070_1000, 0x8003_0204]); // buffer_store_dword v2, v4, s[12:15] offen
+    let [op, args] = mubuf_idxen(0x1c, 3, 0, 16);
+    body.extend([op | 16, args]); // dump the OOB read after the first four output words
+    let mut used = vec![
+        table_buffer(ResourceType::Srv, 0), table_buffer(ResourceType::Uav, 1), table_buffer(ResourceType::Uav, 2),
+    ];
+    for entry in &mut used {
+        entry.stride = 4;
+    }
+    let shader = build_table_typed_cs(&body, used).expect("lower");
+    assert!(shader.root_srvs.contains(&super::SLOT_TABLE_STRIDES));
+    for (label, warp) in [("hardware", false), ("WARP", true)] {
+        let Ok(host) = Host::new(warp) else { continue };
+        let (root, pso) = host.compute_pipeline(&shader).expect("pipeline with view metadata");
+        for stride in [4u32, 8, 12, 24, 36, 68, 16, 4] {
+            let first = (stride & !15) / 4;
+            let bias = stride & 15;
+            let count = (stride + bias) / 4;
+            let input: Vec<_> = (100..164).collect();
+            let output = [0xcccc_cccc; 64];
+            let views = [
+                View::RawRange { data: &input, first, count, uav: false },
+                View::RawRange { data: &output, first, count, uav: true },
+                View::RawUav(8),
+            ];
+            let ud = vec![0; shader.user_data_dwords().max(1) as usize];
+            let words = host.dispatch(&root, &pso, &Dispatch {
+                roots: vec![
+                    (0, Root::Constants(ud)),
+                    (1, Root::View { srv: true, data: vec![stride | (bias << super::VIEW_START_SHIFT); 2].into_iter().chain([1]).collect() }),
+                ],
+                views: &views,
+                samplers: &[],
+                groups: [1, 1, 1],
+            }).unwrap_or_else(|e| panic!("{label} stride {stride}: {e}"));
+            let start = stride as usize / 4;
+            let n = start.min(4);
+            assert_eq!(&words[1][..n], &input[start..start + n], "{label} stride {stride}");
+            assert_eq!(&words[1][n..], &[0; 8][n..], "{label} stride {stride} OOB reads");
+            let mut expected = output;
+            expected[start..start + n].copy_from_slice(&input[start..start + n]);
+            assert_eq!(words[0], expected, "{label} stride {stride} writes and guard bytes");
+        }
+    }
+}
+
+#[test]
 fn cbv_byte_and_halfword_loads_read_the_addressed_bytes() {
     let mut body = s_load_dwordx4_off(8, 4, 0).to_vec(); // input at table[0]
     body.extend(s_load_dwordx4_off(12, 4, 32)); // raw UAV at table[1]
@@ -2871,13 +2931,8 @@ fn typed_non_d16_table_load_preserves_integer_bits() {
         },
     ];
     let shader = build_table_typed_cs(&body, used).expect("lower");
-    // Non-d16 typed loads stay untouched (no SLOT_TABLE_STRIDES root SRV, no
-    // CFG branches) so non-d16 pixel/mesh/particle/skinning shaders keep
-    // identical DXIL and pipeline cache keys while still preserving raw bits.
-    assert!(
-        !shader.root_srvs.contains(&super::SLOT_TABLE_STRIDES),
-        "non-d16 typed load should not add SLOT_TABLE_STRIDES"
-    );
+    // The output raw UAV can request table metadata. The typed load itself
+    // still reads the integer bits from the typed descriptor.
 
     let r16_data = [0x3C00_0001u32, 0xFFFF_BC00u32];
     let r32_data = [0xDEAD_BEEFu32, 0x0000_0001, 0x8000_0000, 0x7FFF_FFFF];

@@ -148,6 +148,7 @@ pub use lower::{host_settings, lds_clamped, lds_clamped_mesh, sampled_marks_on, 
 pub use rect::rect_list_gs;
 pub use shader::{
     MEMORY_FAULTS, MEMORY_PAGES, MEMORY_READ_ONLY, PAIR_MISS_ENTRIES, ROOT_CBV_SPACE, SAMPLED_MARKS, SAMPLER_SPACE, SLOT_FAULTS, SLOT_MEET, SLOT_MEMORY, SLOT_PAIR_MISSES, SLOT_SAMPLED, SLOT_STRIDES, SLOT_TLAS_BASE, SLOT_TLAS_MAX,
+    VIEW_START_MASK, VIEW_START_OUTSIDE, VIEW_START_SHIFT, view_start_remainder,
     SLOT_STRIDES_COUNT, SLOT_TABLE_STRIDES, SLOT_VIEW_ADDRESSES, USER_DATA_SPACE, VIEW_INTEGER, VIEW_SIGNED, VIEW_STRIDE_BITS, USER_DISPATCH_THREADS_X, USER_MEMORY_BASE, USER_ROOT_ADDRESS, USER_VIEW_ADDRESS, USER_VIEW_BIAS, USER_PIXEL_MASK,
     constants_raw, program_key, raw_views, set_raw_views, set_view_heap_limit, view_heap_limit,
 };
@@ -4649,9 +4650,12 @@ mod tests {
         };
         let (before, after) = (lowered(false), lowered(true));
         assert_eq!(before.root_cbvs, vec![0]);
-        assert!(before.root_srvs.is_empty());
+        let title_srvs = |slots: &[u8]| -> Vec<u8> {
+            slots.iter().copied().filter(|&slot| slot != super::SLOT_TABLE_STRIDES).collect()
+        };
+        assert!(title_srvs(&before.root_srvs).is_empty());
         assert!(after.root_cbvs.is_empty());
-        assert_eq!(after.root_srvs, vec![0]);
+        assert_eq!(title_srvs(&after.root_srvs), vec![0]);
 
         let data: Vec<u32> = (0..16u32).map(|i| 0x0202_0202u32.wrapping_mul(i + 5) ^ 0x3000_0000).collect();
         let want: Vec<u32> = data[4..8].to_vec();

@@ -17,10 +17,18 @@ use windows::core::s;
 
 use super::{Host, HostList, transition};
 
-const SOURCE: &str = r#"
-#define RS "RootConstants(num32BitConstants=8, b0), SRV(t0)"
-cbuffer Set : register(b0) { uint left; uint top; uint pitch; uint linear_light; float solid; uint wide; uint high; uint s2; };
+pub(super) const SOURCE: &str = r#"
+#define RS "RootConstants(num32BitConstants=10, b0), SRV(t0)"
+cbuffer Set : register(b0) { uint left; uint top; uint pitch; uint linear_light; float solid; uint wide; uint high; uint pq; float paper_white; uint s2; };
 ByteAddressBuffer picture : register(t0);
+// SMPTE ST 2084 (PQ) and linear BT.709 to BT.2020, as in compose.rs.
+static const float PQ_M1 = 0.1593017578125, PQ_M2 = 78.84375;
+static const float PQ_C1 = 0.8359375, PQ_C2 = 18.8515625, PQ_C3 = 18.6875;
+static const float3x3 BT709_TO_BT2020 = {
+    0.6274039, 0.3292830, 0.0433131,
+    0.0690973, 0.9195404, 0.0113623,
+    0.0163914, 0.0880133, 0.8955953,
+};
 [RootSignature(RS)]
 float4 corner(uint i : SV_VertexID) : SV_Position {
     return float4(float(i & 1) * 4.0 - 1.0, float(i >> 1) * 4.0 - 1.0, 0.0, 1.0);
@@ -37,6 +45,11 @@ float4 shade(float4 at : SV_Position) : SV_Target {
         float3 lo = c.rgb / 12.92;
         float3 hi = pow((c.rgb + 0.055) / 1.055, 2.4);
         c.rgb = lerp(hi, lo, step(c.rgb, 0.04045));
+    }
+    if (pq != 0) {
+        c.rgb = mul(BT709_TO_BT2020, pow(c.rgb, 2.2)) * (paper_white / 10000.0);
+        float3 p = pow(saturate(c.rgb), PQ_M1);
+        c.rgb = pow((PQ_C1 + PQ_C2 * p) / (1 + PQ_C3 * p), PQ_M2);
     }
     return float4(c.rgb, c.a > 0.5 ? 1.0 : solid);
 }
@@ -162,7 +175,8 @@ pub(super) fn draw(
     let Some(pipeline) = pass.pipeline(host, format) else { return false };
     let rtv = host.rtv(Some(back), None);
     let linear = u32::from(format == DXGI_FORMAT_R16G16B16A16_FLOAT);
-    let words = [at.0, at.1, pitch, linear, solid.to_bits(), size.0.max(1), size.1.max(1), 0];
+    let pq = u32::from(format == DXGI_FORMAT_R10G10B10A2_UNORM && super::hdr_active());
+    let words = [at.0, at.1, pitch, linear, solid.to_bits(), size.0.max(1), size.1.max(1), pq, super::paper_white().to_bits(), 0];
     let rect = RECT {
         left: at.0 as i32,
         top: at.1 as i32,
@@ -177,7 +191,7 @@ pub(super) fn draw(
         crate::barstat::rb(l, &[transition(back, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_RENDER_TARGET)]);
         l.SetGraphicsRootSignature(&pass.root);
         l.SetPipelineState(&pipeline);
-        l.SetGraphicsRoot32BitConstants(0, 8, words.as_ptr().cast(), 0);
+        l.SetGraphicsRoot32BitConstants(0, words.len() as u32, words.as_ptr().cast(), 0);
         l.SetGraphicsRootShaderResourceView(1, picture.GetGPUVirtualAddress());
         l.OMSetRenderTargets(1, Some(&rtv), false, None);
         l.RSSetViewports(&[D3D12_VIEWPORT {
@@ -194,4 +208,15 @@ pub(super) fn draw(
         crate::barstat::rb(l, &[transition(back, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_DEST)]);
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_see_through_shader_compiles() {
+        super::super::compile(SOURCE, s!("corner"), s!("vs_5_1")).expect("the vertex shader");
+        super::super::compile(SOURCE, s!("shade"), s!("ps_5_1")).expect("the pixel shader");
+    }
 }

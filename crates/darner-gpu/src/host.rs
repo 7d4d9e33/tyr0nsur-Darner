@@ -8297,6 +8297,9 @@ mod lazy;
 #[cfg(test)]
 mod membench;
 pub(crate) mod gaps;
+mod hdr;
+pub use hdr::hdr_display_info;
+pub(crate) use hdr::{hdr_active, paper_white, set_plane_color_space};
 mod menu;
 pub use menu::{settings_pad_capture, settings_pad_key};
 mod pace;
@@ -18083,6 +18086,8 @@ struct Presenter {
     width: u32,
     height: u32,
     format: DXGI_FORMAT,
+    /// The colour space last set with `SetColorSpace1`.
+    color_space: DXGI_COLOR_SPACE_TYPE,
     /// Its back buffers ([`swap_buffers_for`]).
     buffers: u32,
     copy: HostList,
@@ -19276,6 +19281,7 @@ impl Host {
                 Ok(()) => {
                     if p.format != format {
                         p.composer = None;
+                        hdr::reset(&mut p.color_space);
                     }
                     (p.width, p.height, p.format, p.buffers) = (width, height, format, buffers);
                     SWAP_BUFFERS_NOW.store(buffers, Ordering::Relaxed);
@@ -19295,6 +19301,7 @@ impl Host {
                 }
             }
         }
+        hdr::show_color_space(&p.swap_chain, &mut p.color_space, format, frame);
         if planes.is_some() && p.composer.is_none() {
             match crate::compose::Composer::new(self, format) {
                 Ok(c) => p.composer = Some(c),
@@ -19841,6 +19848,7 @@ impl Host {
                 width,
                 height,
                 format,
+                color_space: hdr::new_swap_chain(),
                 buffers: BUFFERS,
                 copy,
                 ahead: Vec::new(),
