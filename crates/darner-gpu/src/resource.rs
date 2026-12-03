@@ -1012,6 +1012,14 @@ pub(crate) fn casting_support() -> (bool, bool) {
 /// made; builds 26200 and 26320 run it. So below [`SHARE_FROM_BUILD`] it stays
 /// off on Microsoft's Direct3D 12 (Wine's is vkd3d-proton: not held back);
 /// `DARNER_ALIAS_SHARE=force` turns it on there too.
+///
+/// It also stays off where the card's memory is not mapped (no GPU upload
+/// heaps: Resizable BAR off, or a driver without them): in players' logs of
+/// 2026-12-02/03, every one of 17 device losses at an invalid call in the first
+/// seconds of a run was on such a PC, 13 of them with shared textures made; of
+/// such PCs' starts with shared textures, 13 of 30 ended that way, against none
+/// of 58 starts with shared textures on PCs with GPU upload heaps. (Windows older
+/// than 24H2 has no GPU upload heaps either: #226 may be the same cause.)
 #[cfg(windows)]
 pub(crate) fn alias_share() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -1028,7 +1036,13 @@ pub(crate) fn alias_share() -> bool {
                         "DARNER_ALIAS_SHARE stays off on this Windows build (#226: its Direct3D 12 removes the device at the first shared texture); DARNER_ALIAS_SHARE=force turns it on"
                     );
                 }
-                !held
+                let unmapped = !on_wine() && !held && crate::host::host().is_some_and(|h| !h.mapped_card_memory());
+                if unmapped {
+                    tracing::info!(
+                        "DARNER_ALIAS_SHARE stays off: the CPU cannot map the card's memory (no GPU upload heaps), where it removed the device at start in players' runs; DARNER_ALIAS_SHARE=force turns it on"
+                    );
+                }
+                !held && !unmapped
             }
             _ => false,
         };
