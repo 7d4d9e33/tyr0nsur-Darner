@@ -1139,6 +1139,8 @@ pub(super) fn host_max_wave() -> u32 {
 thread_local! {
     /// A test's host wave size, for its thread only ([`set_host_max_wave`] is the process's).
     pub(super) static TEST_HOST_WAVE: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    /// A test's [`lds_isolated_add`], for its thread only (the switch is read once a process).
+    pub(super) static TEST_LDS_ISOLATED_ADD: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 pub(super) fn reads_mask_as_data(st: &Structured, i: &Inst) -> bool {
@@ -1419,6 +1421,10 @@ pub(super) fn code_table_after() -> bool {
 /// Whether an isolated, non-returning LDS add in one console wave may run on host waves of 32
 /// (`DARNER_LDS_ISOLATED_ADD=1`; off by default until a run checks the picture, #187).
 pub(super) fn lds_isolated_add() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_LDS_ISOLATED_ADD.get() {
+        return on;
+    }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("DARNER_LDS_ISOLATED_ADD").is_some_and(|v| v == "1"))
 }
