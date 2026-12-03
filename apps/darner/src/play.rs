@@ -1784,6 +1784,12 @@ fn amd_card(name: &str) -> bool {
 
 /// An AMD RDNA 2 / 3 / 3.5 (e.g. Radeon 8060S, 890M) / 4 card that can use
 /// AMD's PC FidelityFX FSR 4 upscaler (with FSR 3.1 fallback where FSR 4 is absent).
+/// Whether a frame generation type (F1's, or `--fg-type`) is FSR 4 on an AMD card FSR 4 runs
+/// on: AUTO, and FSR 3, which needs DLSS (see `prepare`).
+fn amd_takes_fsr4(fg_type: &str) -> bool {
+    matches!(fg_type, "auto" | "fsr")
+}
+
 fn amd_fsr4_card(name: &str) -> bool {
     if !amd_card(name) {
         return false;
@@ -2398,18 +2404,31 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
         menu.retain(|(k, _)| !SAFE_START_LEAVES_OUT.contains(&k.as_str()));
         println!("{}", tr("play.safe_start"));
     }
-    let picked = menu.iter().rev().find(|(k, _)| k == "DARNER_MENU_DLSS").map(|(_, v)| v.as_str());
+    let picked = menu.iter().rev().find(|(k, _)| k == "DARNER_MENU_DLSS").map(|(_, v)| v.clone());
     let mut effective = o.clone();
-    if effective.fg_type == "auto"
-        && !menu.iter().any(|(k, _)| k == "DARNER_MENU_FG_TYPE")
-        && darner_hle::streamline::adapter_name().is_some_and(|c| amd_fsr4_card(&c))
-    {
+    // AMD cards FSR 4 runs on: AUTO, or FSR 3 (which needs DLSS for the upscaling and so never
+    // runs on them), is FSR 4. AUTO saved by F1 counted as a choice before, and frame generation
+    // stayed off on those cards (2026-12-03: RX 9070 XT, "FSR 3 frame generation stays off").
+    let fg_chosen = menu
+        .iter()
+        .rev()
+        .find(|(k, v)| k == "DARNER_MENU_FG_TYPE" && FG_TYPES.contains(&v.as_str()))
+        .map_or(effective.fg_type.clone(), |(_, v)| v.clone());
+    if amd_takes_fsr4(&fg_chosen) && darner_hle::streamline::adapter_name().is_some_and(|c| amd_fsr4_card(&c)) {
+        if fg_chosen == "fsr" {
+            println!("AMD card: FSR 3 frame generation needs DLSS, which AMD cards do not have; FSR 4 is used.");
+        }
         effective.fg_type = "fsr4".to_owned();
+        for (k, v) in &mut menu {
+            if k == "DARNER_MENU_FG_TYPE" {
+                *v = "fsr4".to_owned();
+            }
+        }
     }
     let (planned, _) = settings(&effective, &menu, Some(Path::new(".")));
     let uses_pc_fsr = planned.get("DARNER_PC_FSR").is_some_and(|v| v == "1");
     if !uses_pc_fsr && planned.contains_key("DARNER_DLSS") && streamline_dir(&here).is_none() {
-        offer_dlss(picked.is_some_and(|d| DLSS_MODES.contains(&d)));
+        offer_dlss(picked.as_deref().is_some_and(|d| DLSS_MODES.contains(&d)));
     }
     let streamline = streamline_dir(&here);
     let (mut s, series_s) = settings(&effective, &menu, streamline.as_deref());
@@ -3440,6 +3459,12 @@ DARNER_THIN=
 
     /// A player's own `DARNER_TEX_PARK_LESS_SETTLE=0` in the settings file wins over the
     /// launcher's frame generation default (players asked how to turn it off, 2026-12-03).
+    #[test]
+    fn auto_and_fsr_3_are_fsr_4_on_amd_cards_that_run_it() {
+        assert!(amd_takes_fsr4("auto") && amd_takes_fsr4("fsr"));
+        assert!(!amd_takes_fsr4("fsr4") && !amd_takes_fsr4("dlss"));
+    }
+
     #[test]
     fn the_glass_prepass_is_added_to_a_leave_out_list_once() {
         assert_eq!(with_left_out("", AMD_GLASS_PREPASS), "cad3ecfdcdcf2a7d");
