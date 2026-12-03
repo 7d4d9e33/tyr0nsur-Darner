@@ -697,7 +697,11 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
                 if p.waiters.fetch_sub(1, Ordering::SeqCst) == 1 && p.made.get().is_none() {
                     boost(p, false);
                 }
-                compute_spent(frame, began.elapsed());
+                let waited = began.elapsed();
+                if crate::bench::on() {
+                    crate::bench::PIPELINE_WAITS.record(waited, p.made.get().is_some_and(Option::is_some));
+                }
+                compute_spent(frame, waited);
             } else {
                 let frame = crate::frame::current();
                 wait(p, frame);
@@ -1499,7 +1503,11 @@ fn wait_capped(p: &Pending, frame: u64, once: Option<Duration>) {
     if p.waiters.fetch_sub(1, Ordering::SeqCst) == 1 && p.made.get().is_none() && !keep_up(p) {
         boost(p, false);
     }
-    let waited = started.elapsed().min(left);
+    let elapsed = started.elapsed();
+    if crate::bench::on() {
+        crate::bench::PIPELINE_WAITS.record(elapsed, p.made.get().is_some_and(Option::is_some));
+    }
+    let waited = elapsed.min(left);
     let before = p.waited_ms.fetch_add(waited.as_millis() as u64, Ordering::Relaxed);
     if let Some(cap) = once
         && Duration::from_millis(before) < cap

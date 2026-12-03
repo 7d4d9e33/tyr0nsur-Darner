@@ -173,6 +173,7 @@ fn sample(bench: &Bench, host_row: u64, present: u64) -> Row {
     r.set(C::PipeMadeMs, made_us);
     r.set(C::PipeLoaded, loaded);
     r.set(C::PipeLoadedMs, loaded_us);
+    crate::bench::PIPELINE_WAITS.set_totals(&mut r);
     r.set(C::CompilePutOff, crate::memguard::refused_all());
     let (hits, misses) = crate::shader_cache::counts();
     r.set(C::ShaderHits, hits);
