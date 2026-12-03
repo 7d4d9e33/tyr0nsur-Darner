@@ -1280,9 +1280,17 @@ pub(crate) fn upscaled_lately() -> Option<(&'static str, [u32; 2], [u32; 2], Opt
 }
 
 /// The PC FidelityFX upscaler: AMD's provider version behind its context
-/// (such as "4.1.2"; `None` where AMD did not say) and when it last upscaled
-/// (for the F3 panel).
-static HOST_UPSCALER: std::sync::Mutex<(Option<String>, Option<std::time::Instant>)> = std::sync::Mutex::new((None, None));
+/// (such as "4.1.2"; `None` where AMD did not say), for the F3 panel.
+static HOST_UPSCALER: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// When the PC FidelityFX upscaler last upscaled: milliseconds since
+/// `host_upscale_epoch`, plus one (0: never).
+static HOST_UPSCALED_AT: AtomicU64 = AtomicU64::new(0);
+
+fn host_upscale_epoch() -> std::time::Instant {
+    static EPOCH: OnceLock<std::time::Instant> = OnceLock::new();
+    *EPOCH.get_or_init(std::time::Instant::now)
+}
 
 /// The scale the PC FidelityFX upscaler's scene was set to at the start.
 static HOST_UPSCALE_MODE: OnceLock<Mode> = OnceLock::new();
@@ -1295,16 +1303,19 @@ pub fn host_upscale_mode(mode: Mode) {
 
 /// A PC FidelityFX upscaler context was made, with AMD's provider `version`.
 pub fn host_upscaler_made(version: Option<String>) {
-    HOST_UPSCALER.lock().unwrap_or_else(|e| e.into_inner()).0 = version;
+    *HOST_UPSCALER.lock().unwrap_or_else(|e| e.into_inner()) = version;
 }
 
 /// The PC FidelityFX upscaler's provider version if it upscaled in the last
 /// two seconds ("?" where AMD did not say which), and its scale.
 pub(crate) fn host_upscaled_lately() -> Option<(String, Option<Mode>)> {
-    let last = HOST_UPSCALER.lock().unwrap_or_else(|e| e.into_inner());
-    let (version, at) = &*last;
-    at.filter(|at| at.elapsed() < std::time::Duration::from_secs(2))
-        .map(|_| (version.clone().unwrap_or_else(|| "?".to_owned()), HOST_UPSCALE_MODE.get().copied()))
+    let at = HOST_UPSCALED_AT.load(Relaxed);
+    let now = host_upscale_epoch().elapsed().as_millis() as u64 + 1;
+    if at == 0 || now.saturating_sub(at) >= 2000 {
+        return None;
+    }
+    let version = HOST_UPSCALER.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    Some((version.unwrap_or_else(|| "?".to_owned()), HOST_UPSCALE_MODE.get().copied()))
 }
 
 /// The render width over the output width of the last DLSS upscaling, as bits
@@ -1671,7 +1682,7 @@ pub fn record_host_upscale(
         }
         if record(&host.list, textures) {
             crate::external::output_written(up.resources[OUTPUT].0);
-            HOST_UPSCALER.lock().unwrap_or_else(|e| e.into_inner()).1 = Some(std::time::Instant::now());
+            HOST_UPSCALED_AT.store(host_upscale_epoch().elapsed().as_millis() as u64 + 1, Relaxed);
             if fsr::noting() {
                 note(host, &up, id, false);
             }
@@ -3156,10 +3167,12 @@ pub(crate) fn set_framegen(times: u32) {
 
 /// For the frame-rate texts: frames shown for each one rendered (1 without frame generation).
 pub(crate) fn shown_per_frame() -> u32 {
-    match framegen_reading() {
-        FramegenReading::Dlss(Some(per)) => per.max(1),
-        FramegenReading::Fsr(_) => 2,
-        _ => 1,
+    if let Some(per) = fsr::shown_per_frame() {
+        return per;
+    }
+    match FG_PER.load(Relaxed) {
+        FG_DISABLED | FG_AWAITING_SAMPLE => 1,
+        count => (count as u32).max(1),
     }
 }
 
