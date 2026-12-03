@@ -55,7 +55,7 @@ What is known to be wrong:
 ## Build
 
 ```powershell
-git clone https://codefloe.com/TrustNo1/Darner
+git clone https://git.gtahub.st/TrustNo1/Darner
 cd Darner
 cargo build --release --locked -p darner
 ```

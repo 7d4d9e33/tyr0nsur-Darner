@@ -206,7 +206,7 @@ const ABOUT_S_RES: [&str; 3] = [
 /// The note after the first Enter on it: the second one does it.
 const CONFIRM_PRELOAD: &str = "ENTER AGAIN: SAVE, CLOSE THE GAME AND PRELOAD";
 /// The last line of the box: where this build comes from.
-const REPO: &str = "CODEFLOE.COM/TRUSTNO1/DARNER";
+const REPO: &str = "GIT.GTAHUB.ST/TRUSTNO1/DARNER";
 const UPLOADS: usize = 4;
 
 /// A setting: the variable, its name in the menu, the values it takes

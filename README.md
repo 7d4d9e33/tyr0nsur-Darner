@@ -61,7 +61,7 @@ early development: one game runs so far, and compatibility with others varies.
 **The easy way: one file, nothing to build**
 
 1. Download `darner.exe` from the
-   [latest release](https://codefloe.com/TrustNo1/Darner/releases/latest).
+   [latest release](https://git.gtahub.st/TrustNo1/Darner/releases/latest).
 2. Put it into the folder of **your own dump** of the title's Xbox Series
    folder, next to `game_scarlett_master.exe`.
 3. Double-click it. Windows may say the publisher is unknown (the file is not
@@ -257,7 +257,7 @@ Install [Rust](https://rustup.rs) and the
 with "Desktop development with C++", then in PowerShell:
 
 ```powershell
-git clone https://codefloe.com/TrustNo1/Darner
+git clone https://git.gtahub.st/TrustNo1/Darner
 cd Darner
 .\Get-NVIDIA-DLSS.cmd
 powershell -ExecutionPolicy Bypass -File scripts\play-nvidia.ps1 -Exe 'D:\Games\MyDump\game_scarlett_master.exe'
@@ -782,7 +782,7 @@ For logs and tests:
 
 | Setting | Values | Default | What it does | Performance |
 | --- | --- | --- | --- | --- |
-| `DARNER_UPDATE_CHECK` | 0 = off | on | At each start, asks codefloe.com once for the newest release's name (one small request with Windows' curl.exe, 5 s at most; nothing is downloaded and nothing about you is sent). When it is newer than this build, the console and the top of the picture say so and where to get it (fluxer.gg/tvbi7U5D). | None. |
+| `DARNER_UPDATE_CHECK` | 0 = off | on | At each start, asks git.gtahub.st once for the newest release's name (one small request with Windows' curl.exe, 5 s at most; nothing is downloaded and nothing about you is sent). When it is newer than this build, the console and the top of the picture say so and where to get it (fluxer.gg/tvbi7U5D). | None. |
 | `DARNER_CLEAR_SHADERS` | 1 = clear at this start | off (not set) | Deletes the translated shaders and built pipelines before the game starts, so they are made again (settings, saves, logs and the patched game images are kept). Use it if the picture is broken after an update. The F1 menu's restart sets it; it works only as a variable present when darner.exe starts, not from darner-settings.txt. Also in F1: TOOLS > CLEAR SHADER CACHE. | Stutters until shaders are built again (or preloaded). |
 | `DARNER_EARLY_ALL` | 1 = on | off (not set) | Every shader the game creates is built at once, asked for before or not, so the driver's cache holds it for later runs. | Longer start; fewer shader stutters in later runs. |
 | `DARNER_PRELOAD` | 1 = preload at this start | off (not set); a start also preloads, in its window, until one preload of this darner.exe has finished (`DARNER_FIRST_START_PRELOAD=0`: only when asked) | Builds every shader and known pipeline before the game starts, so it stutters far less while you play; it can take a long time. The F1 menu's restart sets it; it works only as a variable present when darner.exe starts (or use `darner play --preload`). Also in F1: TOOLS > PRELOAD SHADERS. | Fewer stutters afterwards; a long wait first. |
@@ -2095,7 +2095,7 @@ need it.
 </details>
 
 801 pull requests from 261 contributors merged so far (as of 2026-11-30):
-[the full list](https://codefloe.com/TrustNo1/Darner/pulls?q=is%3Apr+is%3Amerged).
+[the full list](https://git.gtahub.st/TrustNo1/Darner/pulls?q=is%3Apr+is%3Amerged).
 
 ### The base since 2026-11-26: foxhound
 
@@ -2172,7 +2172,7 @@ and later have this feature. GeForce GTX 10 series cards lack it even with the
 Agility SDK installed.
 
 ```powershell
-git clone https://codefloe.com/TrustNo1/Darner
+git clone https://git.gtahub.st/TrustNo1/Darner
 cd Darner
 copy darner.example.toml darner.toml      # then set game_dir to your dump's folder, outside this one
 .\Get-NVIDIA-DLSS.cmd                        # once: NVIDIA's DLSS and frame generation files, about 70 MB
