@@ -1923,6 +1923,38 @@ fn lds_lane_private_with_rtn_atomic_executes_wave32_on_hardware() {
     }
 }
 
+/// A producer with an unused atomic result is an integer sum across both host waves.
+#[test]
+fn lds_shared_atomic_add_producer_executes_wave32_on_hardware() {
+    let seed = u32::MAX - 25;
+    let mut words = vec![
+        0x3404_0082, // v_lshlrev_b32 v2, 2, v0 (tid * 4)
+        0x7E06_02FF, seed, // v_mov_b32 v3, seed
+    ];
+    words.extend(ds_enc_w(0x0d, 0, 0, 2, 3, 0, 0)); // initialise one dword per thread
+    words.extend([
+        0xBF8A_0000, // s_barrier
+        0x7E08_0280, // v_mov_b32 v4, 0 (shared accumulator address)
+        0x7D88_0000, // v_cmp_gt_u32 vcc, s0, v0 (tid < active)
+        0xBE8C_246A, // s_and_saveexec_b64 s[12:13], vcc
+        0xBF88_0003, // s_cbranch_execz to the join
+        0x4A0A_0081, // v_add_nc_u32 v5, 1, v0
+    ]);
+    words.extend(ds_enc_w(0x00, 0, 0, 4, 5, 0, 0)); // ds_add_u32 v4, v5
+    words.push(0xBEFE_040C); // s_mov_b64 exec, s[12:13]
+    words.extend(ds_enc_w(0x36, 0, 0, 4, 0, 0, 6)); // ds_read_b32 v6, v4
+    words.extend(buffer_store_uav(6, 2));
+
+    let native = native_lds64(&words, 1);
+    for active in [0u32, 1, 31, 32, 33, 63, 64] {
+        let Some(out) = run_wave32_lds_on_hardware("lds_shared_atomic_add_producer", &native, [active, 0], 64) else {
+            return;
+        };
+        let expected = seed.wrapping_add(active * (active + 1) / 2);
+        assert_eq!(out, vec![expected; 64], "active lanes: {active}");
+    }
+}
+
 /// Negative Wave64 hardware test: when a divergent region contains a returning atomic at a
 /// shared uniform address, lowering keeps `WaveSize(64)` and does NOT unsafely lower to 32.
 #[test]

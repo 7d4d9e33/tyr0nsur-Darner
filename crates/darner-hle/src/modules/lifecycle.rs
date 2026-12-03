@@ -839,6 +839,17 @@ extern "system" fn window_proc(
     // 8 ms poll races with is not lost, and a release is the real up. The
     // message goes on to the title's own procedure as before.
     let _ = super::gameinput::mnk::note_button(message, wparam);
+    if matches!(
+        message,
+        wm::WM_KEYDOWN
+            | wm::WM_LBUTTONDOWN
+            | wm::WM_RBUTTONDOWN
+            | wm::WM_MBUTTONDOWN
+            | wm::WM_XBUTTONDOWN
+            | wm::WM_MOUSEWHEEL
+    ) {
+        darner_gpu::frame::note_input_activity();
+    }
     let f1_open = darner_gpu::SETTINGS_MENU_OPEN.load(Ordering::Relaxed);
     match message {
         wm::WM_SETCURSOR => {

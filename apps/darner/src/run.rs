@@ -483,11 +483,12 @@ pub fn run(
     let render_1080p = std::env::var("DARNER_RENDER_1080P").as_deref() == Ok("1");
     let native_1440p = render_1080p || std::env::var("DARNER_NATIVE_1440P").as_deref() == Ok("1");
     let images = if native_1440p {
-        anyhow::ensure!(matches!(console, Console::SeriesX), "1440p output needs the Series X profile");
+        // Series S: its UI pool grown as well (`native_1440p::prepare`).
+        let series_s = matches!(console, Console::SeriesS);
         if upscaler.is_some() && render_1080p {
             println!("display        DARNER_RENDER_1080P is left out: DARNER_DLSS_MODE sets the scene's size");
         }
-        let (w, h) = native_1440p::prepare(&mut prepared, render_1080p && upscaler.is_none())
+        let (w, h) = native_1440p::prepare(&mut prepared, render_1080p && upscaler.is_none(), series_s)
             .map_err(|e| if build.is_some() { e } else { e.context(changed_copy(exe)) })?;
         // The display mode reported to the title stays the 3840x2160 default
         // (`dxgi::display_size`), as on Series S: the output is 1440p from the
@@ -505,14 +506,14 @@ pub fn run(
                     native_1440p::height(),
                     mode.name()
                 );
-                cfg.cache_subdir(&format!("images/native-{}x{}-upscaler-{}-sdr", native_1440p::width(), native_1440p::height(), mode.name()))?
+                cfg.cache_subdir(&format!("images/native-{}x{}-upscaler-{}-sdr{}", native_1440p::width(), native_1440p::height(), mode.name(), if series_s { "-s" } else { "" }))?
             }
             other => {
                 if let Some((_, Err(e))) = other {
                     println!("upscaling      the title's FidelityFX path was not patched in: {e:#}");
                 }
                 println!("display        {}x{} SDR, scene {w}x{h}", native_1440p::width(), native_1440p::height());
-                cfg.cache_subdir(&format!("images/{}-{}x{}-sdr", if render_1080p { "1080p-to" } else { "native" }, native_1440p::width(), native_1440p::height()))?
+                cfg.cache_subdir(&format!("images/{}-{}x{}-sdr{}", if render_1080p { "1080p-to" } else { "native" }, native_1440p::width(), native_1440p::height(), if series_s { "-s" } else { "" }))?
             }
         }
     } else if let Some(mode) = upscaler {
@@ -702,14 +703,20 @@ pub fn run(
     // generation is on (bound as before otherwise).
     let interposed = darner_hle::modules::fidelityfx::Interpose { inner: &with_dlls };
     show(&exe_name, image.bind_imports(&interposed, policy)?);
-    // Prompts follow the settings only, nothing is detected: keyboard keys
-    // when CONTROLS is KEYBOARD or MOUSE AND KEYBOARD is on, the title's own
-    // Xbox pictures otherwise. (Keys used to be drawn unless
-    // DARNER_PROMPTS said otherwise, so players on a pad saw keys.)
+    // Prompts follow the settings: keyboard keys when CONTROLS is KEYBOARD or
+    // MOUSE AND KEYBOARD is on, PlayStation buttons when CONTROLS is DUALSENSE
+    // or DARNER_PROMPTS is playstation (or auto with a PlayStation pad
+    // connected at the start), the title's own Xbox pictures otherwise. (Keys
+    // used to be drawn unless DARNER_PROMPTS said otherwise, so players on a
+    // pad saw keys.)
     if execute && keyboard_selected() {
-        show_keys_in_prompts(&image, build);
+        redraw_prompts(&image, build, darner_game::prompts::Style::KeyCaps);
+    } else if execute && playstation_selected() {
+        redraw_prompts(&image, build, darner_game::prompts::Style::PlayStation);
     } else if execute {
-        println!("prompts        gamepad pictures: CONTROLS is not KEYBOARD and MOUSE AND KEYBOARD is off");
+        println!(
+            "prompts        gamepad pictures: CONTROLS is not KEYBOARD or DUALSENSE, MOUSE AND KEYBOARD is off and DARNER_PROMPTS is not playstation (or auto with a PlayStation pad connected)"
+        );
     }
     // The known build's graphics heap, for `DARNER_HEAP_TWIN=1` (experimental,
     // off by default): with the switch off, or for another build, nothing
@@ -892,9 +899,33 @@ fn keyboard_selected_by(controls: Option<&str>, mnk: Option<&str>) -> bool {
     controls.is_some_and(|c| c.eq_ignore_ascii_case("keyboard")) || mnk == Some("1")
 }
 
+/// Whether the settings ask for PlayStation prompts, when they do not ask
+/// for keyboard ones: CONTROLS is DUALSENSE (`DARNER_CONTROLS=dualsense`),
+/// or `DARNER_PROMPTS=playstation` (a PlayStation pad through a remapper,
+/// say), or `DARNER_PROMPTS=auto` with a PlayStation pad connected at the
+/// start (the title reads its icon movie once, so a pad connected later
+/// changes nothing until the next start).
+fn playstation_selected() -> bool {
+    let prompts = std::env::var("DARNER_PROMPTS").ok();
+    playstation_selected_by(std::env::var("DARNER_CONTROLS").ok().as_deref(), prompts.as_deref())
+        || prompts.as_deref().is_some_and(|p| p.eq_ignore_ascii_case("auto")) && {
+            let found = darner_hle::modules::gameinput::playstation_pad_present();
+            println!(
+                "prompts        DARNER_PROMPTS=auto: {}",
+                if found { "a PlayStation pad is connected" } else { "no PlayStation pad connected" }
+            );
+            found
+        }
+}
+
+fn playstation_selected_by(controls: Option<&str>, prompts: Option<&str>) -> bool {
+    controls.is_some_and(|c| c.eq_ignore_ascii_case("dualsense"))
+        || prompts.is_some_and(|p| p.eq_ignore_ascii_case("playstation"))
+}
+
 #[cfg(test)]
 mod prompt_choice_tests {
-    use super::keyboard_selected_by;
+    use super::{keyboard_selected_by, playstation_selected_by};
 
     /// Keys only when keyboard is selected; a pad setting or nothing set gives the Xbox pictures.
     #[test]
@@ -906,31 +937,56 @@ mod prompt_choice_tests {
         assert!(!keyboard_selected_by(Some("gamepad"), None));
         assert!(!keyboard_selected_by(Some("dualsense"), Some("0")));
     }
+
+    /// PlayStation buttons with CONTROLS DUALSENSE or DARNER_PROMPTS=playstation; the
+    /// keyboard modes are asked first, so they still give keys.
+    #[test]
+    fn playstation_buttons_with_dualsense_or_when_asked() {
+        assert!(playstation_selected_by(Some("dualsense"), None));
+        assert!(playstation_selected_by(None, Some("playstation")));
+        assert!(playstation_selected_by(Some("gamepad"), Some("PlayStation")));
+        assert!(!playstation_selected_by(None, None));
+        assert!(!playstation_selected_by(Some("gamepad"), None));
+        assert!(!playstation_selected_by(None, Some("gamepad")));
+        assert!(!playstation_selected_by(Some("keyboard"), Some("keys")));
+    }
 }
 
+/// Places the hook that redraws the title's Xbox button pictures in `style`:
+/// key caps or a PlayStation pad's buttons.
 #[cfg(windows)]
-fn show_keys_in_prompts(
+fn redraw_prompts(
     image: &darner_loader::LoadedImage,
     build: Option<&darner_game::KnownBuild>,
+    style: darner_game::prompts::Style,
 ) {
+    use darner_game::prompts::Style;
+    let what = match style {
+        Style::KeyCaps => "keyboard keys",
+        Style::PlayStation => "PlayStation symbols",
+    };
     let Some(build) = build else {
-        println!("prompts        gamepad pictures: keyboard prompts require a known build");
+        println!("prompts        gamepad pictures: {what} require a known build");
         return;
     };
-    if !darner_hle::modules::gameinput::uses_stock_key_prompts() {
-        println!("prompts        gamepad pictures: controller mode or legacy keyboard profile");
-        return;
-    }
-    // The keys `bindings.ini` binds, where it is in use: the prompts drew the stand-in
-    // pad's own keys whatever was bound (codeberg #76). Read once, here: a key bound
-    // while playing shows after the next start.
-    if let Some(keys) = darner_hle::modules::gameinput::prompt_keys() {
-        darner_game::prompts::use_bound_keys(keys);
+    if style == Style::KeyCaps {
+        if !darner_hle::modules::gameinput::uses_stock_key_prompts() {
+            println!("prompts        gamepad pictures: controller mode or legacy keyboard profile");
+            return;
+        }
+        // The keys `bindings.ini` binds, where it is in use: the prompts drew the stand-in
+        // pad's own keys whatever was bound (codeberg #76). Read once, here: a key bound
+        // while playing shows after the next start.
+        if let Some(keys) = darner_hle::modules::gameinput::prompt_keys() {
+            darner_game::prompts::use_bound_keys(keys);
+        }
+        // Letters as the player's keyboard prints them (Z for forward on AZERTY).
+        darner_game::prompts::use_printed_letters(darner_hle::modules::gameinput::printed_letters());
     }
     // SAFETY: the original executable's hash matched this build. The mapped
     // image is bound and no title thread is running yet.
-    match unsafe { darner_game::prompts::hook::install(image, build.key_prompts) } {
-        Ok(()) => println!("prompts        keyboard keys: hook placed"),
+    match unsafe { darner_game::prompts::hook::install(image, build.key_prompts, style) } {
+        Ok(()) => println!("prompts        {what}: hook placed"),
         Err(refused) => println!("prompts        gamepad pictures: {refused}"),
     }
 }

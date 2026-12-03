@@ -290,6 +290,8 @@ pub mod memcalls;
 #[cfg(windows)]
 mod pairmiss;
 #[cfg(windows)]
+pub mod stream_retire;
+#[cfg(windows)]
 mod shadow;
 #[cfg(windows)]
 mod tiles;
@@ -309,6 +311,7 @@ pub mod title_window;
 pub mod upscale_fallback;
 #[cfg(windows)]
 mod sharpen;
+mod stall;
 mod switch;
 mod hot;
 // Also in builds with the `ab` feature alone (A/B in a release build).
@@ -354,6 +357,13 @@ mod root_args;
 
 #[cfg(windows)]
 pub use host::on_failure;
+/// Host HDR display luminance `[min, max, max_full_frame]` in nits when `DARNER_HDR=1`.
+#[cfg(windows)]
+pub use host::hdr_display_info;
+#[cfg(not(windows))]
+pub fn hdr_display_info() -> Option<[f32; 3]> {
+    None
+}
 pub use host::log_defrag_counters;
 
 /// Drops spare D3D12 upload scratch buffers to reclaim Windows committed memory.

@@ -397,6 +397,7 @@ impl Canvas {
         let mut out = vec![0u8; pitch * h];
         // A half float of linear light for each 8-bit value.
         let halves: Vec<u16> = if format == DXGI_FORMAT_R16G16B16A16_FLOAT { (0..=255).map(|c| half(linear(c))).collect() } else { Vec::new() };
+        let mut ten = ten_bit(format);
         for y in 0..h {
             let from = &src[y * w * 4..(y + 1) * w * 4];
             let to = &mut out[y * pitch..y * pitch + w * each];
@@ -405,7 +406,7 @@ impl Canvas {
                 match format {
                     DXGI_FORMAT_B8G8R8A8_UNORM => d.copy_from_slice(&[b, g, r, 0xFF]),
                     DXGI_FORMAT_R8G8B8A8_UNORM => d.copy_from_slice(&[r, g, b, 0xFF]),
-                    DXGI_FORMAT_R10G10B10A2_UNORM => d.copy_from_slice(&(ten(r) | ten(g) << 10 | ten(b) << 20 | 3 << 30).to_le_bytes()),
+                    DXGI_FORMAT_R10G10B10A2_UNORM => d.copy_from_slice(&ten([r, g, b]).to_le_bytes()),
                     _ => {
                         for (i, v) in [halves[r as usize], halves[g as usize], halves[b as usize], 0x3C00].into_iter().enumerate() {
                             d[i * 2..i * 2 + 2].copy_from_slice(&v.to_le_bytes());
@@ -455,6 +456,24 @@ fn ten(c: u8) -> u32 {
     u32::from(c) * 1023 / 255
 }
 
+/// The R10G10B10A2 word for a colour on a swap chain of `format`: on an HDR10
+/// output in PQ at paper white (a full code there is 10,000 nits), else the
+/// 8-bit values as 10 bits. Remembers the last colour, as text repeats it.
+fn ten_bit(format: DXGI_FORMAT) -> impl FnMut([u8; 3]) -> u32 {
+    let pq = format == DXGI_FORMAT_R10G10B10A2_UNORM && super::hdr_active();
+    let white = if pq { super::paper_white() } else { 0.0 };
+    let mut last: Option<([u8; 3], u32)> = None;
+    move |rgb| match last {
+        Some((seen, word)) if seen == rgb => word,
+        _ => {
+            let [r, g, b] = rgb;
+            let word = if pq { super::hdr::pq_word(rgb, white) } else { ten(r) | ten(g) << 10 | ten(b) << 20 | 3 << 30 };
+            last = Some((rgb, word));
+            word
+        }
+    }
+}
+
 /// An 8-bit sRGB value as linear light, 0 to 1.
 fn linear(c: u8) -> f32 {
     let c = f32::from(c) / 255.0;
@@ -482,7 +501,7 @@ pub(super) fn encode(format: DXGI_FORMAT, rgb: [u8; 3]) -> Option<Vec<u8>> {
     Some(match format {
         DXGI_FORMAT_R8G8B8A8_UNORM => vec![r, g, b, 0xFF],
         DXGI_FORMAT_B8G8R8A8_UNORM => vec![b, g, r, 0xFF],
-        DXGI_FORMAT_R10G10B10A2_UNORM => (ten(r) | ten(g) << 10 | ten(b) << 20 | 3 << 30).to_le_bytes().to_vec(),
+        DXGI_FORMAT_R10G10B10A2_UNORM => ten_bit(format)([r, g, b]).to_le_bytes().to_vec(),
         DXGI_FORMAT_R16G16B16A16_FLOAT => [linear(r), linear(g), linear(b), 1.0].iter().flat_map(|&v| half(v).to_le_bytes()).collect(),
         _ => return None,
     })

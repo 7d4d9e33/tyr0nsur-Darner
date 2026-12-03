@@ -1650,6 +1650,21 @@ mod window_mapped_default_tests {
         assert_eq!(window_mapped_default(false, false, true), 4096);
         assert_eq!(window_mapped_default(false, false, false), 0);
     }
+
+    #[test]
+    fn bar_percent_and_shared_pressure_behave_as_expected() {
+        // Explicit DARNER_WINDOWS_BAR_PERCENT overrides the 80% / queue_line clamp.
+        assert!(super::window_mapped_fits_budget([1000, 880, 1000, 300], 10, 780, Some(90)));
+        assert!(!super::window_mapped_fits_budget([1000, 900, 1000, 300], 10, 780, Some(90)));
+        // Unset: 80% / queue_line normally, relaxing to 90% when shared >= 70%.
+        assert!(!super::window_mapped_fits_budget([1000, 850, 1000, 500], 0, 900, None));
+        assert!(super::window_mapped_fits_budget([1000, 850, 1000, 750], 0, 900, None));
+        // Shared pressure idle eviction thresholds.
+        assert_eq!(super::shared_pressure_idle_ms(Some([1000, 500, 1000, 650])), None);
+        assert_eq!(super::shared_pressure_idle_ms(Some([1000, 500, 1000, 720])), Some(5_000));
+        assert_eq!(super::shared_pressure_idle_ms(Some([1000, 500, 1000, 820])), Some(2_000));
+        assert_eq!(super::shared_pressure_idle_ms(Some([1000, 500, 1000, 900])), Some(500));
+    }
 }
 
 /// Bytes alive of windows in card memory the CPU maps.
@@ -1662,11 +1677,62 @@ static WINDOW_MAPPED_BYTES: AtomicU64 = AtomicU64::new(0);
 /// window in the PC's memory and its shaders read them across the bus, the
 /// frame's largest cost there (60 ms of the card a frame at 640x360). With
 /// the textures' line lowered, a line above it gives the windows that room.
-fn window_mapped_percent() -> u64 {
-    static P: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+/// Explicit `DARNER_WINDOWS_BAR_PERCENT` (50 to 97), if set.
+fn window_mapped_percent_explicit() -> Option<u64> {
+    static P: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
     *P.get_or_init(|| {
-        std::env::var("DARNER_WINDOWS_BAR_PERCENT").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(80).clamp(50, 97)
+        std::env::var("DARNER_WINDOWS_BAR_PERCENT")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map(|p| p.clamp(50, 97))
     })
+}
+
+/// Whether a new BAR window of `size` fits inside the local VRAM cap.
+/// When `DARNER_WINDOWS_BAR_PERCENT` is explicitly set, honor it directly so
+/// an 8 GB card can place BAR windows above the texture park's line instead of
+/// reading them across PCIe. Otherwise keep the 80% / `room_line` cap,
+/// relaxing to 90% when shared GPU memory is >= 70% full on 16 GB hosts.
+fn window_mapped_fits_budget(video: [u64; 4], size: u64, queue_line: u64, explicit_pct: Option<u64>) -> bool {
+    let [budget, used, shared_budget, shared_used] = video;
+    if budget == 0 {
+        return true;
+    }
+    let limit = if let Some(pct) = explicit_pct {
+        budget / 100 * pct
+    } else if shared_budget > 0 && shared_used >= shared_budget / 10 * 7 {
+        budget / 100 * 90
+    } else {
+        card_copy_line(budget, 80, queue_line)
+    };
+    used.saturating_add(size) <= limit
+}
+
+/// `DARNER_SHARED_PRESSURE=1` (off, #122): with the PC's memory shared with the card 70 %
+/// full or more, card windows may take up to 90 % of the card (not 80 %), and idle windows
+/// are let go sooner ([`shared_pressure_idle_ms`]). Measured only with an explicit
+/// `DARNER_WINDOWS_BAR_PERCENT`, not as a default.
+fn shared_pressure() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("DARNER_SHARED_PRESSURE").is_some_and(|v| v == "1"))
+}
+
+/// Tightens loose-window idle eviction as DXGI shared GPU memory fills on
+/// 16 GB hosts (5 s at >= 70%, 2 s at >= 80%, 500 ms at >= 88%).
+fn shared_pressure_idle_ms(video: Option<[u64; 4]>) -> Option<u64> {
+    let [_, _, shared_budget, shared_used] = video?;
+    if shared_budget == 0 {
+        return None;
+    }
+    if shared_used >= shared_budget / 100 * 88 {
+        Some(500)
+    } else if shared_used >= shared_budget / 100 * 80 {
+        Some(2_000)
+    } else if shared_used >= shared_budget / 100 * 70 {
+        Some(5_000)
+    } else {
+        None
+    }
 }
 
 /// A buffer for a window of `size` bytes in card memory the CPU maps, if it is
@@ -1681,9 +1747,9 @@ fn window_mapped_for(size: u64) -> Option<(ID3D12Resource, *mut u8)> {
     if !host.mapped_card_memory() {
         return None;
     }
-    // (and not past the texture queue's line, as other copies: [`card_copy_line`])
-    if let Some([budget, used, ..]) = host.video_memory()
-        && used + size > card_copy_line(budget, 80, crate::resource::room_line(budget)).min(budget / 100 * window_mapped_percent())
+    // (The shared-memory relaxing only with `DARNER_SHARED_PRESSURE=1`.)
+    if let Some(video) = host.video_memory().map(|[b, u, sb, su]| if shared_pressure() { [b, u, sb, su] } else { [b, u, 0, 0] })
+        && !window_mapped_fits_budget(video, size, crate::resource::room_line(video[0]), window_mapped_percent_explicit())
     {
         return None;
     }
@@ -7696,7 +7762,12 @@ pub(crate) fn let_go_idle() {
         }
         // (Measured on the sweep's thread, `crate::host::sweeper`.)
         let held = std::time::Instant::now();
-        let idle_ms = crate::host::ram_idle_ms(crate::host::available_physical_ram());
+        let mut idle_ms = crate::host::ram_idle_ms(crate::host::available_physical_ram());
+        if shared_pressure()
+            && let Some(shared_ms) = shared_pressure_idle_ms(host().and_then(|h| h.video_memory()))
+        {
+            idle_ms = idle_ms.min(shared_ms);
+        }
         let card_ms = card_windows_idle_ms();
         let idle: Vec<(u64, u64)> = map
             .iter()
@@ -11604,6 +11675,9 @@ struct Buffers {
     /// Live registration count per buffer size, keeping `max_size()` exact
     /// in O(log n) across inserts, in-place replacements, and removals.
     sizes: BTreeMap<u64, usize>,
+    /// The map's keys and ends for [`Buffers::find`], made at the first ask
+    /// after a buffer came, went or changed its length.
+    index: std::sync::OnceLock<BufferIndex>,
 }
 
 impl Buffers {
@@ -11611,11 +11685,26 @@ impl Buffers {
         Self {
             map: BTreeMap::new(),
             sizes: BTreeMap::new(),
+            index: std::sync::OnceLock::new(),
         }
     }
 
     fn max_size(&self) -> u64 {
         self.sizes.keys().next_back().copied().unwrap_or(0)
+    }
+
+    /// The innermost buffer holding `[address, end)`, as [`find_buffer`]
+    /// finds it: by the index ([`BufferIndex`]) unless that is switched off.
+    fn find(&self, address: u64, end: u64) -> Option<(u64, usize)> {
+        if !find_index() {
+            return find_buffer(&self.map, self.max_size(), address, end);
+        }
+        // (No buffer is long enough to hold a range from below this.)
+        let lowest = end.saturating_sub(self.max_size());
+        if lowest > address {
+            return None;
+        }
+        self.index.get_or_init(|| BufferIndex::of(&self.map)).find(address, end).filter(|key| key.0 >= lowest)
     }
 
     #[cfg(test)]
@@ -11639,11 +11728,13 @@ impl Buffers {
             self.decrement_size(old_len);
         }
         *self.sizes.entry(len).or_insert(0) += 1;
+        self.index = std::sync::OnceLock::new();
     }
 
     fn remove(&mut self, resource: usize, start: u64) -> Option<Entry> {
         let removed = self.map.remove(&(start, resource))?;
         self.decrement_size(removed.end - start);
+        self.index = std::sync::OnceLock::new();
         Some(removed)
     }
 
@@ -11672,6 +11763,74 @@ fn find_buffer(
         .rev()
         .find(|(_, e)| e.end >= end)
         .map(|(k, _)| *k)
+}
+
+/// Whether [`Buffers::find`] goes by the buffers' index ([`BufferIndex`];
+/// `DARNER_FIND_INDEX=0`: the map is walked, as before).
+fn find_index() -> bool {
+    crate::toggled!("DARNER_FIND_INDEX")
+}
+
+/// The buffers in the map's order with a tree of their ends over them, so
+/// that "the last buffer beginning at or below an address that ends at or
+/// after an end" is a dozen steps however many buffers lie in between.
+///
+/// [`find_buffer`] walks the map down from the address until a buffer holds
+/// the range. Buffers nest (the title's big buffers with hundreds of small
+/// ones inside), and a range outside every buffer (a third of the asks: they
+/// are answered by a window) holds nowhere, so the walk went on to the bound
+/// the longest buffer sets: 272 entries a search on average with 3,860
+/// buffers, 56 million searches of 99 million asks in one run, a tenth of
+/// the time of the threads that translate lists.
+struct BufferIndex {
+    /// The map's keys, in its order.
+    keys: Vec<(u64, usize)>,
+    /// Leaves from `size` on: each buffer's end, by its place in `keys`
+    /// (0 past the last); above them the greater of the two below.
+    ends: Vec<u64>,
+    /// The leaves' count: a power of two, at least one.
+    size: usize,
+}
+
+impl BufferIndex {
+    fn of(map: &BTreeMap<(u64, usize), Entry>) -> Self {
+        let size = map.len().next_power_of_two().max(1);
+        let mut ends = vec![0u64; 2 * size];
+        let mut keys = Vec::with_capacity(map.len());
+        for (at, (key, entry)) in map.iter().enumerate() {
+            keys.push(*key);
+            ends[size + at] = entry.end;
+        }
+        for node in (1..size).rev() {
+            ends[node] = ends[2 * node].max(ends[2 * node + 1]);
+        }
+        Self { keys, ends, size }
+    }
+
+    /// The last buffer in the map's order that begins at or below `address`
+    /// and ends at or after `end` (`end` is above 0).
+    fn find(&self, address: u64, end: u64) -> Option<(u64, usize)> {
+        let below = self.keys.partition_point(|key| *key <= (address, usize::MAX));
+        let mut node = self.size + below.checked_sub(1)?;
+        if self.ends[node] < end {
+            // Up, until what lies to the left of the way come holds one.
+            loop {
+                if node == 1 {
+                    return None;
+                }
+                if node & 1 == 1 && self.ends[node - 1] >= end {
+                    node -= 1;
+                    break;
+                }
+                node >>= 1;
+            }
+            // Down to the last of them.
+            while node < self.size {
+                node = if self.ends[2 * node + 1] >= end { 2 * node + 1 } else { 2 * node };
+            }
+        }
+        self.keys.get(node - self.size).copied()
+    }
 }
 
 /// Title buffers by (start address, resource), with their copy once made.
@@ -11759,6 +11918,30 @@ pub(crate) fn register_with_flags(resource: usize, start: u64, len: u64, allow_u
     buffers().insert_with_flags(resource, start, len, allow_uav);
 }
 
+/// Give a test a real upload resource as the parent found by buffer views.
+#[cfg(test)]
+pub(crate) fn with_read_only_parent(host: &crate::host::Host, start: u64, len: u64, test: impl FnOnce()) {
+    let (buffer, data) = host.upload_buffer_own(len).unwrap();
+    // SAFETY: the upload buffer is live.
+    let gpu = unsafe { buffer.GetGPUVirtualAddress() };
+    let shadow = Arc::new(Shadow::new(buffer, data, gpu, start, len));
+    let key = (start, usize::MAX);
+    {
+        let mut buffers = buffers();
+        assert!(!buffers.map.contains_key(&key));
+        buffers.insert(key.1, key.0, len);
+        buffers.map.get_mut(&key).unwrap().shadow = Some(shadow);
+    }
+    struct Remove((u64, usize));
+    impl Drop for Remove {
+        fn drop(&mut self) {
+            buffers().remove(self.0.1, self.0.0);
+        }
+    }
+    let _remove = Remove(key);
+    test();
+}
+
 /// The title released it; lists that still hold its copy keep it alive.
 pub(crate) fn unregister(resource: usize, start: u64) {
     buffers().remove(resource, start);
@@ -11769,7 +11952,7 @@ pub(crate) fn unregister(resource: usize, start: u64) {
 pub(crate) fn extent(address: u64) -> Option<(u64, u64)> {
     let end = address.checked_add(1)?;
     let state = buffers_read();
-    let key = find_buffer(&state.map, state.max_size(), address, end)?;
+    let key = state.find(address, end)?;
     let entry = state.map.get(&key)?;
     Some((key.0, entry.end - key.0))
 }
@@ -11914,7 +12097,7 @@ fn take_longer() -> bool {
 pub(crate) fn peek(address: u64, len: u64) -> Option<Arc<Shadow>> {
     let end = address.checked_add(len.max(1))?;
     let state = buffers_read();
-    let key = find_buffer(&state.map, state.max_size(), address, end)?;
+    let key = state.find(address, end)?;
     state.map.get(&key)?.shadow.clone()
 }
 
@@ -12080,7 +12263,7 @@ fn lookup_buffer(address: u64, len: u64) -> BufferHit {
     };
     {
         let state = buffers_read();
-        match find_buffer(&state.map, state.max_size(), address, end).and_then(|k| state.map.get(&k)) {
+        match state.find(address, end).and_then(|k| state.map.get(&k)) {
             // The copy is made already (nearly always).
             Some(Entry { shadow: Some(shadow), .. }) => {
                 if quick {
@@ -12096,7 +12279,7 @@ fn lookup_buffer(address: u64, len: u64) -> BufferHit {
         }
     }
     let mut state = buffers();
-    let Some(key) = find_buffer(&state.map, state.max_size(), address, end) else {
+    let Some(key) = state.find(address, end) else {
         return BufferHit::Miss;
     };
     let Some(entry) = state.map.get_mut(&key) else {
@@ -12546,7 +12729,7 @@ fn longest_tail(windows: impl Iterator<Item = (u64, u64)>, address: u64, end: u6
 pub(crate) fn in_buffer(address: u64, len: u64) -> Option<(u64, u64)> {
     let end = address.checked_add(len)?;
     let state = buffers_read();
-    let key = find_buffer(&state.map, state.max_size(), address, end)?;
+    let key = state.find(address, end)?;
     let entry = state.map.get(&key)?;
     Some((key.0, entry.end - key.0))
 }
@@ -14719,6 +14902,56 @@ mod buffer_lookup_tests {
             unregister(outer_id + 1 + i, base + (i as u64) * 256);
         }
         assert_eq!(slot::<extern "system" fn(This) -> u32>(outer_res, 0x10)(outer_res), 0);
+    }
+
+    /// [`Buffers::find`] by the index answers as the walk does: buffers
+    /// inside buffers, buffers sharing a start, ranges outside every buffer
+    /// and across a buffer's end, an empty map, and after buffers went, came
+    /// and changed their length.
+    #[test]
+    fn the_index_finds_what_the_walk_finds() {
+        let mut state = Buffers::new();
+        assert_eq!(state.find(0x1000, 0x1040), None);
+        let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let base = 0x7d00_0000_0000_u64;
+        let mut live: Vec<(usize, u64)> = Vec::new();
+        let mut held = 0;
+        for round in 0..40 {
+            for _ in 0..60 {
+                let id = 1 + (next() % 50) as usize;
+                let start = base + (next() % 4096) * 64;
+                let len = match next() % 8 {
+                    0 => 64 << 10,
+                    1 => 4 << 10,
+                    _ => 64 + (next() % 8) * 64,
+                };
+                state.insert(id, start, len);
+                live.push((id, start));
+            }
+            for _ in 0..(round % 3) * 20 {
+                let (id, start) = live.swap_remove((next() % live.len() as u64) as usize);
+                state.remove(id, start);
+            }
+            for _ in 0..2000 {
+                let address = base - 512 + next() % (4096 * 64 + (80 << 10));
+                let end = address + 1 + next() % 300;
+                let found = state.find(address, end);
+                assert_eq!(
+                    found,
+                    find_buffer(&state.map, state.max_size(), address, end),
+                    "round {round}: {address:#x}..{end:#x}"
+                );
+                held += usize::from(found.is_some());
+            }
+        }
+        // Both kinds of answer were asked for, thousands of times each.
+        assert!(held > 8_000 && 40 * 2000 - held > 2_000, "{held}");
     }
 
     #[test]

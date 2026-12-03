@@ -241,7 +241,16 @@ const SETTINGS: &[(&str, &str)] = &[
     // barrier, so they translate instead of being dropped: their absence left reflections
     // smeared and ghosting (#74, #41). City flights 2026-12-02: 15.22/14.31 fps against 15.29, no
     // deaths, recordings clean (no garbage on glass or cars). Part of the shader cache key.
-    ("DARNER_EXACT64", "1"),
+    // The SSR pre-pass (34992f2b65a789a5) is left out: folded, it washed out the phone's screen and
+    // glass (#267, the reporter's per-hash runs: the two resolves alone look right, it alone does
+    // not). `--set DARNER_EXACT64=1` folds all three again.
+    ("DARNER_EXACT64", "71883e40620a567a+7168dd781ca7efb9"),
+    // While DLSS loads, NGX and CUDA reserve 36,864 MB and 20,480 MB at fixed addresses inside the
+    // title's window [4 GiB, 128 GiB); on many PCs the title's 6.5 GB heap then found no room and a
+    // 2.4 GB reservation after it was refused, and the title ended at start (#238, #291, a Fluxer
+    // report: largest free run 6,143 MB, then 1,863 MB). The window held whole for the load sends
+    // those reservations elsewhere. Flights 2026-12-02: 4 runs, no "no room at first", picture clean.
+    ("DARNER_DLSS_WINDOW_HOLD", "1"),
 ];
 
 /// Settings a start keeps from its surroundings; every other
@@ -346,6 +355,7 @@ const KEPT: &[&str] = &[
     "DARNER_MENU_MOUSE",
     "DARNER_VEHICLE_AUTO_CENTER",
     "DARNER_PROMPTS",
+    "DARNER_VIEW_START_REMAINDER",
 ];
 
 /// A `DARNER_...` variable (in any case, as Windows reads the names) that is not a kept path.
@@ -844,6 +854,7 @@ const SAFE_START_LEAVES_OUT: &[&str] = &[
     "DARNER_VRAM_BUDGET_MB",
     "DARNER_TEXTURE_QUALITY",
     "DARNER_FULLSCREEN",
+    "DARNER_HDR",
 ];
 
 /// Whether a Shift key is held as the program starts.

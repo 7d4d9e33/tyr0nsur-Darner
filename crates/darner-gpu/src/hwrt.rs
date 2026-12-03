@@ -207,6 +207,14 @@ pub(crate) enum OwnedGeometry {
         index_buffer: u64,
         vertex_buffer: u64,
         vertex_stride: u64,
+        /// The transform's 12 floats as the title left them when it recorded
+        /// the build, and the frame it did: a build deferred to a later frame
+        /// (the budget) takes these, the title having used that memory for
+        /// something else since (63 of 690 deferred builds read garbage there,
+        /// 2e18 and up: kilometre-wide triangles that shadowed and mirrored
+        /// what is not there; none of 217 built at once).
+        tx_copy: Option<[u32; 12]>,
+        asked: u64,
     },
     Aabbs {
         flags: u32,
@@ -232,6 +240,41 @@ pub(crate) struct OwnedBuild {
 pub(crate) enum HwRtOp {
     Build(Vec<OwnedBuild>),
     Copy { dest: u64, src: u64, mode: u32 },
+}
+
+/// `DARNER_HW_RT_TX_COPY` (on unless `0`): deferred builds take the
+/// transforms recorded with them ([`OwnedGeometry::Triangles::tx_copy`]).
+fn tx_copy_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| !std::env::var_os("DARNER_HW_RT_TX_COPY").is_some_and(|v| v == "0"))
+}
+
+/// `DARNER_HW_RT_BLAS=0` (a test, #31): no BLAS is built or refitted on the
+/// card. The inputs are still sanitised and size answers still written, so
+/// every TLAS is built with all its instances masked (a BLAS never shown).
+/// Tells the BLAS builds apart from the TLAS builds in a device loss.
+fn blas_builds_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("DARNER_HW_RT_BLAS").is_none_or(|v| v != "0");
+        if !on {
+            tracing::warn!("hardware RT: no BLAS is built on the card (DARNER_HW_RT_BLAS=0); every instance is masked, RT shows nothing");
+        }
+        on
+    })
+}
+
+/// `DARNER_HW_RT_TLAS_INSTANCES=0` (a test, #31): every TLAS is built empty,
+/// with no instance remap before it; BLASes are built as usual.
+fn tlas_instances_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("DARNER_HW_RT_TLAS_INSTANCES").is_none_or(|v| v != "0");
+        if !on {
+            tracing::warn!("hardware RT: every TLAS is built with no instances (DARNER_HW_RT_TLAS_INSTANCES=0); RT shows nothing");
+        }
+        on
+    })
 }
 
 /// Converts a slice of `XboxGeometryDesc` (array or array-of-pointers) into
@@ -264,6 +307,8 @@ unsafe fn read_geometries(inputs: &XboxBuildInputs) -> Vec<OwnedGeometry> {
                     index_buffer: 0,
                     vertex_buffer: 0,
                     vertex_stride: 0,
+                    tx_copy: None,
+                    asked: 0,
                 });
                 continue;
             }
@@ -282,6 +327,10 @@ unsafe fn read_geometries(inputs: &XboxBuildInputs) -> Vec<OwnedGeometry> {
             let index_buffer = g.data[3];
             let vertex_buffer = g.data[4];
             let vertex_stride = g.data[5];
+            let tx_copy = (transform3x4 != 0 && title_readable(transform3x4, 48)).then(|| {
+                // SAFETY: `title_readable(transform3x4, 48)` verified.
+                unsafe { (transform3x4 as *const [u32; 12]).read_unaligned() }
+            });
             out.push(OwnedGeometry::Triangles {
                 flags: g.flags & 0x3,
                 transform3x4,
@@ -292,6 +341,8 @@ unsafe fn read_geometries(inputs: &XboxBuildInputs) -> Vec<OwnedGeometry> {
                 index_buffer,
                 vertex_buffer,
                 vertex_stride,
+                tx_copy,
+                asked: crate::frame::current(),
             });
         } else {
             out.push(OwnedGeometry::Aabbs {
@@ -2888,6 +2939,16 @@ impl HwRtManager {
             Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
             ..Default::default()
         };
+        if !blas_builds_on() {
+            // Not built, not shown: only the size answers the title waits for.
+            for r in wave.drain(..) {
+                let sizes: Vec<(u64, u32)> = r.postbuild.iter().copied().filter(|&(_, t)| t == 0 || t == 3).collect();
+                if !sizes.is_empty() {
+                    self.emit_postbuild(list, list4, r.dest_as.gpu_va, r.dest_as.size, &sizes);
+                }
+            }
+            return;
+        }
 
         for r in wave.iter() {
             list.keep(&r.dest_as.buffer);
@@ -3546,6 +3607,8 @@ impl HwRtManager {
             index_buffer,
             vertex_buffer,
             vertex_stride,
+            tx_copy,
+            asked,
         } = *g
         else {
             return None;
@@ -3791,7 +3854,18 @@ impl HwRtManager {
             (vfmt, host_vb, vstride) = (DXGI_FORMAT_R32G32B32_FLOAT, dst, 12);
         }
 
-        let host_tx = if transform3x4 != 0 {
+        // A build deferred past the frame the title recorded it in takes the
+        // transform as it was then ([`OwnedGeometry::Triangles::tx_copy`]);
+        // `DARNER_HW_RT_TX_COPY=0`: the title's memory at build time, as before.
+        let deferred_tx = (tx_copy_on() && crate::frame::current() != asked).then_some(tx_copy).flatten();
+        let host_tx = if let Some(words) = deferred_tx {
+            let tx_off = align_stage(stage);
+            for w in words {
+                stage.extend_from_slice(&w.to_le_bytes());
+            }
+            staged |= 4;
+            tx_off
+        } else if transform3x4 != 0 {
             if let Some(sh) = crate::shadow::find(transform3x4, 48) {
                 sh.refresh(list, transform3x4, 48);
                 list.keep(&sh.buffer);
@@ -3870,7 +3944,7 @@ impl HwRtManager {
             let n = b.num_descs;
             let mut host_inst_va = 0u64;
             let mut dst_inst_used: Option<ID3D12Resource> = None;
-            if n > 0 && b.instance_descs_va != 0 {
+            if n > 0 && b.instance_descs_va != 0 && tlas_instances_on() {
                 let ibytes = u64::from(n) * 64;
                 let Some(src_shadow) = crate::shadow::find(b.instance_descs_va, ibytes) else {
                     tracing::warn!(
@@ -4514,6 +4588,22 @@ pub fn build_single(
 }
 
 /// `XboxBvhBuilder::RehydrateRaytracingAccelerationStructureBatched2X` (and `BatchedX`).
+/// Whether the title's rehydrated (console-built, static) BLASes are built
+/// (`DARNER_HW_RT_REHYDRATE=0`: left out, their instances masked, so static
+/// geometry is missing from ray-traced reflections and shadows). A test: a
+/// 4090 hung within 1-2 min with hardware RT in four runs, frame generation
+/// and BLAS refits off too, each time right after rehydrates and TLAS builds.
+fn rehydrate_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("DARNER_HW_RT_REHYDRATE").is_none_or(|v| v != "0");
+        if !on {
+            tracing::warn!("hardware RT: the title's rehydrated BLASes are left out (DARNER_HW_RT_REHYDRATE=0); static geometry is missing from RT");
+        }
+        on
+    })
+}
+
 pub fn rehydrate_batched2(
     list: This,
     num_descs: u32,
@@ -4524,6 +4614,11 @@ pub fn rehydrate_batched2(
         return E_INVALIDARG;
     }
     if num_descs == 0 {
+        return S_OK;
+    }
+    if !rehydrate_on() {
+        // Never built: the TLAS masks their instances (a BLAS not in the map).
+        STATS[3].fetch_add(u64::from(num_descs), Ordering::Relaxed);
         return S_OK;
     }
     let mut builds = Vec::with_capacity(num_descs as usize);

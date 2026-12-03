@@ -1054,10 +1054,14 @@ pub(crate) fn pipeline(
     MAKE_US.fetch_add(began.elapsed().as_micros() as u64, Ordering::Relaxed);
     crate::host::trail(|| {
         let label = LABEL.with(|l| l.borrow().clone());
-        format!(
-            "pipeline library: made {label} in {:.1} ms (the library did not load it: {refused})",
-            began.elapsed().as_secs_f64() * 1e3
-        )
+        // E_INVALIDARG is how a library answers for a name it does not hold: a pipeline not
+        // stored yet, not a fault (it read as one in #297's removal report).
+        let why = if refused.code() == windows::Win32::Foundation::E_INVALIDARG {
+            "not in the library yet".to_owned()
+        } else {
+            format!("the library did not load it: {refused}")
+        };
+        format!("pipeline library: made {label} in {:.1} ms ({why})", began.elapsed().as_secs_f64() * 1e3)
     });
     note_live(&wide, &pso);
     let _all = one_call();

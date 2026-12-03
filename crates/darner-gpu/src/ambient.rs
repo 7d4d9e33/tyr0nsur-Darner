@@ -232,6 +232,22 @@ fn band_now() -> Option<Band> {
 
 /// The multiples of the estimate the title's leftover light is kept
 /// between ([`bounds_of`]).
+/// `DARNER_AMBIENT_HOLD=<share>` (0 to 0.9; unset or 0: off): how much of a
+/// point's light comes from the room's slow mean instead of what is on screen
+/// now (0.2 without it), with the mean falling four times slower than it
+/// rises. For rooms that go dark when their lamp leaves the view (#305).
+fn hold() -> f32 {
+    static HOLD: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *HOLD.get_or_init(|| {
+        let share = std::env::var("DARNER_AMBIENT_HOLD").ok().and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or(0.0);
+        let share = if share.is_finite() { share.clamp(0.0, 0.9) } else { 0.0 };
+        if share > 0.0 {
+            tracing::info!(share, "the stand-in holds the room's light (DARNER_AMBIENT_HOLD)");
+        }
+        share
+    })
+}
+
 fn bounds() -> (f32, f32) {
     match band_now() {
         Some(band) => bounds_of(Some(band), crate::pipeline::rays_found()),
@@ -353,6 +369,13 @@ RWStructuredBuffer<float4> cells : register(u1);
 // Three a point: red, green and blue, each a mean and a direction.
 RWStructuredBuffer<float4> points : register(u2);
 static const float3 LUMA = float3(0.2126, 0.7152, 0.0722);
+// `DARNER_AMBIENT_HOLD` (#305): the slow mean's share of a point's light (0:
+// the old 0.2), and the mean falls four times slower than it rises, so a lamp
+// leaving the view no longer darkens the room at once.
+#ifndef HOLD
+#define HOLD 0.0
+#endif
+static const float MEAN_SHARE = HOLD > 0.0 ? HOLD : 0.2;
 
 // The point seen at a texel, in metres from the eye (x right, y up, z away).
 float3 seen(int2 p, float2 size) {
@@ -389,7 +412,8 @@ void mean() {
     for (uint i = 0; i < CELLS; i++) sum += cells[i].rgb;
     float4 was = cells[CELLS];
     float3 now = sum / CELLS;
-    cells[CELLS] = float4(was.a > 0.0 ? lerp(was.rgb, now, follow) : now, 1.0);
+    float rate = HOLD > 0.0 && dot(now, LUMA) < dot(was.rgb, LUMA) ? follow * 0.25 : follow;
+    cells[CELLS] = float4(was.a > 0.0 ? lerp(was.rgb, now, rate) : now, 1.0);
 }
 #endif
 
@@ -504,7 +528,7 @@ void reflect_light(uint3 at : SV_DispatchThreadID) {
     // for an even spread of directions, a little less for a smooth image.
     float3 found = all + 2.0 * float3(dot(sr.xyz, ray), dot(sg.xyz, ray), dot(sb.xyz, ray)) / sum;
     found = clamp(found, 0.1 * all, 3.0 * all);
-    found = lerp(found, cells[CELLS].rgb, 0.2) * level;
+    found = lerp(found, cells[CELLS].rgb, MEAN_SHARE) * level;
     found = any(isnan(found)) || any(isinf(found)) ? 0.0 : max(found, 0.0);
     float3 was = reflected[at.xy];
     was = any(isnan(was)) || any(isinf(was)) ? 0.0 : max(was, 0.0);
@@ -615,7 +639,7 @@ void raise(uint3 at : SV_DispatchThreadID) {
     float3 all = float3(sr.w, sg.w, sb.w) / sum;
     found = all + 1.2 * float3(dot(sr.xyz, n), dot(sg.xyz, n), dot(sb.xyz, n)) / sum;
     found = clamp(found, 0.2 * all, 2.5 * all);
-    found = lerp(found, cells[CELLS].rgb, 0.2) * level * open;
+    found = lerp(found, cells[CELLS].rgb, MEAN_SHARE) * level * open;
     found = (isnan(found) || isinf(found)) ? 0.0 : max(found, 0.0);
     float3 was = unpack(light[p]);
     was = (isnan(was) || isinf(was)) ? 0.0 : max(was, 0.0);
@@ -694,7 +718,7 @@ unsafe impl Sync for Pass {}
 fn make(device: &ID3D12Device, buffer: impl Fn(u64) -> Option<ID3D12Resource>) -> windows::core::Result<Pass> {
     let mut root: Option<ID3D12RootSignature> = None;
     let mut pipeline = |part: &str, entry| -> windows::core::Result<ID3D12PipelineState> {
-        let code = crate::host::compile(&format!("#define {part}\n{SOURCE}"), entry, s!("cs_5_1"))?;
+        let code = crate::host::compile(&format!("#define {part}\n#define HOLD {:?}\n{SOURCE}", hold()), entry, s!("cs_5_1"))?;
         // SAFETY: the root signature is inside the shader; plain creations.
         unsafe {
             if root.is_none() {

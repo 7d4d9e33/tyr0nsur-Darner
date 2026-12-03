@@ -107,7 +107,7 @@
 //! | pipe_queued | count | host pipelines queued and not made yet | `pipeline::making()` |
 //! | pipe_made, pipe_made_ms | count, ms, Δ | host pipelines created (counted before create when there is no library, whose time is then not added); the ms are from the library lookup to the pipeline made, the waits for the library's locks and turns and a failed load included: not the driver's compile time alone | `library::MADE`, `MAKE_US` |
 //! | pipe_loaded, pipe_loaded_ms | count, ms, Δ | host pipelines loaded from the pipeline library; the ms from the lookup to the load done, the library's lock waits included | `library::LOADED`, `LOAD_US` |
-//! | pipe_wait_ms, pipe_waits_without_pipeline | ms, count, Δ | phase 2, empty | (reserved) |
+//! | pipe_wait_ms, pipe_waits_without_pipeline | ms, count, Δ | sum of completed pipeline waits across draw and dispatch threads, including inline compute creation, and the number that finished without a usable pipeline; overlapping waits count on both threads | `pipeline::make` |
 //! | compile_put_off | count, Δ | driver compiles refused for the PC's memory (their draws drop until made later) | `memguard::refused_all()` |
 //! | shader_misses, shader_hits | count, Δ | shader translations not found / found in the cache (misses counted only with a cache dir) | `shader_cache::counts()` |
 //! | tex_pass_ms, tex_passes | ms, count, Δ | the bindless texture pass (textures picked by index) on title recording threads, from entry to its end; passes that returned early are not timed | `draw.rs` `TEX_PASS` |
@@ -327,14 +327,12 @@ columns! {
 /// Columns in the header now and written empty until the record's second
 /// phase fills them. (Named for the tests and the table until then.)
 #[cfg_attr(not(test), allow(dead_code))]
-pub(crate) const PHASE_TWO: [C; 13] = [
+pub(crate) const PHASE_TWO: [C; 11] = [
     C::DropNotMade,
     C::DropRefused,
     C::DropLeftOut,
     C::DropBind,
     C::DropOther,
-    C::PipeWaitMs,
-    C::PipeWaitsWithoutPipeline,
     C::TexHeldRoom,
     C::TexHeldRoomMb,
     C::TexPassCut,
@@ -672,6 +670,31 @@ pub(crate) fn on() -> bool {
     RUNNING.load(Ordering::Relaxed)
 }
 
+pub(crate) struct PipelineWaits {
+    waited_us: AtomicU64,
+    without_pipeline: AtomicU64,
+}
+
+impl PipelineWaits {
+    const fn new() -> Self {
+        Self { waited_us: AtomicU64::new(0), without_pipeline: AtomicU64::new(0) }
+    }
+
+    pub(crate) fn record(&self, waited: Duration, ready: bool) {
+        self.waited_us.fetch_add(waited.as_micros() as u64, Ordering::Relaxed);
+        if !ready {
+            self.without_pipeline.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    pub(crate) fn set_totals(&self, row: &mut Row) {
+        row.set(C::PipeWaitMs, self.waited_us.load(Ordering::Relaxed));
+        row.set(C::PipeWaitsWithoutPipeline, self.without_pipeline.load(Ordering::Relaxed));
+    }
+}
+
+pub(crate) static PIPELINE_WAITS: PipelineWaits = PipelineWaits::new();
+
 /// Title Presents as the rows count them: entries, the intervals between
 /// consecutive entries, and the time inside, all monotonic.
 pub(crate) struct TitleClock {
@@ -787,6 +810,27 @@ mod tests {
         assert_eq!(COLUMNS[C::EventsLost as usize].0, "events_lost");
         assert_eq!(COLUMNS[C::TagSeq as usize].0, "tag_seq");
         assert_eq!(COLUMNS.len(), C::EventsLost as usize + 1);
+    }
+
+    #[test]
+    fn pipeline_waits_add_to_the_interval_where_they_complete() {
+        let waits = PipelineWaits::new();
+        let mut previous = Row::EMPTY;
+        waits.set_totals(&mut previous);
+
+        waits.record(Duration::from_micros(1_250), true);
+        waits.record(Duration::from_micros(2_000), false);
+        let mut row = Row::EMPTY;
+        waits.set_totals(&mut row);
+        deltas(&mut row, &mut previous);
+        assert_eq!(row.get(C::PipeWaitMs), Some(3_250));
+        assert_eq!(row.get(C::PipeWaitsWithoutPipeline), Some(1));
+
+        let mut next = Row::EMPTY;
+        waits.set_totals(&mut next);
+        deltas(&mut next, &mut previous);
+        assert_eq!(next.get(C::PipeWaitMs), Some(0));
+        assert_eq!(next.get(C::PipeWaitsWithoutPipeline), Some(0));
     }
 
     #[test]

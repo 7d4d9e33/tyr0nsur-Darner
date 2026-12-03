@@ -650,7 +650,10 @@ impl<B: Clone> Pool<B> {
         ripe: Ripe,
         mut make: impl FnMut() -> Option<(B, u64)>,
     ) -> Option<(Piece, B, bool)> {
-        let (i, start) = match self.cut(len, align, now, ripe)? {
+        let mut retired = Vec::new();
+        let found = self.cut(len, align, now, ripe, &mut retired);
+        drop(retired);
+        let (i, start) = match found? {
             Some(found) => found,
             None => {
                 if !self.may_grow(now) {
@@ -675,14 +678,16 @@ impl<B: Clone> Pool<B> {
     }
 
     /// Where a piece of `len` bytes was cut from a block there is: `None`
-    /// if it is never pooled, `Some(None)` if no block has room.
-    fn cut(&mut self, len: u64, align: u64, now: u64, ripe: Ripe) -> Option<Option<(usize, u64)>> {
+    /// if it is never pooled, `Some(None)` if no block has room. The
+    /// caller owns the empty `retired` vector, so it can release the backing
+    /// objects after letting go of the pool lock.
+    fn cut(&mut self, len: u64, align: u64, now: u64, ripe: Ripe, retired: &mut Vec<B>) -> Option<Option<(usize, u64)>> {
         // With blocks made ahead, what would be an allocation of its own (and
         // new when the card first reads it) lies in one of those too.
         if len == 0 || len > if ripe.ahead > 0 { BLOCK } else { BLOCK / 2 } {
             return None;
         }
-        self.rested(now);
+        *retired = self.rested(now);
         let mut found = None;
         if self.best_fits() {
             found = self.best_fit(len, align, ripe);
@@ -779,9 +784,10 @@ impl<B: Clone> Pool<B> {
     }
 
     /// Makes the pieces that rested long enough free, and lets go of empty
-    /// blocks past [`SPARE`].
-    fn rested(&mut self, now: u64) {
-        drop(self.reclaim(now, self.budget.load(Ordering::Relaxed), false));
+    /// blocks past [`SPARE`]. Returns the detached backing objects to be
+    /// dropped with the allocator lock let go.
+    fn rested(&mut self, now: u64) -> Vec<B> {
+        self.reclaim(now, self.budget.load(Ordering::Relaxed), false)
     }
 
     fn reclaim(&mut self, now: u64, limit: usize, sweep: bool) -> Vec<B> {
@@ -1071,7 +1077,48 @@ pub(crate) fn park_card_target() -> u64 {
     // the world loads, taken off as megabytes. It is the same on every card (render targets,
     // copies of title buffers and frame generation came to 2.3 GB at 1440p), so a share of
     // the budget left a 12 GB card too little and a 16 GB card more than it needed.
-    park_target_less_kept(park_target_with(CARD_BUDGET.load(Ordering::Relaxed), limit, given, percent), PARK_LESS.load(Ordering::Relaxed))
+    let less = if PARK_LESS_SETTLED.load(Ordering::Relaxed) { 0 } else { PARK_LESS.load(Ordering::Relaxed) };
+    park_target_less_kept(park_target_with(CARD_BUDGET.load(Ordering::Relaxed), limit, given, percent), less)
+}
+
+/// `DARNER_TEX_PARK_LESS_SETTLE=1` (off, under test): the room `DARNER_TEX_PARK_LESS_MB` takes
+/// off is for what comes onto the card after the textures placed while the world loads (render
+/// targets, copies of title buffers, frame generation). Once that has come, DXGI's figure the
+/// target is weighed against already holds it, and taking it off again stopped a 16 GB card
+/// (budget 12,288 MB, frame generation 4x) at 7.5 GB with 4.5 GB free while 9.1 GB of
+/// textures waited in the PC's shared memory: blur, cars showing late, stalls of 3-5 s.
+fn park_less_settle_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("DARNER_TEX_PARK_LESS_SETTLE").is_some_and(|v| v == "1"))
+}
+
+/// The card's use that is not texture blocks (DXGI's figure less the card's texture blocks)
+/// when first weighed, and whether it has since grown by `DARNER_TEX_PARK_LESS_MB`
+/// ([`park_less_settled`]).
+static PARK_LESS_BASE: AtomicU64 = AtomicU64::new(u64::MAX);
+static PARK_LESS_SETTLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the room taken off has come: the card's other use grew by `less` since `base`.
+pub(crate) fn park_less_settled(base: u64, other: u64, less: u64) -> bool {
+    less != 0 && base != u64::MAX && other >= base.saturating_add(less)
+}
+
+/// Weighs [`park_less_settled`] for a pass that found the card at `used` bytes.
+fn park_less_settle(used: u64) {
+    if !park_less_settle_on() || PARK_LESS_SETTLED.load(Ordering::Relaxed) {
+        return;
+    }
+    let less = PARK_LESS.load(Ordering::Relaxed);
+    let [_, _, card_blocks, _] = park_blocks();
+    let other = used.saturating_sub(card_blocks * BLOCK);
+    let base = PARK_LESS_BASE.fetch_min(other, Ordering::Relaxed).min(other);
+    if park_less_settled(base, other, less) {
+        PARK_LESS_SETTLED.store(true, Ordering::Relaxed);
+        tracing::info!(
+            "texture park: the room kept for what comes after the textures has come ({} MB more on the card besides textures);              the target no longer takes it off (DARNER_TEX_PARK_LESS_SETTLE=1)",
+            (other - base) >> 20
+        );
+    }
 }
 
 /// `DARNER_TEX_PARK_LESS_MB`, in bytes ([`park_card_target`]).
@@ -1145,7 +1192,8 @@ pub(crate) fn park_target_less_kept(target: u64, kept: u64) -> u64 {
 /// The texture pass's word on card blocks ([`card_may_grow`]) and parked
 /// blocks ([`refresh_park_shared_room`]).
 pub(crate) fn park_card_room(room: bool, memory: Option<[u64; 4]>) {
-    if let Some([budget, _, shared_budget, shared_used]) = memory {
+    if let Some([budget, used, shared_budget, shared_used]) = memory {
+        park_less_settle(used);
         CARD_BUDGET.store(budget, Ordering::Relaxed);
         PC_SHARED[0].store(shared_budget, Ordering::Relaxed);
         PC_SHARED[1].store(shared_used, Ordering::Relaxed);
@@ -1593,14 +1641,18 @@ fn take_from_with_growth<B: Clone + 'static>(
     mut make: impl FnMut() -> BlockGrowth<B>,
 ) -> Option<(Piece, B, bool)> {
     let first = ripe();
+    // Declared before the guard: early returns also let the lock go first.
+    let mut retired = Vec::new();
     let mut p = lock(pool);
-    let (i, start) = match p.cut(len, align, now(), first)? {
+    let (i, start) = match p.cut(len, align, now(), first, &mut retired)? {
         Some(found) => found,
         None => {
             if !p.may_grow(now()) {
                 return None;
             }
             drop(p);
+            // Return the memory before asking the driver for a new block.
+            drop(std::mem::take(&mut retired));
             let made = make();
             let mark = ripe().started;
             p = lock(pool);
@@ -1621,6 +1673,7 @@ fn take_from_with_growth<B: Clone + 'static>(
     }
     let taken = p.taken(i, start, len, first);
     drop(p);
+    drop(retired);
     if ahead {
         /// Counts the block as made (or not) even if `make` unwinds.
         struct Making<B: Clone + 'static>(&'static Mutex<Pool<B>>);
@@ -2052,9 +2105,19 @@ fn where_the_card_reads(heap: &ID3D12Heap, texture: &ID3D12Resource, piece: Piec
     let Some(base) = crate::book::address(texture) else { return };
     let Some(seen) = base.checked_sub(piece.start) else { return };
     let raw = heap.as_raw() as usize;
+    // SAFETY: plain query of a live heap.
+    let heap_len = unsafe { heap.GetDesc() }.SizeInBytes;
     let block = {
         let mut blocks = BLOCKS.lock().unwrap_or_else(|e| e.into_inner());
         match blocks.iter_mut().find(|b| b.0 == raw) {
+            // A block's estimate can only lie within the heap's length of what
+            // this texture shows: further off, it is an earlier heap's that had
+            // the same address (released, and a new one made there; #31 read
+            // a texture 93 GB into its 1.4 MB piece). Started over from this one.
+            Some(b) if seen.saturating_sub(b.1) >= heap_len => {
+                b.1 = seen;
+                b.1
+            }
             Some(b) => {
                 b.1 = b.1.min(seen);
                 b.1
@@ -2306,6 +2369,19 @@ fn moved_place<'a>(
     best.map(|(.., i, start)| (i, start))
 }
 
+/// Reclaim and select under one lock, releasing the detached backing
+/// objects afterwards, including when the selection returns no piece.
+fn with_rested<B: Clone + 'static, R>(pool: &'static Mutex<Pool<B>>, select: impl FnOnce(&mut Pool<B>) -> R) -> R {
+    let retired;
+    let selected = {
+        let mut p = lock(pool);
+        retired = p.rested(now());
+        select(&mut p)
+    };
+    drop(retired);
+    selected
+}
+
 /// A texture of `desc` for one that lies in block `from` ([`block_of`]):
 /// placed in another block of the same pool that holds more than `from`
 /// does, in the free range that fits it closest; never in a new or an empty
@@ -2339,9 +2415,7 @@ pub(crate) unsafe fn texture_moved(
     if std::ptr::from_ref(pool) as usize != from.0 {
         return None;
     }
-    let (piece, heap) = {
-        let mut p = lock(pool);
-        p.rested(now());
+    let (piece, heap) = with_rested(pool, |p| {
         let held = p.blocks.get(from.1)?.as_ref()?.held;
         let ripe = Ripe::now();
         let (i, start) = moved_place(
@@ -2354,8 +2428,8 @@ pub(crate) unsafe fn texture_moved(
         let at = p.blocks[i].as_mut()?.free.take_in(start, len, align)?;
         p.free_bytes -= len;
         let (piece, heap, _) = p.taken(i, at, len, ripe)?;
-        (piece, heap)
-    };
+        Some((piece, heap))
+    })?;
     let mut made: Option<ID3D12Resource> = None;
     // SAFETY: the piece is no one else's; the heap lives while a piece of
     // it is taken.
@@ -2536,9 +2610,13 @@ pub(crate) unsafe fn texture(
             }
             Pooled::Made(made)
         }
+        (Err(e), _) if parked && e.code() == windows::Win32::Foundation::E_OUTOFMEMORY => {
+            lock(pool).give(piece, now());
+            Pooled::Deferred
+        }
         _ => {
             lock(pool).give(piece, now());
-            if parked { Pooled::Deferred } else { Pooled::Unpooled }
+            Pooled::Unpooled
         }
     }
 }
@@ -3160,7 +3238,7 @@ mod tests {
         for p in sparse.into_iter().skip(1) {
             pool.give(p, 0);
         }
-        pool.rested(REST);
+        drop(pool.rested(REST));
         let (p, _, _) = pool.take(BLOCK / 32, 65536, REST, make).unwrap();
         assert_ne!(p.block, kept.block, "a new piece goes to a fuller block");
         assert!(dense.iter().any(|d| d.block == p.block));
@@ -3211,7 +3289,7 @@ mod tests {
         for p in pieces.iter().filter(|p| p.block == first && [4, 5, 6, 9].contains(&(p.start / (BLOCK / 16)))) {
             pool.give(*p, 0);
         }
-        pool.rested(REST);
+        drop(pool.rested(REST));
         pool
     }
 
@@ -3255,7 +3333,7 @@ mod tests {
         assert_ne!(sparse.block, dense[0].block);
         pool.give(dense[3], 0);
         pool.give(dense[4], 0);
-        pool.rested(REST);
+        drop(pool.rested(REST));
         assert!(pool.best_fits());
         // The sparse block's range would leave more, and it is under a
         // quarter full: the hole of the dense block, both pieces.
@@ -3545,7 +3623,7 @@ mod tests {
         let (live, _, _) = pool.take(BLOCK / 2, 1, 0, || Some(1u32)).unwrap();
         let (resting, _, _) = pool.take(BLOCK / 2, 1, 0, || Some(2)).unwrap();
         pool.give(resting, 0);
-        pool.rested(REST - 1);
+        drop(pool.rested(REST - 1));
         assert_eq!(pool.resting.len(), 1);
         assert_eq!(pool.blocks(), 1);
         for i in 0..400u64 {
@@ -3558,7 +3636,7 @@ mod tests {
             assert_ne!(piece.block, live.block);
             pool.give(half, tick);
             pool.give(piece, tick);
-            pool.rested(tick + REST);
+            drop(pool.rested(tick + REST));
             assert_eq!(pool.census().empty, 0);
             assert_eq!(pool.blocks(), 1);
             assert!(pool.blocks[live.block].is_some());
@@ -3573,7 +3651,7 @@ mod tests {
         assert_eq!(pool.census().empty, 2);
         assert_eq!(pool.blocks(), 3);
         BUDGET.store(0, Ordering::Relaxed);
-        pool.rested(1_000_001);
+        drop(pool.rested(1_000_001));
         assert_eq!(pool.blocks(), 1);
     }
 
@@ -3627,12 +3705,99 @@ mod tests {
         for p in taken.drain(1..).chain([p, q]) {
             pool.give(p, 20);
         }
-        pool.rested(20 + REST);
+        drop(pool.rested(20 + REST));
         assert_eq!(pool.blocks(), blocks.min(SPARE));
         // Too big for a block, and a block that cannot be made.
         assert!(pool.take(BLOCK, 65536, 30, make).is_none());
         let mut none: Pool<u32> = Pool::new(SPARE);
         assert!(none.take(65536, 65536, 0, || None).is_none());
+    }
+
+    // No D3D12 device: the last owner records whether its destructor can
+    // acquire the allocator mutex. Exercise the real reclaim and allocation
+    // paths with a piece whose resting deadline has already passed.
+    #[test]
+    fn retired_pool_backing_is_dropped_with_the_pool_let_go() {
+        use std::sync::Arc;
+
+        struct Probe;
+        static BUDGET: AtomicUsize = AtomicUsize::new(0);
+        static POOL: Mutex<Pool<Arc<Probe>>> = Mutex::new(Pool::with_budget(0, &BUDGET));
+        // 0: no destructor, 1: lock held, 2: lock available.
+        static DROPPED: AtomicUsize = AtomicUsize::new(0);
+        impl Drop for Probe {
+            fn drop(&mut self) {
+                let unlocked = POOL.try_lock().is_ok();
+                DROPPED.store(if unlocked { 2 } else { 1 }, Ordering::Relaxed);
+            }
+        }
+        let prepare = || {
+            DROPPED.store(0, Ordering::Relaxed);
+            let mut p = lock(&POOL);
+            assert!(p.blocks.iter().all(Option::is_none));
+            let (i, start) = p.add_and_cut(Arc::new(Probe), BLOCK, 0, BLOCK / 2, 1).unwrap();
+            let (piece, memory, _) = p.taken(i, start, BLOCK / 2, Ripe::ALL).unwrap();
+            drop(memory);
+            assert_eq!(DROPPED.load(Ordering::Relaxed), 0);
+            p.resting.push_back((0, piece));
+        };
+
+        // Control: the existing periodic sweep already releases outside.
+        prepare();
+        reclaim_outside_lock(&POOL, 0, 0);
+        assert_eq!(DROPPED.load(Ordering::Relaxed), 2, "sweep must drop outside the lock");
+
+        // The allocation path also reclaims; defer growth so there are no
+        // new backing allocations to obscure the result.
+        prepare();
+        let result = take_from_with_growth(&POOL, 512, 512, || Ripe::ALL, || {
+            assert_eq!(DROPPED.load(Ordering::Relaxed), 2, "release before growth");
+            BlockGrowth::Deferred
+        });
+        assert!(result.is_none());
+        assert_eq!(lock(&POOL).free_bytes, 0);
+        assert_eq!(DROPPED.load(Ordering::Relaxed), 2, "allocation must drop outside the lock");
+
+        // Growth backoff returns early, but must still release outside.
+        prepare();
+        lock(&POOL).retry_growth_at = u64::MAX;
+        let result = take_from_with_growth(&POOL, 512, 512, || Ripe::ALL, || panic!("growth during backoff"));
+        assert!(result.is_none());
+        assert_eq!(DROPPED.load(Ordering::Relaxed), 2, "backoff must drop outside the lock");
+        lock(&POOL).retry_growth_at = 0;
+
+        // Reuse a different block while releasing the empty one. The
+        // selected piece must be marked held before the lock goes.
+        prepare();
+        let live = {
+            let mut p = lock(&POOL);
+            let (i, start) = p.add_and_cut(Arc::new(Probe), BLOCK, 0, BLOCK / 2, 1).unwrap();
+            p.taken(i, start, BLOCK / 2, Ripe::ALL).unwrap().0
+        };
+        let (piece, memory, _) =
+            take_from_with_growth(&POOL, 512, 512, || Ripe::ALL, || panic!("existing block has room")).unwrap();
+        assert_eq!(DROPPED.load(Ordering::Relaxed), 2, "reuse must drop outside the lock");
+        assert_eq!(piece.block, live.block);
+        assert_eq!(piece.start, live.len);
+        assert_eq!(lock(&POOL).blocks[live.block].as_ref().unwrap().held, live.len + piece.len);
+        drop(memory);
+        {
+            let mut p = lock(&POOL);
+            p.resting.push_back((0, live));
+            p.resting.push_back((0, piece));
+        }
+        reclaim_outside_lock(&POOL, 0, 0);
+
+        // The compaction selection can find no destination. Exercise
+        // the actual lock-and-reclaim wrapper with that early outcome.
+        prepare();
+        let selected = with_rested(&POOL, |p| {
+            assert!(p.blocks.iter().all(Option::is_none));
+            assert_eq!(DROPPED.load(Ordering::Relaxed), 0);
+            None::<()>
+        });
+        assert!(selected.is_none());
+        assert_eq!(DROPPED.load(Ordering::Relaxed), 2, "compaction must drop outside the lock");
     }
 
     #[test]
@@ -3943,7 +4108,8 @@ mod tests {
             assert!(at.is_multiple_of(512));
             std::ptr::write_bytes(data, 0xAB, 4096);
             drop(piece);
-            lock(&STAGING).rested(u64::MAX);
+            let retired = lock(&STAGING).rested(u64::MAX);
+            drop(retired);
             let (_piece, _, _, data) = staging(host, 4096).unwrap();
             assert!((0..4096).all(|i| *data.add(i) == 0));
             // SAFETY: plain query.
@@ -4015,6 +4181,15 @@ mod tests {
         assert_eq!(park_spares(false, true, false, true), 0);
         assert_eq!(park_spares(false, false, true, true), 0);
         assert_eq!(park_spares(false, false, false, false), 0);
+    }
+
+    #[test]
+    fn the_room_kept_for_later_goes_once_it_has_come() {
+        let gb = 1u64 << 30;
+        assert!(!park_less_settled(u64::MAX, 5 * gb, 2 * gb));
+        assert!(!park_less_settled(2 * gb, 3 * gb, 2 * gb));
+        assert!(park_less_settled(2 * gb, 4 * gb, 2 * gb));
+        assert!(!park_less_settled(2 * gb, 9 * gb, 0));
     }
 
     #[test]

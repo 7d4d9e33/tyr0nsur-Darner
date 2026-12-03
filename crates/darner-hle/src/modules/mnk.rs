@@ -335,6 +335,13 @@ pub(crate) fn bound_buttons() -> Option<Vec<(u8, u32)>> {
     config().map(|b| b.buttons.clone())
 }
 
+/// The keys `bindings.ini` binds to the triggers and the left stick, in `AXES`' order (LT, RT,
+/// MoveLeft, MoveRight, MoveDown, MoveUp), for the native mouse path with
+/// `DARNER_BINDINGS_ONLY=1`; `None` while mouse and keyboard is off.
+pub(crate) fn bound_axes() -> Option<[Vec<u8>; 6]> {
+    config().map(|b| b.axes.clone())
+}
+
 pub(crate) fn enabled() -> bool {
     config().is_some()
 }
@@ -479,9 +486,20 @@ pub(super) fn sample() -> Option<PadState> {
     // title's thread and sees every down and up, so a press the 8 ms poll
     // races with is not lost and two triggers can be held at once.
     // Keyboard bindings keep the single read they had.
+    // The letters the stand-in pad reads by their place (`darner_core::pad::LETTER_POSITIONS`)
+    // count by their place here too, in the game window's layout: with the letter as the
+    // layout prints it, forward on AZERTY was the key marked W, in the bottom row.
+    let layout = {
+        let thread = unsafe { wm::GetWindowThreadProcessId(hwnd, std::ptr::null_mut()) };
+        unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayout(thread) }
+    };
     let held = |vk: u8| match vk {
         WHEEL_UP | WHEEL_DOWN => wheel_key == Some(vk),
         _ => {
+            let vk = darner_core::pad::letter_in_layout(vk, |scan| unsafe {
+                use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MAPVK_VSC_TO_VK, MapVirtualKeyExW};
+                MapVirtualKeyExW(scan, MAPVK_VSC_TO_VK, layout)
+            });
             let down = (unsafe { GetAsyncKeyState(vk.into()) }) < 0;
             if is_mouse_button(vk) { down || latched(vk) } else { down }
         }

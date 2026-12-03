@@ -30,11 +30,14 @@ The name Darner was suggested by [u/Virtual_Spare_3037](https://www.reddit.com/u
 - Ahyildiz
 - aidanthehorrible
 - AlanQiang0418
+- ALeCs1080
 - alessiodeia
 - Alex Pogorov
 - Alilou92
 - Alxspb
 - Andrea Casale
+- Andrew Song
+- andrewpozdnakov7-jpg
 - Andreww2009
 - AnoHunted
 - armin
@@ -83,6 +86,7 @@ The name Darner was suggested by [u/Virtual_Spare_3037](https://www.reddit.com/u
 - Claude
 - cnuonr
 - codec_d
+- Coder629nx
 - Codex
 - Codex Assistant
 - compaccount1-coder
@@ -117,6 +121,7 @@ The name Darner was suggested by [u/Virtual_Spare_3037](https://www.reddit.com/u
 - Diego
 - Diego Casares
 - DiosET3RN0
+- ditugapt
 - divyeshganta
 - DocBlack89
 - Dominik Fuchs
@@ -125,6 +130,7 @@ The name Darner was suggested by [u/Virtual_Spare_3037](https://www.reddit.com/u
 - duckey-dev
 - DueTonight
 - Duff
+- DuskyProjects
 - dys
 - dyshay
 - EatCodeSleep2
@@ -164,16 +170,19 @@ The name Darner was suggested by [u/Virtual_Spare_3037](https://www.reddit.com/u
 - gilmar-sales
 - gilmarcs
 - Giuseppe Rainone
+- GraVI
 - grosterr
 - HailLucifer666
 - Hamody47YT
 - Harnoor Singh
 - harrisotiropoulos-jpg
+- hatch
 - henriazz10
 - Henrique Bueno
 - heresfilly09
 - Hermes Agent
 - heromike405-arch
+- hingeowl
 - hophaver
 - HQasper
 - hussainmussa
@@ -187,6 +196,7 @@ The name Darner was suggested by [u/Virtual_Spare_3037](https://www.reddit.com/u
 - invismann
 - IRennie74
 - IridiumLotus
+- iridiumlotus
 - IronMan
 - isgti07-hub
 - ismailchaka1
@@ -255,6 +265,7 @@ The name Darner was suggested by [u/Virtual_Spare_3037](https://www.reddit.com/u
 - Mateus Biegalski
 - Matheus
 - mattiolocoding
+- mdrzn
 - MeckeDev
 - Mehmet Can Özcan
 - Melow-code
@@ -273,6 +284,7 @@ The name Darner was suggested by [u/Virtual_Spare_3037](https://www.reddit.com/u
 - MrSquirrel489
 - mstrmoos
 - Mumogg
+- Murillo Jorge Nóbrega de Melo
 - nathanbzrr
 - Nazzgy
 - NemesisDawn
@@ -286,6 +298,7 @@ The name Darner was suggested by [u/Virtual_Spare_3037](https://www.reddit.com/u
 - Nosheboo
 - Nostyxx
 - NotADonky43
+- NotGomenesai
 - notquiteog
 - NuraadGit
 - nyxctura
@@ -322,6 +335,7 @@ The name Darner was suggested by [u/Virtual_Spare_3037](https://www.reddit.com/u
 - Remag501
 - remijn
 - Richard
+- Robbie Groenewoudt
 - robzombie91
 - RVZO6
 - Sadounet01
@@ -364,7 +378,9 @@ The name Darner was suggested by [u/Virtual_Spare_3037](https://www.reddit.com/u
 - tharun-37
 - thatb1end
 - thatblend
+- The-DarkMatter
 - Theconesfm
+- TheDarkDnKTv
 - theOleksiyHoncharov
 - ThePerfomance
 - thesubtleties

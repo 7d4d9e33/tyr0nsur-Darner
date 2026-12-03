@@ -173,13 +173,13 @@ const PAGE: &str = "DARNER_MENU_PAGE";
 /// The page a row is on (PRESETS and PAGE are on every page).
 fn page_of(var: &str) -> &'static str {
     match var {
-        X_RES | S_RES | CONSOLE | DLSS | RT | ADAPTER | "DARNER_DLSS_PRESET" | SHARPEN | "DARNER_MENU_FPS" => "picture",
+        X_RES | S_RES | CONSOLE | DLSS | RT | ADAPTER | "DARNER_DLSS_PRESET" | SHARPEN | SHARPENER | "DARNER_MENU_FPS" => "picture",
         "DARNER_AMBIENT" | "DARNER_SHADOW_LIFT" | "DARNER_PROBE_NEUTRAL" | "DARNER_AMBIENT_SPECULAR"
         | "DARNER_AMBIENT_AIR" | "DARNER_WATER_LIGHT" | "DARNER_LEAVE_OUT" | "DARNER_PAINTED_EVERY" => "lighting",
         "DARNER_INPLACE_VIEW" | "DARNER_VRAM_BUDGET_MB" | "DARNER_SOFT_VIEWS" | "DARNER_TEXTURE_NO_WAIT"
         | "DARNER_TEXTURE_QUALITY" | "DARNER_WC_NO_BACK" => "memory",
         FRAMEGEN | "DARNER_MENU_FG_TYPE" | "DARNER_MOVIE_GATE" | MFG | FORCE_MFG => "framegen",
-        "DARNER_ADVISOR" | "DARNER_FPS_LINE" | HUD_SIDE | "DARNER_FULLSCREEN" => "display",
+        "DARNER_ADVISOR" | "DARNER_FPS_LINE" | HUD_SIDE | "DARNER_FULLSCREEN" | "DARNER_HDR" => "display",
         v if v == "DARNER_PANEL" || v.starts_with("DARNER_PANEL_") => "stats",
         "DARNER_CONTROLS" | "DARNER_MOUSE_CAPTURE" | "DARNER_MNK" | BINDS | "DARNER_VEHICLE_AUTO_CENTER"
         | "DARNER_IME_ENGLISH" | "DARNER_KEY_STICK_MENU" => "controls",
@@ -394,8 +394,9 @@ fn adapters() -> &'static [(&'static str, &'static str)] {
     })
 }
 
-/// NIS sharpening after DLSS (`crate::sharpen`), live.
+/// Sharpening after DLSS (`crate::sharpen`) and which filter, live.
 const SHARPEN: &str = crate::sharpen::SWITCH;
+const SHARPENER: &str = crate::sharpen::SHARPENER;
 const ON_UNSET: &[(&str, &str)] = &[("1", "ON"), ("", "OFF")];
 const UNSET_ON: &[(&str, &str)] = &[("", "OFF"), ("1", "ON")];
 /// A part of the stats panel: shown unless turned off.
@@ -481,6 +482,7 @@ const ITEMS: &[Item] = &[
     Item { var: "DARNER_PANEL_GRAPHS", label: "GRAPHS", values: SHOWN_HIDDEN, live: true },
     Item { var: "DARNER_PANEL_COST", label: "WHAT THE PANEL COSTS", values: UNSET_ON, live: true },
     Item { var: "DARNER_FULLSCREEN", label: "FULLSCREEN (NO BORDER)", values: UNSET_ON, live: false },
+    Item { var: "DARNER_HDR", label: "HDR (TURN ON WINDOWS HDR)", values: UNSET_ON, live: false },
     Item { var: "DARNER_CONTROLS", label: "CONTROLS", values: &[("", "AUTO"), ("keyboard", "KEYBOARD"), ("gamepad", "GAMEPAD"), ("dualsense", "DUALSENSE (NATIVE)")], live: false },
     Item { var: "DARNER_MOUSE_CAPTURE", label: "MOUSE CAPTURE", values: UNSET_ON, live: false },
     // Keys and sensitivity in bindings.ini in %LOCALAPPDATA%\darner (apps\darner\src\play.rs).
@@ -496,13 +498,14 @@ const ITEMS: &[Item] = &[
     // is actually upscaled at (M for performance, L for ultra performance,
     // K for the rest); DEFAULT is the model the game ships with.
     Item { var: "DARNER_DLSS_PRESET", label: "DLSS MODEL", values: &[("", "DEFAULT"), ("auto", "AUTO (BY MODE)"), ("k", "K"), ("j", "J"), ("m", "M"), ("l", "L")], live: false },
-    // NIS sharpening of the DLSS output (crate::sharpen); nothing without DLSS.
-    Item { var: SHARPEN, label: "SHARPEN (NIS)", values: &[("0", "OFF"), ("0.2", "0.2"), ("0.35", "0.35"), ("0.5", "0.5"), ("0.7", "0.7"), ("1", "1.0 (MAX)")], live: true },
+    // Sharpening of the DLSS picture (crate::sharpen); nothing without DLSS.
+    Item { var: SHARPEN, label: "SHARPEN AMOUNT", values: &[("0", "OFF"), ("0.05", "0.05"), ("0.1", "0.1"), ("0.15", "0.15"), ("0.2", "0.2"), ("0.25", "0.25"), ("0.3", "0.3"), ("0.35", "0.35"), ("0.4", "0.4"), ("0.45", "0.45"), ("0.5", "0.5"), ("0.55", "0.55"), ("0.6", "0.6"), ("0.65", "0.65"), ("0.7", "0.7"), ("0.75", "0.75"), ("0.8", "0.8"), ("0.85", "0.85"), ("0.9", "0.9"), ("0.95", "0.95"), ("1", "1.0"), ("1.1", "1.1"), ("1.2", "1.2"), ("1.3", "1.3"), ("1.4", "1.4"), ("1.5", "1.5"), ("1.6", "1.6"), ("1.7", "1.7"), ("1.8", "1.8"), ("1.9", "1.9"), ("2", "2.0 (MAX)")], live: true },
+    Item { var: SHARPENER, label: "SHARPENER", values: &[("", "NIS"), ("cas", "CAS")], live: true },
     Item { var: "DARNER_AMBIENT", label: "LIGHT ESTIMATE", values: &[("0.8", "0.8"), ("1", "1"), ("0.5", "0.5"), ("", "OFF")], live: false },
     Item { var: "DARNER_SHADOW_LIFT", label: "GRAY SHADOW LIFT", values: &[("0", "0% (OFF)"), ("0.03", "10%"), ("0.06", "20%"), ("0.09", "30%"), ("0.12", "40%"), ("0.15", "50%"), ("0.18", "60%"), ("0.21", "70%"), ("0.24", "80%"), ("0.27", "90%"), ("0.3", "100% (MAX)")], live: true },
     Item { var: "DARNER_PROBE_NEUTRAL", label: "NEUTRAL PROBE LIGHT", values: &[("0.3", "ON"), ("0", "OFF")], live: false },
     Item { var: "DARNER_AMBIENT_SPECULAR", label: "REFLECTION ESTIMATE", values: ON_UNSET, live: false },
-    Item { var: "DARNER_AMBIENT_AIR", label: "FOG CAP", values: &[("1", "1"), ("1.5", "1.5"), ("2", "2"), ("", "NONE")], live: false },
+    Item { var: "DARNER_AMBIENT_AIR", label: "FOG CAP", values: &[("0.5", "0.5"), ("0.6", "0.6"), ("0.75", "0.75"), ("1", "1"), ("1.5", "1.5"), ("2", "2"), ("", "NONE")], live: false },
     // Off by default; HARDWARE is being measured (crate::hwrt).
     Item { var: RT, label: "RAY TRACING", values: &[("off", "OFF"), ("software", "SOFTWARE"), ("hardware", "HARDWARE")], live: false },
     // Left out by default on 32-lane hosts to avoid dark blocks underwater (#739);
@@ -538,6 +541,40 @@ const ITEMS: &[Item] = &[
     Item { var: HOME_ROW, label: "DARNER FOLDER", values: &[("", "DEFAULT (APPDATA ON C:)")], live: false },
     Item { var: CACHE_ROW, label: "SHADER CACHE FOLDER", values: &[("", "IN THE DARNER FOLDER")], live: false },
 ];
+/// What the HDR row says about this display, and in which colour; none when
+/// Windows did not say (the row's own lines then).
+fn about_hdr(display: super::hdr::DisplayHdr) -> Option<([&'static str; 3], Rgb)> {
+    use super::hdr::DisplayHdr;
+    Some(match display {
+        DisplayHdr::On(nits) => {
+            static LINES: std::sync::Mutex<Vec<(u32, &'static str)>> = std::sync::Mutex::new(Vec::new());
+            let mut lines = LINES.lock().unwrap_or_else(|e| e.into_inner());
+            let first = match lines.iter().find(|(n, _)| *n == nits) {
+                Some((_, line)) => *line,
+                None => {
+                    let line: &'static str = Box::leak(format!("THIS DISPLAY: HDR IS ON IN WINDOWS, PEAK {nits} NITS.").into_boxed_str());
+                    lines.push((nits, line));
+                    line
+                }
+            };
+            ([first, "ON: THE GAME RENDERS HDR FOR IT. OFF: SDR, AS BEFORE.", ""], theme::CYAN)
+        }
+        DisplayHdr::Off => (
+            [
+                "THIS DISPLAY CAN DO HDR, BUT HDR IS OFF IN WINDOWS.",
+                "TURN IT ON (WIN+ALT+B, OR SETTINGS > DISPLAY > HDR),",
+                "ELSE THE GAME RENDERS SDR, WHAT THIS ROW SAYS.",
+            ],
+            theme::AMBER,
+        ),
+        DisplayHdr::Unable => (
+            ["THIS DISPLAY CANNOT DO HDR: THE GAME RENDERS SDR,", "WHAT THIS ROW SAYS.", ""],
+            theme::AMBER,
+        ),
+        DisplayHdr::Unknown => return None,
+    })
+}
+
 /// What the highlighted line does, in the three lines under the list (the more particular
 /// notes, such as [`ABOUT_NO_DLSS`], go first). Every setting has one
 /// (`every_line_says_what_it_does`).
@@ -663,10 +700,15 @@ fn about_item(var: &str) -> [&'static str; 3] {
             "OFF: A NORMAL WINDOW YOU CAN MOVE AND RESIZE.",
             "",
         ],
+        "DARNER_HDR" => [
+            "ON: THE GAME RENDERS HDR FOR YOUR SCREEN'S BRIGHTNESS.",
+            "TURN ON HDR IN WINDOWS FIRST. OFF: SDR, AS BEFORE.",
+            "",
+        ],
         "DARNER_CONTROLS" => [
             "AUTO: CONTROLLER PROMPTS, KEYBOARD ONES WHEN MOUSE AND",
-            "KEYBOARD IS ON. GAMEPAD, DUALSENSE: CONTROLLERS ONLY.",
-            "KEYBOARD: THE GAME ALWAYS SEES THE KEYBOARD AND MOUSE.",
+            "KEYBOARD IS ON. GAMEPAD, DUALSENSE: CONTROLLERS ONLY,",
+            "DUALSENSE WITH PS PROMPTS. KEYBOARD: KEYS AND MOUSE ALWAYS.",
         ],
         "DARNER_MOUSE_CAPTURE" => [
             "ON: THE MOUSE STAYS IN THE GAME WINDOW AND ITS POINTER",
@@ -825,9 +867,9 @@ fn about_item(var: &str) -> [&'static str; 3] {
             "CPU TIME, MORE CARD MEMORY.",
         ],
         "DARNER_PORT_CONSTANTS" => [
-            "ON: THE SMALL GRAPHICS HEAP OF THE GAME LIVES IN CARD",
-            "MEMORY IN PLACE, NOT AS COPIES. A TEST: OFF IF THE",
-            "PICTURE BREAKS.",
+            "THE SMALL GRAPHICS HEAP OF THE GAME USED IN PLACE WHERE",
+            "IT CAN BE. ON BY DEFAULT, NOT ON RTX 30 CARDS. A TEST:",
+            "OFF IF THE PICTURE BREAKS.",
         ],
         "DARNER_THIN" => [
             "ON: THE DRAWING CALLS OF THE GAME ARE RECORDED ON OUR",
@@ -848,9 +890,14 @@ fn about_item(var: &str) -> [&'static str; 3] {
         FORCE_MFG => ABOUT_FORCE_MFG,
         "DARNER_SHADOW_LIFT" => ABOUT_SHADOW_LIFT,
         SHARPEN => [
-            "SHARPENS THE PICTURE DLSS MAKES (NVIDIA IMAGE SCALING),",
-            "BEFORE THE INTERFACE IS DRAWN. HIGHER IS SHARPER. ONLY",
-            "WITH DLSS ON. APPLIES LIVE AND SAVES WITHOUT RESTARTING.",
+            "SHARPENS THE PICTURE DLSS MAKES, BEFORE THE INTERFACE IS",
+            "DRAWN. HIGHER IS SHARPER. ONLY WITH DLSS ON. APPLIES LIVE",
+            "AND SAVES. ABOVE 1.0 GOES PAST THE FILTER'S OWN MOST.",
+        ],
+        SHARPENER => [
+            "NIS FOLLOWS EDGES. CAS SHARPENS FINE TEXTURE TOO. AMOUNT",
+            "IS SHARPEN AMOUNT. CAS ONLY WORKS ON A PICTURE OF 8-BIT",
+            "COLOUR (THE PRESENTED SCENE); ELSE NIS. LIVE, SAVED.",
         ],
         _ => [""; 3],
     }
@@ -1908,6 +1955,10 @@ impl Menu {
             (ABOUT_FORCE_MFG, theme::AMBER)
         } else if ITEMS.get(self.at).is_some_and(|i| i.var == "DARNER_SHADOW_LIFT") {
             (ABOUT_SHADOW_LIFT, theme::CYAN)
+        } else if ITEMS.get(self.at).is_some_and(|i| i.var == "DARNER_HDR")
+            && let Some(about) = about_hdr(super::hdr::display_hdr())
+        {
+            about
         } else if ITEMS.get(self.at).is_some_and(|i| i.var == DLSS)
             && !matches!(self.values[self.at].as_str(), "" | "off")
             && !streamline_configured
@@ -2129,6 +2180,7 @@ impl Menu {
             "DARNER_ADVISOR" => super::panel::advisor_shown().store(value == "1", Ordering::Relaxed),
             "DARNER_KEY_STICK_MENU" => crate::set_key_stick_menu(value),
             SHARPEN => crate::sharpen::set(value),
+            SHARPENER => crate::sharpen::set_sharpener(value),
             _ => {}
         }
     }
@@ -3124,6 +3176,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_hdr_row_says_what_the_display_can_do() {
+        use super::super::hdr::DisplayHdr;
+        use super::{COLUMNS, about_hdr};
+        for display in [DisplayHdr::On(400), DisplayHdr::On(10000), DisplayHdr::Off, DisplayHdr::Unable] {
+            let (lines, _) = about_hdr(display).expect("a line for a display Windows told about");
+            for line in lines {
+                assert!(line.chars().count() <= COLUMNS as usize && drawable(line), "{line}");
+            }
+        }
+        assert_eq!(about_hdr(DisplayHdr::On(400)).unwrap().0[0], "THIS DISPLAY: HDR IS ON IN WINDOWS, PEAK 400 NITS.");
+        assert!(about_hdr(DisplayHdr::Unknown).is_none());
+    }
+
     fn settings_test_menu() -> Menu {
         let started = vec![String::new(); ITEMS.len()];
         let mut values = started.clone();
@@ -3246,7 +3312,7 @@ mod tests {
         assert_eq!(crate::compose::shadow_lift(), 0.3);
     }
 
-    /// SHARPEN (NIS) is on the PICTURE page and live: each value sets what the next DLSS
+    /// SHARPEN AMOUNT is on the PICTURE page and live: each value sets what the next DLSS
     /// upscaling reads (`crate::sharpen::strength`) and is saved at once; OFF is 0, and an
     /// unset value shows as OFF.
     #[test]
@@ -3285,7 +3351,7 @@ mod tests {
         let mut menu = Menu { started: values.clone(), launched: values.clone(), values, at: row, note: String::new(), changed: true, painted: None, buffers: None, failed: false, failed_at: None, imports: Vec::new(), import_at: 0, picking: false, binds: None, backbuffer: (0, 0), last_cursor: None, preset_pick: None };
         turn_to(&mut menu, "picture");
         assert!(menu.rows().contains(&row));
-        for (value, expected) in [("0.2", 0.2), ("0.35", 0.35), ("0.5", 0.5), ("0.7", 0.7), ("1", 1.0), ("0", 0.0)] {
+        for (value, expected) in [("0.05", 0.05), ("0.1", 0.1), ("0.15", 0.15), ("0.2", 0.2), ("0.25", 0.25), ("0.3", 0.3), ("0.35", 0.35), ("0.4", 0.4), ("0.45", 0.45), ("0.5", 0.5), ("0.55", 0.55), ("0.6", 0.6), ("0.65", 0.65), ("0.7", 0.7), ("0.75", 0.75), ("0.8", 0.8), ("0.85", 0.85), ("0.9", 0.9), ("0.95", 0.95), ("1", 1.0), ("1.1", 1.1), ("1.2", 1.2), ("1.3", 1.3), ("1.4", 1.4), ("1.5", 1.5), ("1.6", 1.6), ("1.7", 1.7), ("1.8", 1.8), ("1.9", 1.9), ("2", 2.0), ("0", 0.0)] {
             menu.change_and_save(row, 1);
             assert_eq!(menu.values[row], value);
             assert_eq!(crate::sharpen::strength(), expected);
@@ -3458,8 +3524,9 @@ mod tests {
                 } else if at < ITEMS.len() && ITEMS[at].var == "DARNER_SHADOW_LIFT" {
                     assert_eq!(about, ABOUT_SHADOW_LIFT);
                 } else if at < ITEMS.len() {
-                    // DLSS and FRAME GENERATION may show their own notes instead.
-                    if !matches!(ITEMS[at].var, DLSS | FRAMEGEN) {
+                    // DLSS and FRAME GENERATION may show their own notes instead, HDR
+                    // what this PC's display can do.
+                    if !matches!(ITEMS[at].var, DLSS | FRAMEGEN | "DARNER_HDR") {
                         assert_eq!(about, about_item(ITEMS[at].var));
                     }
                 } else if at == ITEMS.len() + SAVE_RESTART {

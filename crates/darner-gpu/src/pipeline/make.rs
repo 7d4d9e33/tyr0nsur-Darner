@@ -629,15 +629,15 @@ fn wait_all() -> bool {
 /// Skinned pipelines seen ([`character_wait`]).
 static CHARACTERS: AtomicU64 = AtomicU64::new(0);
 
-/// `DARNER_SCREEN_EARLY=1`: a pass over the screen goes in the screen list
-/// when the title creates it, not only once a draw asks for it, so it is not
+/// `DARNER_SCREEN_EARLY=0` disables: a pass over the screen goes in the screen list
+/// when the title creates it (default on), not only once a draw asks for it, so it is not
 /// queued behind the slow list or behind the requests of other draws. Screen
 /// passes had sat 104 s in the queue behind about 2,100 slow-list creates,
 /// their waits ran out 10 s at a time, and the title's 30 s watchdog killed
-/// it. Off by default.
+/// it.
 fn screen_early() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("DARNER_SCREEN_EARLY").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| std::env::var_os("DARNER_SCREEN_EARLY").is_none_or(|v| v != "0"))
 }
 
 /// Pipelines queued and not made yet.
@@ -697,7 +697,11 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
                 if p.waiters.fetch_sub(1, Ordering::SeqCst) == 1 && p.made.get().is_none() {
                     boost(p, false);
                 }
-                compute_spent(frame, began.elapsed());
+                let waited = began.elapsed();
+                if crate::bench::on() {
+                    crate::bench::PIPELINE_WAITS.record(waited, p.made.get().is_some_and(Option::is_some));
+                }
+                compute_spent(frame, waited);
             } else {
                 let frame = crate::frame::current();
                 wait(p, frame);
@@ -1499,7 +1503,11 @@ fn wait_capped(p: &Pending, frame: u64, once: Option<Duration>) {
     if p.waiters.fetch_sub(1, Ordering::SeqCst) == 1 && p.made.get().is_none() && !keep_up(p) {
         boost(p, false);
     }
-    let waited = started.elapsed().min(left);
+    let elapsed = started.elapsed();
+    if crate::bench::on() {
+        crate::bench::PIPELINE_WAITS.record(elapsed, p.made.get().is_some_and(Option::is_some));
+    }
+    let waited = elapsed.min(left);
     let before = p.waited_ms.fetch_add(waited.as_millis() as u64, Ordering::Relaxed);
     if let Some(cap) = once
         && Duration::from_millis(before) < cap
