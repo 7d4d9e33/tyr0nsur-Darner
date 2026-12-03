@@ -1161,8 +1161,13 @@ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (
             set("DARNER_FRAMEGEN_ROOM_RESERVE", "1");
             // On from the start: the textures placed while the world loads stop earlier
             // still, for what comes onto the card after them (`pool::park_card_target`).
+            // Once that has come it is in the card's use the park weighs, and is not taken
+            // off again (`DARNER_TEX_PARK_LESS_SETTLE`): without it 8 GB cards with frame
+            // generation 2x stopped placing textures at 3.0 GB of a 6.7 GB budget, the card
+            // at 4.5 GB, and the PC's shared memory grew to 13 GB (four reports, 12-03).
             if framegen {
                 set("DARNER_TEX_PARK_LESS_MB", "2300");
+                set("DARNER_TEX_PARK_LESS_SETTLE", "1");
             }
         }
     }
@@ -3223,6 +3228,7 @@ DARNER_THIN=
         assert_eq!(get("DARNER_NATIVE_1440P"), None);
         assert_eq!((get("DARNER_DLSS_MODE"), get("DARNER_FRAMEGEN_X")), (Some("performance"), Some("6")));
         assert_eq!(get("DARNER_TEXTURE_ROOM_PERCENT"), Some("80"));
+        assert_eq!(get("DARNER_TEX_PARK_LESS_SETTLE"), Some("1"));
         assert_eq!(get("DARNER_FRAME_INTERVAL_US"), Some("16667"));
         // a switch with a value is set, an empty one unset; the menu's own choices are not switches
         assert_eq!((get("DARNER_AMBIENT"), get("DARNER_EARLY_DEPTH")), (Some("0.5"), None));
