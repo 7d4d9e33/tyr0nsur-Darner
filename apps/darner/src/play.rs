@@ -1256,7 +1256,8 @@ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (
     set("DARNER_MENU_FPS", &fps.to_string());
     if !dlss_on {
         let mut off = Vec::new();
-        if fg_type != "dlss" && (framegen || o.framegen_ready && !o.no_framegen_ready) {
+        // FG TYPE FSR 4 upscales with the PC FidelityFX files, not DLSS: its frame generation stays on.
+        if !pc_fsr && fg_type != "dlss" && (framegen || o.framegen_ready && !o.no_framegen_ready) {
             off.push("FRAME GEN OFF: DLSS IS OFF (FSR 3 NEEDS DLSS'S UPSCALING)");
         }
         if series_s && s_res != "720" {
@@ -3038,6 +3039,10 @@ DARNER_MENU_ULTRA=1
         // DLSS off chosen, at the game's own 720: only frame generation is lost
         let said = note(&o, "DARNER_MENU_DLSS=off\r\nDARNER_MENU_S_RES=720\r\n", Some(Path::new("x"))).unwrap();
         assert!(said.contains("FRAME GEN OFF") && !said.contains("SERIES S PICTURE"), "{said}");
+        // FG TYPE FSR 4 upscales without DLSS and keeps its frame generation
+        let mut o = options();
+        (o.fg_type, o.framegen) = ("fsr4".to_owned(), Some(2));
+        assert_eq!(note(&o, "", None), None);
     }
 
     #[test]
