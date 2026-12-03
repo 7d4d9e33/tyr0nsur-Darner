@@ -3402,6 +3402,19 @@ DARNER_THIN=
         assert_eq!(s.get("DARNER_THIN"), None);
     }
 
+    /// A player's own `DARNER_TEX_PARK_LESS_SETTLE=0` in the settings file wins over the
+    /// launcher's frame generation default (players asked how to turn it off, 2026-12-03).
+    #[test]
+    fn a_saved_settle_off_beats_the_frame_generation_default() {
+        let menu = parse_menu("DARNER_MENU_FRAMEGEN=2
+DARNER_MENU_DLSS=quality
+DARNER_TEX_PARK_LESS_SETTLE=0
+");
+        let (s, _) = settings(&options(), &menu, Some(Path::new("x")));
+        assert_eq!(s.get("DARNER_FRAMEGEN").map(String::as_str), Some("1"));
+        assert_eq!(s.get("DARNER_TEX_PARK_LESS_SETTLE").map(String::as_str), Some("0"));
+    }
+
     #[test]
     fn what_the_menu_saved_goes_over_the_options() {
         let menu = parse_menu(
