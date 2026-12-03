@@ -302,7 +302,10 @@ pub(crate) fn sync(needed: u64) {
     if covered(ours, needed, SYNCED.load(SeqCst)) {
         STATS[7].fetch_add(1, Relaxed);
     } else {
-        sync_all(true);
+        // A submission without a title stamp still needs a sync. With no
+        // pending write of ours, try one ask per contiguous run of chunks.
+        let most = if !ours && needed == 0 { None } else { Some(PIECE) };
+        sync_all(true, most);
         STATS[0].fetch_add(1, Relaxed);
     }
     STATS[2].fetch_add(started.elapsed().as_micros() as u64, Relaxed);
@@ -315,12 +318,12 @@ static WAKE: (Mutex<()>, std::sync::Condvar) = (Mutex::new(()), std::sync::Condv
 
 /// The twin brought up to date; `parallel`: by threads of ours. False if
 /// the kernel could not answer for some of it.
-fn sync_all(parallel: bool) -> bool {
+fn sync_all(parallel: bool, most: Option<usize>) -> bool {
     // (Taken before the kernel is asked: what the title wrote before these
     // submissions is in its answer.)
     let seq = SEQ.load(SeqCst);
     let Some(t) = TWIN.get() else { return true };
-    let all = sync_one(t, parallel);
+    let all = sync_one(t, parallel, most);
     if all {
         SYNCED.fetch_max(seq, SeqCst);
     }
@@ -344,7 +347,7 @@ fn ahead() {
                 let started = std::time::Instant::now();
                 let all = {
                     let _one = SYNC_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-                    sync_all(false)
+                    sync_all(false, serial_piece())
                 };
                 STATS[8].fetch_add(1, Relaxed);
                 STATS[9].fetch_add(started.elapsed().as_micros() as u64, Relaxed);
@@ -428,9 +431,11 @@ fn serial_piece() -> Option<usize> {
 
 /// [`sync`] of the twin, run by run of used chunks; false if the kernel
 /// could not answer for some of it.
-fn sync_one(t: &Twin, parallel: bool) -> bool {
+fn sync_one(t: &Twin, parallel: bool, most: Option<usize>) -> bool {
     let mut after = t.after.lock().unwrap_or_else(|e| e.into_inner());
-    let pieces = pieces(t.used.len(), |c| t.used[c].load(SeqCst), if parallel { Some(PIECE) } else { serial_piece() });
+    let joined = parallel && most.is_none() && can_join(&after);
+    let most = if parallel && !joined { Some(PIECE) } else { most };
+    let pieces = pieces(t.used.len(), |c| t.used[c].load(SeqCst), most);
     let done: Vec<AtomicU64> = pieces.iter().map(|_| AtomicU64::new(0)).collect();
     let seen: &[u64] = &after;
     let one = |k: usize| {
@@ -438,6 +443,7 @@ fn sync_one(t: &Twin, parallel: bool) -> bool {
         let since = seen[first..end].iter().copied().min().unwrap_or(0);
         let (from, to) = (t.start + first * CHUNK, (t.start + end * CHUNK).min(t.end));
         if let Some(now) = sync_run(t, from, to, since) {
+            let now = if joined { now.max(since) } else { now };
             done[k].store(now, SeqCst);
         }
     };
@@ -447,7 +453,19 @@ fn sync_one(t: &Twin, parallel: bool) -> bool {
         (0..pieces.len()).for_each(one);
     }
     let done: Vec<u64> = done.iter().map(|d| d.load(SeqCst)).collect();
-    advance(&mut after, &pieces, &done)
+    let all = advance(&mut after, &pieces, &done);
+    if joined && !all {
+        // A wide ask may be refused where smaller ones can make progress.
+        drop(after);
+        return sync_one(t, parallel, Some(PIECE));
+    }
+    all
+}
+
+/// A joined range uses one prior epoch. Mixing epochs can replay an old
+/// CPU write over data written by shaders since that epoch.
+fn can_join(after: &[u64]) -> bool {
+    after.len() > PIECE && after.windows(2).all(|pair| pair[0] == pair[1])
 }
 
 /// The byte ranges to copy for written `pages` (64 KiB page numbers, each
@@ -627,6 +645,17 @@ pub(crate) fn place(device: &ID3D12Device, at: u64, end: u64, start: u64) -> win
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn joining_a_large_range_requires_one_prior_epoch() {
+        assert!(!can_join(&[41; PIECE]));
+        let mut epochs = [41; PIECE + 1];
+        assert!(can_join(&epochs));
+        epochs[PIECE] = 42;
+        assert!(!can_join(&epochs));
+        epochs[PIECE] = 0;
+        assert!(!can_join(&epochs));
+    }
 
     #[test]
     fn off_unless_asked_and_known() {
