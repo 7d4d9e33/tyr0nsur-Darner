@@ -13,8 +13,8 @@ pub mod opt;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct Ty(u32);
 
-/// What the lowering made an instruction for, where it says so (counted by
-/// [`census`], nothing else reads it).
+/// What the lowering made an instruction for. The census counts generated
+/// guards, clamps and loop counters; the LDS barrier pass uses metadata tags.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Tag {
     /// The select that keeps a register's old value in lanes a guard masks.
@@ -23,6 +23,8 @@ pub(crate) enum Tag {
     Clamp,
     /// The iteration counter and limit test the translation adds to a loop.
     Counter,
+    /// A host view metadata read, independent of guest LDS and UAV contents.
+    ViewMetadata,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -480,7 +482,7 @@ impl Module {
     /// are counted.
     pub fn tag(&mut self, v: V, tag: Tag) {
         if let V::Inst(i) = v
-            && census::enabled()
+            && (tag == Tag::ViewMetadata || census::enabled())
         {
             self.tags.insert(i, tag);
         }

@@ -11759,6 +11759,30 @@ pub(crate) fn register_with_flags(resource: usize, start: u64, len: u64, allow_u
     buffers().insert_with_flags(resource, start, len, allow_uav);
 }
 
+/// Give a test a real upload resource as the parent found by buffer views.
+#[cfg(test)]
+pub(crate) fn with_read_only_parent(host: &crate::host::Host, start: u64, len: u64, test: impl FnOnce()) {
+    let (buffer, data) = host.upload_buffer_own(len).unwrap();
+    // SAFETY: the upload buffer is live.
+    let gpu = unsafe { buffer.GetGPUVirtualAddress() };
+    let shadow = Arc::new(Shadow::new(buffer, data, gpu, start, len));
+    let key = (start, usize::MAX);
+    {
+        let mut buffers = buffers();
+        assert!(!buffers.map.contains_key(&key));
+        buffers.insert(key.1, key.0, len);
+        buffers.map.get_mut(&key).unwrap().shadow = Some(shadow);
+    }
+    struct Remove((u64, usize));
+    impl Drop for Remove {
+        fn drop(&mut self) {
+            buffers().remove(self.0.1, self.0.0);
+        }
+    }
+    let _remove = Remove(key);
+    test();
+}
+
 /// The title released it; lists that still hold its copy keep it alive.
 pub(crate) fn unregister(resource: usize, start: u64) {
     buffers().remove(resource, start);
