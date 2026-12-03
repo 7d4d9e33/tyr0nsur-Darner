@@ -56,6 +56,14 @@ pub(super) fn size() -> (u32, u32) {
         });
         match asked {
             Some(size) if usable(size) && starts(size) => size,
+            Some(size) if usable(size) && held_to_1440(size).is_some() => {
+                let held = held_to_1440(size).unwrap_or(DEFAULT);
+                println!(
+                    "display        DARNER_NATIVE_SIZE={}x{}: the game does not start with more than 1440 lines in a shape wider than 16:9; {}x{} is used",
+                    size.0, size.1, held.0, held.1
+                );
+                held
+            }
             // Fewer than 1440 lines, or taller than 16:9: the title's UI
             // targets are smaller than its pool and it stops at its assert at
             // once (`int3` at `0x247AF2D`; a 1080p monitor with
@@ -82,10 +90,25 @@ pub(super) fn size() -> (u32, u32) {
 /// The output size before this was settable, and still the one for 16:9.
 const DEFAULT: (u32, u32) = (2560, 1440);
 
-/// Whether the title starts with an output of this size: at least 1440
-/// lines and no taller than 16:9 (see [`for_monitor`]).
+/// Whether the title starts with an output of this size: 1440 lines and no
+/// taller than 16:9 (see [`for_monitor`]), or more lines in 16:9 exactly
+/// (3840x2160). A wider shape with more than 1440 lines does not start
+/// (3840x1600 on the release, 2026-12-03): [`held_to_1440`] gives it 1440.
 fn starts((w, h): (u32, u32)) -> bool {
-    h >= DEFAULT.1 && u64::from(w) * 9 >= u64::from(h) * 16
+    let wide = u64::from(w) * 9 >= u64::from(h) * 16;
+    let sixteen_nine = u64::from(w) * 9 == u64::from(h) * 16;
+    wide && (h == DEFAULT.1 || (h > DEFAULT.1 && sixteen_nine))
+}
+
+/// A shape wider than 16:9 with more than 1440 lines, held to 1440 lines
+/// with its width in proportion (a multiple of 8): 3840x1600 gives 3456x1440.
+fn held_to_1440((w, h): (u32, u32)) -> Option<(u32, u32)> {
+    if h <= DEFAULT.1 || u64::from(w) * 9 <= u64::from(h) * 16 {
+        return None;
+    }
+    let width = (u64::from(DEFAULT.1) * u64::from(w) / u64::from(h)) as u32 / 8 * 8;
+    let size = (width, DEFAULT.1);
+    (usable(size) && starts(size)).then_some(size)
 }
 
 fn usable((w, h): (u32, u32)) -> bool {
@@ -416,6 +439,12 @@ mod tests {
         // An asked size the title starts with: 1440 lines or more, no taller than 16:9.
         assert!(starts((2560, 1440)) && starts((3840, 2160)) && starts((3440, 1440)));
         assert!(!starts((1920, 1080)) && !starts((2560, 1600)) && !starts((1280, 720)));
+        // A wide shape over 1440 lines did not start (3840x1600): held to 1440 lines.
+        assert!(!starts((3840, 1600)) && !starts((5120, 2160)));
+        assert_eq!(held_to_1440((3840, 1600)), Some((3456, 1440)));
+        assert_eq!(held_to_1440((5120, 2160)), Some((3408, 1440)));
+        assert_eq!(held_to_1440((3840, 2160)), None);
+        assert_eq!(held_to_1440((3440, 1440)), None);
     }
 
     /// The pool sizes by the formula: Series S's stock one (1920x1080

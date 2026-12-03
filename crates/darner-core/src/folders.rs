@@ -103,20 +103,23 @@ pub unsafe fn apply() -> Vec<String> {
     let home_from = home_from.filter(|_| !home_outside);
     let cache_from = cache_from.filter(|_| !cache_outside && (cache_picked || !home_outside));
     let Some(home) = crate::config::home_override().or_else(|| file.parent().map(Path::to_path_buf)) else { return said };
-    let cache = std::env::var_os(CACHE).filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| home.join("cache"));
     let (home_tried, cache_tried) = (home_from.is_some(), cache_from.is_some());
     if !home_tried && !cache_tried {
         return said;
     }
-    if let Some(from) = home_from.filter(|from| !same(from, &home) && from.is_dir()) {
+    if let Some(from) = home_from.as_deref().filter(|from| !same(from, &home) && from.is_dir()) {
         said.push(format!("Darner folder: copying settings, saves and downloads from {} to {} ...", from.display(), home.display()));
-        match copy_home(&from, &home) {
+        match copy_home(from, &home) {
             Ok(()) => said.push(format!("Darner folder: done. The old folder {} is kept; delete it once all is well.", from.display())),
             Err(e) => said.push(format!("Darner folder: not all was copied ({e}); the old folder {} is kept.", from.display())),
         }
     }
-    if let Some(from) = cache_from.filter(|from| !same(from, &cache) && from.is_dir()) {
-        said.push(move_cache(&from, &cache));
+    if let Some(from) = cache_from.as_deref().filter(|from| from.is_dir()) {
+        match move_picked_cache(from, home_from.as_deref(), &home) {
+            Ok(Some(message)) => said.push(message),
+            Ok(None) => {}
+            Err(e) => said.push(format!("Shader cache: could not verify the folders ({e:#}). Kept {} in place.", from.display())),
+        }
     }
     // Done (or said why not): the next start moves nothing. A move that waits stays.
     let kept: String = lines
@@ -131,6 +134,25 @@ pub unsafe fn apply() -> Vec<String> {
 fn same(a: &Path, b: &Path) -> bool {
     let norm = |p: &Path| p.to_string_lossy().trim_end_matches(['\\', '/']).to_ascii_lowercase();
     norm(a) == norm(b)
+}
+
+/// A pending record may come from an older menu that guessed the cache was under the home.
+fn move_picked_cache(from: &Path, old_home: Option<&Path>, home: &Path) -> anyhow::Result<Option<String>> {
+    let config = crate::Config::load()?;
+    let to = config.cache_dir.as_path();
+    if same(from, to) {
+        return Ok(None);
+    }
+    // When saves follow the home, keep the previous home's copy safe as well.
+    let old_data = old_home.filter(|_| same(&config.data_dir, &home.join("data"))).map(|old| old.join("data"));
+    for data in std::iter::once(config.data_dir.as_path()).chain(old_data.as_deref()) {
+        for cache in [from, to] {
+            if crate::policy::is_within(cache, data)? || crate::policy::is_within(data, cache)? {
+                return Ok(Some(format!("Shader cache: {} overlaps the save folder {}. Skipped the move.", cache.display(), data.display())));
+            }
+        }
+    }
+    Ok(Some(move_cache(from, to)))
 }
 
 /// One folder inside the other: nothing can be moved between them.

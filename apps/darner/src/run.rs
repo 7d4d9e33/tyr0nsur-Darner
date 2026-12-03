@@ -945,10 +945,18 @@ pub fn run(
 /// (`DARNER_CONTROLS=keyboard`) or MOUSE AND KEYBOARD is on (`DARNER_MNK=1`).
 fn keyboard_selected() -> bool {
     keyboard_selected_by(std::env::var("DARNER_CONTROLS").ok().as_deref(), std::env::var("DARNER_MNK").ok().as_deref())
+        && !xbox_asked(std::env::var("DARNER_PROMPTS").ok().as_deref())
 }
 
 fn keyboard_selected_by(controls: Option<&str>, mnk: Option<&str>) -> bool {
     controls.is_some_and(|c| c.eq_ignore_ascii_case("keyboard")) || mnk == Some("1")
+}
+
+/// `DARNER_PROMPTS=xbox`: the title's own Xbox pictures whatever CONTROLS and
+/// MOUSE AND KEYBOARD say (players on keyboard and mouse who know the pad's
+/// buttons better than our key caps).
+fn xbox_asked(prompts: Option<&str>) -> bool {
+    prompts.is_some_and(|p| p.eq_ignore_ascii_case("xbox"))
 }
 
 /// Whether the settings ask for PlayStation prompts, when they do not ask
@@ -988,6 +996,16 @@ mod prompt_choice_tests {
         assert!(!keyboard_selected_by(None, None));
         assert!(!keyboard_selected_by(Some("gamepad"), None));
         assert!(!keyboard_selected_by(Some("dualsense"), Some("0")));
+    }
+
+    /// `DARNER_PROMPTS=xbox` keeps the Xbox pictures; other values do not ask for them.
+    #[test]
+    fn xbox_pictures_when_asked() {
+        assert!(super::xbox_asked(Some("xbox")));
+        assert!(super::xbox_asked(Some("Xbox")));
+        assert!(!super::xbox_asked(Some("playstation")));
+        assert!(!super::xbox_asked(None));
+        assert!(!playstation_selected_by(None, Some("xbox")));
     }
 
     /// PlayStation buttons with CONTROLS DUALSENSE or DARNER_PROMPTS=playstation; the

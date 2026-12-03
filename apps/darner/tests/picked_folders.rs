@@ -17,6 +17,7 @@ fn darner(tmp: &Path, local: &Path) -> Command {
         .env_remove("DARNER_CACHE_DIR_PICKED")
         .env_remove("DARNER_CONFIG")
         .env_remove("DARNER_CACHE_DIR")
+        .env_remove("DARNER_DATA_DIR")
         .env_remove("DARNER_LOG_FILE");
     c
 }
@@ -109,4 +110,84 @@ fn a_cache_in_a_home_set_in_windows_waits() {
     assert!(!new.exists() && !windows.join("cache/shaders/made.bin").exists());
     let file = fs::read_to_string(old.join("folders.txt")).unwrap();
     assert!(file.contains("MOVE_HOME_FROM") && file.contains("MOVE_CACHE_FROM"), "the moves wait: {file}");
+}
+
+fn configure_paths(tmp: &Path, cache: &Path, data: &Path) {
+    fs::create_dir_all(data.join("saves")).unwrap();
+    fs::write(data.join("saves/slot1"), "save").unwrap();
+    fs::write(
+        tmp.join("darner.toml"),
+        format!("[paths]\ncache_dir = '{}'\ndata_dir = '{}'\n", cache.display(), data.display()),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_cache_pick_leaves_saves_in_a_configured_data_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let local = tmp.path().join("AppData");
+    let home = local.join("darner");
+    let data = home.join("cache");
+    let cache = tmp.path().join("configured-cache");
+    let picked = tmp.path().join("picked-cache");
+    configure_paths(tmp.path(), &cache, &data);
+    fs::create_dir_all(cache.join("shaders")).unwrap();
+    fs::write(cache.join("shaders/made.bin"), "shader").unwrap();
+    // An older F1 menu assumed the cache lived under the home folder.
+    fs::write(
+        home.join("folders.txt"),
+        format!("DARNER_CACHE_DIR={}\nMOVE_CACHE_FROM={}\n", picked.display(), data.display()),
+    )
+    .unwrap();
+
+    let output = darner(tmp.path(), &local).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(data.join("saves/slot1").is_file(), "moving the cache took the save");
+    assert_eq!(fs::read_to_string(data.join("saves/slot1")).unwrap(), "save");
+    assert!(!picked.join("saves/slot1").exists());
+    assert_eq!(fs::read_to_string(cache.join("shaders/made.bin")).unwrap(), "shader");
+}
+
+#[test]
+fn resetting_a_cache_pick_moves_shaders_back_to_the_toml_cache() {
+    let tmp = tempfile::tempdir().unwrap();
+    let local = tmp.path().join("AppData");
+    let home = local.join("darner");
+    let data = home.join("cache");
+    let cache = tmp.path().join("configured-cache");
+    let old = tmp.path().join("previous-pick");
+    configure_paths(tmp.path(), &cache, &data);
+    fs::create_dir_all(old.join("shaders")).unwrap();
+    fs::write(old.join("shaders/made.bin"), "shader").unwrap();
+    fs::write(home.join("folders.txt"), format!("DARNER_CACHE_DIR=\nMOVE_CACHE_FROM={}\n", old.display())).unwrap();
+
+    let output = darner(tmp.path(), &local).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(fs::read_to_string(cache.join("shaders/made.bin")).unwrap(), "shader");
+    assert!(!old.exists());
+    assert_eq!(fs::read_to_string(data.join("saves/slot1")).unwrap(), "save");
+}
+
+#[test]
+fn a_cache_pick_inside_the_save_folder_leaves_the_old_cache_in_place() {
+    let tmp = tempfile::tempdir().unwrap();
+    let local = tmp.path().join("AppData");
+    let home = local.join("darner");
+    let data = home.join("data");
+    let cache = tmp.path().join("configured-cache");
+    let picked = data.join("saves/cache");
+    configure_paths(tmp.path(), &cache, &data);
+    fs::create_dir_all(cache.join("shaders")).unwrap();
+    fs::write(cache.join("shaders/made.bin"), "shader").unwrap();
+    fs::write(
+        home.join("folders.txt"),
+        format!("DARNER_CACHE_DIR={}\nMOVE_CACHE_FROM={}\n", picked.display(), cache.display()),
+    )
+    .unwrap();
+
+    let output = darner(tmp.path(), &local).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(fs::read_to_string(cache.join("shaders/made.bin")).unwrap(), "shader");
+    assert!(!picked.join("shaders/made.bin").exists());
+    assert_eq!(fs::read_to_string(data.join("saves/slot1")).unwrap(), "save");
 }

@@ -335,6 +335,7 @@ const KEPT: &[&str] = &[
     // (Said by `darner_core::folders::apply`: these two came from F1's picks, not from Windows.)
     "DARNER_HOME_PICKED",
     "DARNER_CACHE_DIR_PICKED",
+    "DARNER_KEEP_OLD_SHADERS",
     "DARNER_ADAPTER",
     "DARNER_CONFIG",
     "DARNER_GAME_DIR",
@@ -520,7 +521,11 @@ pub(crate) fn clear_stale_shaders(named_cache: bool) {
 /// deleted; the mark then names `id`.
 fn clear_stale_in(cache: &Path, id: &str) -> std::io::Result<Option<u64>> {
     let mark = cache.join(TRANSLATOR_MARK);
-    let old = std::fs::read_to_string(&mark).ok();
+    let old = match std::fs::read(&mark) {
+        Ok(bytes) => String::from_utf8(bytes).ok(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
     if old.as_deref().map(str::trim) == Some(id) {
         return Ok(None);
     }
@@ -1777,6 +1782,14 @@ pub(crate) fn prefer_hardware_rt_env() {
         // switch yet (`darner_gpu::hwrt::requested` reads it once, at the HLE module list).
         unsafe { std::env::set_var("DARNER_HW_RT", "1") };
         println!("Ray tracing runs on this card's ray tracing cores (DARNER_HW_RT=1; DARNER_RT_HARDWARE=0: in shaders).");
+        // In the play log too: its header names the switches as the menu set them (BVH_BUILDER,
+        // no HW_RT), so a shared log read as "software" ray tracing was hardware all along.
+        if let Some(log) = std::env::var_os("DARNER_LOG_FILE") {
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(log) {
+                let _ = writeln!(f, "# ray tracing: on the card's cores (DARNER_HW_RT=1 from F1 RAY TRACING; DARNER_RT_HARDWARE=0 keeps it in shaders)");
+            }
+        }
     }
 }
 
@@ -2004,6 +2017,11 @@ fn warmup_mark(home: &Path, program: &Path) -> Option<PathBuf> {
     mark_path(home, program).filter(|mark| !mark.is_file())
 }
 
+/// This process was started again by an earlier one (F1's restart, or the title's own).
+fn relaunched() -> bool {
+    std::env::var_os("DARNER_MENU_PLAY").is_some() || std::env::var_os("DARNER_RELAUNCHED_FROM").is_some()
+}
+
 /// The warmed mark for this exe's bytes, there or not.
 fn mark_path(home: &Path, program: &Path) -> Option<PathBuf> {
     let bytes = std::fs::read(program).ok()?;
@@ -2056,9 +2074,9 @@ pub(crate) fn preload_needed(ready: &Ready) -> Option<PathBuf> {
     if ready.warmup_mark.is_some() {
         return ready.warmup_mark.clone();
     }
-    // Not forced (user, 2026-11-30): a cache without made pipelines is preloaded only with
-    // `DARNER_FIRST_START_PRELOAD=1`; otherwise only F1's PRELOAD SHADERS preloads.
-    if std::env::var("DARNER_FIRST_START_PRELOAD").as_deref() != Ok("1") {
+    // A start whose shaders are not fully preloaded opens the preload window (user, 2026-12-02);
+    // `DARNER_FIRST_START_PRELOAD=0`: only F1's PRELOAD SHADERS preloads. Not on a restart.
+    if std::env::var("DARNER_FIRST_START_PRELOAD").as_deref() == Ok("0") || relaunched() {
         return None;
     }
     let cfg = darner_core::Config::load().ok()?;
@@ -2203,14 +2221,17 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
     // A named DARNER_CACHE_DIR (benches, tests) preloads only when its pipelines are missing.
     let restart = s.contains_key("DARNER_WARMUP_RESTART");
     let named_cache = darner_core::folders::cache_named();
-    // Not forced (user, 2026-11-30): only F1's PRELOAD SHADERS preloads, or
-    // `--set DARNER_FIRST_START_PRELOAD=1` for the old first-start preload.
-    let first_start = s.get("DARNER_FIRST_START_PRELOAD").is_some_and(|v| v == "1");
+    // A start whose shaders are not fully preloaded (no completed preload recorded for this
+    // darner.exe) opens the preload window before the game (user, 2026-12-02); its Play now
+    // skips it, and the next start asks again until one preload completes.
+    // `--set DARNER_FIRST_START_PRELOAD=0`: only F1's PRELOAD SHADERS preloads. Not on a
+    // restart (F1's, or the title's own): the start before it already asked.
+    let first_start = s.get("DARNER_FIRST_START_PRELOAD").is_none_or(|v| v != "0") && !relaunched();
     let warmup_mark = if restart || named_cache || !first_start { None } else { warmup_mark(&home, &program) };
     let preload_mark = (!restart).then(|| mark_path(&home, &program)).flatten();
     if warmup_mark.is_some() {
-        println!("First start of this version of darner.exe: preloading shaders before the game starts.");
-        println!("This can take a while and is recorded once it succeeds.");
+        println!("The shaders are not fully preloaded for this version of darner.exe: preloading them before the game starts.");
+        println!("This can take a while. \"Play now\" in the window starts the game at once; what was made is kept.");
     }
     // Where the menu saves, and how it starts the title again: with this start's options.
     s.insert("DARNER_MENU_FILE".to_owned(), menu_file.to_string_lossy().into_owned());
@@ -2824,6 +2845,8 @@ mod tests {
         for name in ["DARNER_HOME", "DARNER_Home", "DARNER_CACHE_DIR", "DARNER_DATA_DIR"] {
             assert!(!stale_switch(name), "{name}");
         }
+        assert!(!stale_switch("DARNER_KEEP_OLD_SHADERS"));
+        assert!(!stale_switch("Darner_Keep_Old_Shaders"));
         assert!(stale_switch("DARNER_PRELOAD"));
         assert!(stale_switch("DARNER_LOG_FILE"));
     }
