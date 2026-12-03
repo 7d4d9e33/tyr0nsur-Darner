@@ -644,12 +644,18 @@ fn ensure_twin(this: This) -> Option<std::sync::Arc<Twin>> {
     }
     let created = twin_texture(&r.desc, &host.texture);
     if r.desc.flags & 6 == 6 {
-        tracing::info!(
-            resource = ?this,
-            desc = ?r.desc,
-            twin = created.is_some(),
-            "depth texture with unordered access (lazy twin)"
-        );
+        // (Which of the two: a log with DARNER_DEPTH_TWINS=0 read "(lazy twin)" for
+        // depth textures that got none, as if the switch had not been taken.)
+        if created.is_some() {
+            tracing::info!(resource = ?this, desc = ?r.desc, twin = true, "depth texture with unordered access: lazy twin made");
+        } else {
+            tracing::info!(
+                resource = ?this,
+                desc = ?r.desc,
+                twin = false,
+                "depth texture with unordered access: no twin (DARNER_DEPTH_TWINS, or the format has none)"
+            );
+        }
     }
     *twin = created.clone();
     created
