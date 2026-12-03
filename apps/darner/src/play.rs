@@ -1555,6 +1555,14 @@ fn older_rtx(name: &str) -> bool {
     darner_hle::streamline::rtx_generation(name).is_some_and(|(series, workstation)| !workstation && matches!(series, 20 | 30))
 }
 
+/// Whether the player set `key` themselves: a line of the settings file (F1 writes there), a
+/// `--set`, or the environment; not a default of darner.exe's.
+fn player_set(menu: &[(String, String)], o: &Play, key: &str) -> bool {
+    menu.iter().any(|(k, _)| k == key)
+        || o.more.iter().map(|m| darner_core::renamed::new_names(m)).any(|m| m.split_once('=').is_some_and(|(k, _)| k.trim() == key))
+        || std::env::var_os(key).is_some()
+}
+
 /// An AMD Radeon card, by its adapter name ("AMD Radeon RX 9070 XT", "Radeon RX 6600 XT").
 fn amd_card(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
@@ -2212,6 +2220,17 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
         && darner_hle::streamline::adapter_name().is_some_and(|c| amd_card(&c))
     {
         s.insert("DARNER_VIEW_START_REMAINDER".to_owned(), "0".to_owned());
+    }
+    // The relay (DARNER_RELAY) at stage 0 on AMD cards unless the player set it (the settings
+    // file, F1, `--set` or the environment). Players' AMD runs with ray tracing off, 2026-12-02/03:
+    // at stage 2, 4.8 device losses an hour with Resizable BAR and 16 without; at stage 1 too
+    // (RX 6800); at stage 0, three players who lost the card every run at a fixed spot or within
+    // minutes (RX 6700 XT, RX 6800, RX 7900 GRE) played 20 to 50 minutes clean.
+    // DARNER_PLACED_CONSTANTS=0 at stage 2 did not stop it (RX 6700 XT). Stage 0 costs about
+    // half the frame rate.
+    if !player_set(&menu, o, "DARNER_RELAY") && darner_hle::streamline::adapter_name().is_some_and(|c| amd_card(&c)) {
+        s.insert("DARNER_RELAY".to_owned(), "0".to_owned());
+        println!("AMD card: RELAY is at stage 0 (fewer device losses, lower frame rate); set RELAY in F1 to change it.");
     }
     // MFG Unlocker (F1, MFG UNLOCKER): DLSS frame generation on RTX 20 and 30 cards. Asked once
     // on such a card with DLSS on, where the choice was never made and no mod DLL is beside us.
