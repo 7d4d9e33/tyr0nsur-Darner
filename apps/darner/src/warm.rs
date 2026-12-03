@@ -497,6 +497,19 @@ pub fn into_library(jobs: Option<usize>) -> Result<()> {
     Ok(())
 }
 
+/// Wait until the output reader finishes or the worker goes silent.
+fn watchdog_hung(heard: &Mutex<Instant>, over: &AtomicBool, tick: Duration, longest: Duration) -> bool {
+    loop {
+        std::thread::park_timeout(tick);
+        if over.load(Ordering::Acquire) {
+            return false;
+        }
+        if lock(heard).elapsed() > longest {
+            return true;
+        }
+    }
+}
+
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -522,14 +535,10 @@ fn child(these: &[usize], mut each: impl FnMut(usize, f64, bool)) -> (usize, Opt
     let hung = AtomicBool::new(false);
     let mut made = 0;
     std::thread::scope(|s| {
-        s.spawn(|| {
-            while !over.load(Ordering::Relaxed) {
-                std::thread::sleep(Duration::from_millis(500));
-                if lock(&heard).elapsed() > LONGEST {
-                    hung.store(true, Ordering::Relaxed);
-                    let _ = lock(&process).kill();
-                    return;
-                }
+        let watchdog = s.spawn(|| {
+            if watchdog_hung(&heard, &over, Duration::from_millis(500), LONGEST) {
+                hung.store(true, Ordering::Relaxed);
+                let _ = lock(&process).kill();
             }
         });
         for line in BufReader::new(out).lines().map_while(Result::ok) {
@@ -543,7 +552,8 @@ fn child(these: &[usize], mut each: impl FnMut(usize, f64, bool)) -> (usize, Opt
                 each(n, ms, there == "1");
             }
         }
-        over.store(true, Ordering::Relaxed);
+        over.store(true, Ordering::Release);
+        watchdog.thread().unpark();
     });
     let status = lock(&process).wait();
     let well = status.as_ref().is_ok_and(|s| s.success());
