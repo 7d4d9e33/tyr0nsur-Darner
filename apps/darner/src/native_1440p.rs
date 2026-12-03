@@ -128,6 +128,10 @@ const LEGACY_UI_HEIGHT: u32 = 2160;
 /// 0x4000000`, the Series X value (Series S: `0x5200000`, picked by
 /// `cmovne` on the title's Series S check).
 const UI_POOL: u32 = 0x0247_ad4a;
+/// The same pool's Series S size, five bytes before: `mov eax, 0x5200000`
+/// (82 MiB), which the `cmovne` takes on Series S only. Patched only on
+/// Series S, so Series X images stay byte for byte as they were.
+const UI_POOL_S: u32 = 0x0247_ad45;
 const TEMPORAL_SCALE: u32 = 0x028f_1e7e;
 /// The settings collection's copy (`0x1D70750`), which every settings store
 /// goes through (the init's apply, the runtime updates, the backups): its
@@ -192,8 +196,10 @@ fn ui_surface_bytes(width: u32, height: u32) -> Result<u64> {
 }
 
 /// Patches `image` for a 2560x1440 output; the scene is drawn at 2560x1440,
-/// or at 1920x1080 with `render_1080p`. Returns the scene's size.
-pub(super) fn prepare(image: &mut PreparedImage, render_1080p: bool) -> Result<(u32, u32)> {
+/// or at 1920x1080 with `render_1080p`. Returns the scene's size. With
+/// `series_s` the Series S pool size is grown too: its stock 82 MiB holds
+/// two 3840x2160 legacy surfaces and two 1920x1080 targets, not 1440p ones.
+pub(super) fn prepare(image: &mut PreparedImage, render_1080p: bool, series_s: bool) -> Result<(u32, u32)> {
     ensure!(
         allow_modded() || image.original_hash.to_hex().as_str() == RETAIL_BUILD,
         "1440p output is only known for the retail build {RETAIL_BUILD} (set {ALLOW_MODDED_ENV}=1 to allow a modded copy)"
@@ -219,6 +225,11 @@ pub(super) fn prepare(image: &mut PreparedImage, render_1080p: bool) -> Result<(
     let pool = field::<5>(image, UI_POOL)?;
     ensure!(*pool == [0xb9, 0, 0, 0, 4], "unexpected Series X UI pool size");
     pool[1..].copy_from_slice(&pool_size.to_le_bytes());
+    if series_s {
+        let pool_s = field::<5>(image, UI_POOL_S)?;
+        ensure!(*pool_s == [0xb8, 0, 0, 0x20, 5], "unexpected Series S UI pool size");
+        pool_s[1..].copy_from_slice(&pool_size.to_le_bytes());
+    }
 
     // The output settings as Series S's preset has them (legacy UI flag 1,
     // legacy UI size 3840x2160), with a 2560x1440 output, written into the
@@ -374,6 +385,25 @@ mod tests {
     }
 
     #[test]
+    fn grows_the_series_s_ui_pool_to_the_series_x_size() {
+        let Some(path) = std::env::var_os("DARNER_DISPLAY_PROFILE_TEST_IMAGE") else {
+            return;
+        };
+        let bytes = std::fs::read(path).unwrap();
+        // Series X: the Series S size stays stock.
+        let mut image = darner_loader::prepare(&bytes).unwrap();
+        prepare(&mut image, false, false).unwrap();
+        assert_eq!(*field::<5>(&mut image, UI_POOL_S).unwrap(), [0xb8, 0, 0, 0x20, 5]);
+        // Series S: both sizes are the 1440p one.
+        let mut image = darner_loader::prepare(&bytes).unwrap();
+        prepare(&mut image, false, true).unwrap();
+        let x = *field::<5>(&mut image, UI_POOL).unwrap();
+        let s = *field::<5>(&mut image, UI_POOL_S).unwrap();
+        assert_eq!((s[0], &s[1..]), (0xb8, &x[1..]));
+        assert!(u32::from_le_bytes(x[1..].try_into().unwrap()) > 0x0520_0000);
+    }
+
+    #[test]
     fn patches_the_retail_image_for_1440p() {
         let Some(path) = std::env::var_os("DARNER_DISPLAY_PROFILE_TEST_IMAGE") else {
             return;
@@ -381,7 +411,7 @@ mod tests {
         let bytes = std::fs::read(path).unwrap();
         for (render_1080p, scene) in [(false, (2560, 1440)), (true, (1920, 1080))] {
             let mut image = darner_loader::prepare(&bytes).unwrap();
-            assert_eq!(prepare(&mut image, render_1080p).unwrap(), scene);
+            assert_eq!(prepare(&mut image, render_1080p, false).unwrap(), scene);
             assert!(same(&field::<16>(&mut image, SDR_MODE).unwrap()[..], STOCK_SDR_MODE));
             let scale = f32::from_le_bytes(*field::<4>(&mut image, TEMPORAL_SCALE).unwrap());
             assert_eq!((width() as f32 * scale) as u32, scene.0);
@@ -396,7 +426,7 @@ mod tests {
             let back = i32::from_le_bytes(code[code.len() - 4..].try_into().unwrap());
             assert_eq!((SETTINGS_CAVE + code.len() as u32).wrapping_add_signed(back), SETTINGS_COPY + SETTINGS_COPY_LEN as u32);
             // Patched once, the image is no longer the stock one: refused.
-            assert!(prepare(&mut image, render_1080p).is_err());
+            assert!(prepare(&mut image, render_1080p, false).is_err());
         }
     }
 
@@ -428,7 +458,7 @@ mod tests {
             for mode in [Mode::Dlaa, Mode::Quality, Mode::Balanced, Mode::Performance, Mode::UltraPerformance] {
                 let mut image = darner_loader::prepare(&bytes).unwrap();
                 if native {
-                    prepare(&mut image, false).unwrap();
+                    prepare(&mut image, false, false).unwrap();
                 }
                 prepare_upscaler(&mut image, mode).unwrap();
                 assert_eq!(*field::<8>(&mut image, RENDERER_SELECTION).unwrap(), [0xb8, 7, 0, 0, 0, 0x90, 0x90, 0x90]);
