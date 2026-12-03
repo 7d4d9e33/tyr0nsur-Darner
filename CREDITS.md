@@ -84,6 +84,7 @@ The name Darner was suggested by [u/Virtual_Spare_3037](https://www.reddit.com/u
 - Claude
 - cnuonr
 - codec_d
+- Coder629nx
 - Codex
 - Codex Assistant
 - compaccount1-coder
