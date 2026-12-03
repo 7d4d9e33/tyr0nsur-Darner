@@ -264,6 +264,23 @@ fn blas_builds_on() -> bool {
     })
 }
 
+/// `DARNER_HW_RT_TLAS_FRESH=1` (a test, #343; off): every TLAS build gets a buffer of its
+/// own instead of rebuilding the last one in place. A TLAS copy makes its destination name
+/// the source's buffer at record time, and lists are recorded on several threads in another
+/// order than they run: a build recorded before the copy rebuilds in place the buffer that
+/// the copy's readers (a frame's tracing, perhaps on another queue) still read. The old
+/// buffers go when no list keeps them.
+fn tlas_fresh() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("DARNER_HW_RT_TLAS_FRESH").is_some_and(|v| v == "1");
+        if on {
+            tracing::info!("hardware RT: every TLAS build gets a buffer of its own (DARNER_HW_RT_TLAS_FRESH=1)");
+        }
+        on
+    })
+}
+
 /// `DARNER_HW_RT_TLAS_INSTANCES=0` (a test, #31): every TLAS is built empty,
 /// with no instance remap before it; BLASes are built as usual.
 fn tlas_instances_on() -> bool {
@@ -2659,7 +2676,7 @@ impl HwRtManager {
             crate::pagemap::declare(console_va, size, crate::pagemap::ACCEL);
         }
         let need = size.max(256).next_multiple_of(256);
-        if !force_new {
+        if !force_new && !(kind == AsKind::Tlas && tlas_fresh()) {
             let map = self.as_map.read().unwrap_or_else(|e| e.into_inner());
             if let Some(existing) = map.get(&console_va)
                 && existing.kind == kind
