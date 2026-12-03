@@ -584,6 +584,20 @@ pub fn run(
         },
         None => images,
     };
+    // A smaller streaming heap (`DARNER_TILE_HEAP_MB`, off without it), for a PC with little RAM.
+    let images = match heap_budget::tile_heap_asked().filter(|_| series_x) {
+        Some(mb) => match heap_budget::prepare_tile_heap(&mut prepared, mb) {
+            Ok(()) => {
+                println!("memory         streaming heap {mb} MiB (stock 6236 MiB)");
+                image_folder_with(&images, &format!("tileheap{mb}"))?
+            }
+            Err(e) => {
+                println!("memory         the streaming heap was not made smaller: {e:#}");
+                images
+            }
+        },
+        None => images,
+    };
     darner_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?);
     let image = darner_loader::load(&prepared, &images)?;
     // The program is mapped from the copy `load` wrote: the file's bytes
