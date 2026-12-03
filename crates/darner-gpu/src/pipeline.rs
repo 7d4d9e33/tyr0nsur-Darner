@@ -568,6 +568,13 @@ pub(crate) fn bound(this: This) {
     for shader in &p.shaders {
         tracing::info!(pipeline = ?this, frame, stage = shader.stage, size = shader.container.len(), hash = %shader.hash, "first bind");
     }
+    // In the trail a device removal reports: a pipeline first drawn with just before a removal
+    // is the first suspect (#297: two mesh shaders first bound 13 s before it).
+    #[cfg(windows)]
+    crate::host::trail(|| {
+        let shaders: Vec<String> = p.shaders.iter().map(|s| format!("{} {}", s.stage, s.hash)).collect();
+        format!("first bind, frame {frame}: [{}]", shaders.join(", "))
+    });
     #[cfg(windows)]
     loose_trace::first_bind(this, p.trace_creation, &p.shaders);
 }
