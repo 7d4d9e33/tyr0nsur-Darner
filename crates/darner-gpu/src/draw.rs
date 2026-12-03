@@ -3690,6 +3690,10 @@ impl State {
         // submission, `crate::host::heap_order`.)
         let ordered = crate::host::heap_order::on().then(crate::host::heap_order::open);
         if host.buffer_frame.swap(frame, Ordering::Relaxed) == frame {
+            // (Its submission waits for the pass, `heap_order::take_into`.)
+            if ordered.is_some() {
+                list.skipped_heap_pass();
+            }
             return Some(gpu);
         }
         let started = std::time::Instant::now();
