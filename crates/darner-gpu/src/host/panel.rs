@@ -675,15 +675,11 @@ fn numbers(c: [f64; COUNTERS], ms: f64, worst: f64, cost: f64, pc: Pc, output: (
         crate::console::Console::SeriesX => "SERIES X",
     };
     let dlss = crate::streamline::upscaled_lately();
-    // Which ray tracing runs: the card's own (DXR, `DARNER_HW_RT=1`), ours
-    // in shaders (`DARNER_BVH_BUILDER=1`), or none.
-    let rays = if crate::hwrt::active() {
-        ("HARDWARE (DXR)", true)
-    } else if std::env::var_os("DARNER_BVH_BUILDER").is_some_and(|v| v == "1") {
-        ("SOFTWARE", true)
-    } else {
-        ("OFF", false)
-    };
+    let ray_mode = crate::hwrt::active_mode();
+    let rays = (
+        if ray_mode == crate::hwrt::Mode::Hardware { "HARDWARE (DXR)" } else { ray_mode.label() },
+        ray_mode != crate::hwrt::Mode::Off,
+    );
     Numbers {
         ms,
         worst,
