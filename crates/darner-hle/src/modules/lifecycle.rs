@@ -1274,6 +1274,8 @@ fn end() {
     // Compiled host pipelines kept for the next run.
     #[cfg(windows)]
     darner_gpu::pipeline::save_pipeline_cache();
+    // The lines still queued for the log file would go with the process.
+    darner_core::logging::flush(std::time::Duration::from_secs(2));
     // SAFETY: ends this process, as the console ends a suspended title.
     unsafe { TerminateProcess(GetCurrentProcess(), 0) };
 }

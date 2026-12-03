@@ -1279,6 +1279,19 @@ pub(crate) fn upscaled_lately() -> Option<(&'static str, [u32; 2], [u32; 2], Opt
     })
 }
 
+/// The render width over the output width of the last DLSS upscaling, as bits
+/// (0: none yet).
+static RENDER_RATIO: AtomicU32 = AtomicU32::new(0);
+
+/// The scene's width over the display's width while DLSS is on: that of the
+/// last upscaling, else the asked mode's scale; `None` without DLSS
+/// (`crate::mip_bias`, read at each sampler made: two atomic loads).
+pub(crate) fn render_ratio() -> Option<f32> {
+    let plan = PLAN.get().filter(|p| p.dlss)?;
+    let last = f32::from_bits(RENDER_RATIO.load(Relaxed));
+    Some(if last > 0.0 { last } else { plan.asked.mode.scale() })
+}
+
 pub fn upscaling() -> bool {
     PLAN.get().is_some_and(|p| p.dlss)
 }
@@ -2430,6 +2443,9 @@ fn record_mode(list: *mut c_void, textures: &Textures, camera: &plan::Camera, pr
     let changed = calls.last != Some((mode, camera.render, output));
     calls.last = Some((mode, camera.render, output));
     *LAST_UPSCALE.lock().unwrap_or_else(|e| e.into_inner()) = Some((mode, camera.render, output, plan.asked.preset, std::time::Instant::now()));
+    if output[0] > 0 {
+        RENDER_RATIO.store((camera.render[0] as f32 / output[0] as f32).to_bits(), Relaxed);
+    }
     let token = frame_token(sl, id as u32).ok_or("no frame token")?;
     // `DARNER_DLSS_PLANES_ORDER=1` (read once, off by default; from
     // stasadance's PR #3743 on the old GitHub repo, a48d4df058 + 29cdc4af46): the nearer

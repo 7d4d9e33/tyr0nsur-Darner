@@ -1506,9 +1506,23 @@ pub(crate) fn removal_context() -> String {
 /// whoever finds the host device removed. Always: a crash path.
 pub(crate) fn log_removal_context() {
     static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if SAID.swap(true, Ordering::Relaxed) {
+    static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if SAID.swap(true, Ordering::AcqRel) {
+        // Another thread found the device gone first and is writing this.
+        // Waiting for it (a while at most, in case it waits for a lock held
+        // here): returning at once let this thread's failure end the process
+        // before the report was in the log (5 of 13 losses on an RTX 3090).
+        let since = std::time::Instant::now();
+        while !DONE.load(Ordering::Acquire) && since.elapsed() < std::time::Duration::from_secs(3) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         return;
     }
+    say_removal_context();
+    DONE.store(true, Ordering::Release);
+}
+
+fn say_removal_context() {
     tracing::error!("when the host device went: {}", removal_context());
     let Some(host) = host() else { return };
     // SAFETY: plain queries of a removed device.
@@ -8722,6 +8736,7 @@ pub use hdr::hdr_display_info;
 pub(crate) use hdr::{hdr_active, paper_white, set_plane_color_space};
 mod menu;
 pub use menu::{settings_pad_capture, settings_pad_key};
+pub(crate) use menu::{followed as followed_link, merged_settings, presets as menu_presets, rows as menu_rows, settings_file, write_whole};
 mod pace;
 mod low_commit;
 mod panel;
@@ -18893,6 +18908,22 @@ fn exit_after_world() {
     let Some(since) = crate::world_since() else { return };
     if since.elapsed().as_secs() >= after_s {
         tracing::info!(after_s, "ending the process {after_s} s after the world was first drawn (DARNER_EXIT_AFTER_WORLD_S)");
+        // The instrumented build of profile-guided optimisation (`scripts\pgo.ps1 instrument`:
+        // `-Cprofile-generate --cfg darner_pgo_gen`) writes its profile here: the profile
+        // runtime writes it from an atexit handler, and `std::process::exit` is ExitProcess
+        // on Windows, which runs none. A cfg and not a cargo feature, as a feature changes
+        // the crates' symbol names and the profile is matched by them. Without
+        // `-Cprofile-generate` a build with the cfg does not link (the writer is not there).
+        #[cfg(darner_pgo_gen)]
+        {
+            unsafe extern "C" {
+                fn __llvm_profile_write_file() -> i32;
+            }
+            // SAFETY: the profile runtime's own writer, which takes no arguments and may be
+            // called at any time.
+            let failed = unsafe { __llvm_profile_write_file() };
+            tracing::info!(failed, "instrumented build: the profile was written (0) or not (anything else)");
+        }
         // (The log writer drains and flushes in this time.)
         std::thread::sleep(std::time::Duration::from_millis(400));
         std::process::exit(0);

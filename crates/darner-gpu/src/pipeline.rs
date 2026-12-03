@@ -1292,6 +1292,14 @@ pub(crate) mod host;
 pub mod known;
 #[cfg(windows)]
 mod library;
+
+/// Saves the host pipeline library now (a process that is about to end at
+/// once, as the settings menu's save and close or restart ends it, would
+/// otherwise lose every pipeline made since the last save).
+pub(crate) fn save_library_now() {
+    #[cfg(windows)]
+    library::save(true);
+}
 #[cfg(windows)]
 pub(crate) mod loose_trace;
 #[cfg(windows)]
