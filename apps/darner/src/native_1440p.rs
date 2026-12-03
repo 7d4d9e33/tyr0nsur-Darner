@@ -55,7 +55,18 @@ pub(super) fn size() -> (u32, u32) {
             Some((w.trim().parse::<u32>().ok()?, h.trim().parse::<u32>().ok()?))
         });
         match asked {
-            Some(size) if usable(size) => size,
+            Some(size) if usable(size) && starts(size) => size,
+            // Fewer than 1440 lines, or taller than 16:9: the title's UI
+            // targets are smaller than its pool and it stops at its assert at
+            // once (`int3` at `0x247AF2D`; a 1080p monitor with
+            // DARNER_NATIVE_SIZE=1920x1080 on Series X, 2026-12-03).
+            Some(size) if usable(size) => {
+                println!(
+                    "display        DARNER_NATIVE_SIZE={}x{} left out: the game stops at start below 1440 lines or taller than 16:9; 2560x1440 is used (the window scales it to the screen)",
+                    size.0, size.1
+                );
+                DEFAULT
+            }
             // The monitor's shape only with DARNER_NATIVE_WIDE=1: a wider
             // output (3440x1440) breaks the picture past 2560 columns (the
             // title's upscaler and window stay 2560 wide: a seam at 74.4%,
@@ -70,6 +81,12 @@ pub(super) fn size() -> (u32, u32) {
 
 /// The output size before this was settable, and still the one for 16:9.
 const DEFAULT: (u32, u32) = (2560, 1440);
+
+/// Whether the title starts with an output of this size: at least 1440
+/// lines and no taller than 16:9 (see [`for_monitor`]).
+fn starts((w, h): (u32, u32)) -> bool {
+    h >= DEFAULT.1 && u64::from(w) * 9 >= u64::from(h) * 16
+}
 
 fn usable((w, h): (u32, u32)) -> bool {
     (1280..=7680).contains(&w) && (720..=4320).contains(&h) && w % 8 == 0 && h % 8 == 0
@@ -382,6 +399,9 @@ mod tests {
         assert_eq!(for_monitor((1920, 1200)), (2560, 1440));
         assert_eq!(for_monitor((2560, 1600)), (2560, 1440));
         assert_eq!(for_monitor((3840, 2400)), (2560, 1440));
+        // An asked size the title starts with: 1440 lines or more, no taller than 16:9.
+        assert!(starts((2560, 1440)) && starts((3840, 2160)) && starts((3440, 1440)));
+        assert!(!starts((1920, 1080)) && !starts((2560, 1600)) && !starts((1280, 720)));
     }
 
     #[test]

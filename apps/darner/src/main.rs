@@ -603,6 +603,21 @@ enum Console {
     SeriesS,
 }
 
+/// The arguments with `play` put first where none or only options follow the
+/// program's name (not for a look at the help or the version), on Windows.
+fn with_play(mut args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
+    let first = args.get(1).map(|a| a.to_string_lossy().into_owned());
+    let to_play = match first.as_deref() {
+        None => true,
+        Some("-h" | "--help" | "-V" | "--version") => false,
+        Some(a) => a.starts_with('-'),
+    };
+    if to_play && cfg!(windows) {
+        args.insert(1.min(args.len()), "play".into());
+    }
+    args
+}
+
 fn main() -> Result<()> {
     // Settings, saves and caches kept under the project's earlier name are found under this one.
     // Not for a look at the help or the version (codeberg #171): those moved the old folder.
@@ -646,9 +661,23 @@ fn main() -> Result<()> {
             return Ok(());
         }
     }
-    // Started with nothing after its name (a double click): play.
+    // Started with nothing after its name (a double click): play. Started with
+    // options and no command (`darner.exe --set X=1` in a shortcut, #324):
+    // play's options. An error in what was given stays on screen in a console
+    // of its own (a shortcut's), which otherwise closed before it could be read.
     let bare = std::env::args_os().len() == 1;
-    let cli = if bare && cfg!(windows) { Cli::parse_from(["darner", "play"]) } else { Cli::parse() };
+    let cli = match Cli::try_parse_from(with_play(std::env::args_os().collect())) {
+        Ok(cli) => cli,
+        Err(e) => {
+            let _ = e.print();
+            #[cfg(windows)]
+            if e.use_stderr() && play::console_is_ours() {
+                println!("Press Enter to close.");
+                let _ = std::io::stdin().read_line(&mut String::new());
+            }
+            std::process::exit(e.exit_code());
+        }
+    };
     // Play puts its settings into the environment and names its log file
     // before anything else is set up.
     #[cfg(windows)]
@@ -955,6 +984,22 @@ mod tests {
         &["translate", "synthetic-input", "--warm", "synthetic-hashes"],
         &["shaders", "synthetic-input"],
     ];
+
+    /// #324: options with no command are play's; a command or a look at the
+    /// help is left as it is.
+    #[cfg(windows)]
+    #[test]
+    fn options_alone_are_plays() {
+        let with = |a: &[&str]| -> Vec<String> {
+            super::with_play(a.iter().map(Into::into).collect()).iter().map(|a| a.to_string_lossy().into_owned()).collect()
+        };
+        assert_eq!(with(&["darner"]), ["darner", "play"]);
+        assert_eq!(with(&["darner", "--set", "DARNER_X=1"]), ["darner", "play", "--set", "DARNER_X=1"]);
+        assert_eq!(with(&["darner", "play", "--set", "DARNER_X=1"]), ["darner", "play", "--set", "DARNER_X=1"]);
+        assert_eq!(with(&["darner", "--help"]), ["darner", "--help"]);
+        assert_eq!(with(&["darner", "preload"]), ["darner", "preload"]);
+        assert!(Cli::try_parse_from(with(&["darner", "--set", "DARNER_TEX_PARK_MAX_MB=3072"])).is_ok());
+    }
 
     fn parse_shader_jobs(args: &[&str], job_args: &[&str]) -> Result<Option<usize>, clap::Error> {
         let cli = Cli::try_parse_from(
