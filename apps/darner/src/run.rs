@@ -434,17 +434,14 @@ pub fn run(
     let fsr_path = std::env::var_os("DARNER_FSR_PATH").is_some_and(|v| v == "1");
     // (FSR 3 frame generation reads the upscaling's inputs as DLSS Frame
     // Generation does: the title renders through its FidelityFX path too.)
-    // Series S keeps its established title dimensions. Series X uses the
-    // existing startup scale patch only when the host upscaler passed preflight.
-    let pc_mode = pc_fsr && matches!(console, Console::SeriesX);
     let (upscaler, changed) = upscaler_mode(
-        available.dlss || available.framegen || available.fsr_framegen || pc_mode || fsr_path,
+        available.dlss || available.framegen || available.fsr_framegen || pc_fsr || fsr_path,
         // The PC upscaler takes the title's upscalings as DLSS does, so the
         // Series X "no DLSS" refusal is not for it. Passing `available.dlss`
         // alone, as the combine did, left the title's FidelityFX path out
         // and no PC upscaler was ever made (DARNER_PC_FSR=1 run, 2026-11-29:
         // "upscaler available", then no context created). As AwkGrep256's c2717306 had it.
-        available.dlss || pc_mode,
+        available.dlss || pc_fsr,
         asked.series_s,
         asked.mode,
     );
