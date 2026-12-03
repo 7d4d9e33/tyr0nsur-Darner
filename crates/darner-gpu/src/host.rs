@@ -1398,11 +1398,23 @@ pub(crate) fn removal_context() -> String {
     use std::fmt::Write;
     let now = now_us();
     let ms = |at: u64| now.saturating_sub(at) as f64 / 1000.0;
-    let phase = match SUBMITTING[0].load(Ordering::Relaxed) {
-        0 => "between submissions (nothing of ours was running on the card)",
-        1 => "preparing a submission (nothing of ours was running on the card)",
-        2 => "waiting for the card to run a submission",
-        _ => "copying back what a submission wrote (nothing of ours was running on the card)",
+    // What the submitting thread was doing says nothing of the card: submissions sent before
+    // (the relay's flights) may still be on it. Players read "nothing of ours was running" as
+    // an idle card while 24 submissions were in flight (#303, TheBen on #297).
+    let started = STARTED.load(Ordering::Relaxed);
+    let finished = FINISHED.load(Ordering::Relaxed);
+    // (`STARTED` counts a submission from the start of its preparing.)
+    let doing = SUBMITTING[0].load(Ordering::Relaxed);
+    let on_card = match started.saturating_sub(finished).saturating_sub(u64::from(doing == 1)) {
+        0 => "nothing of ours was on the card".to_owned(),
+        1 => "1 submission of ours was still on the card".to_owned(),
+        n => format!("{n} submissions of ours were still on the card"),
+    };
+    let phase = match doing {
+        0 => format!("between submissions ({on_card})"),
+        1 => format!("preparing a submission ({on_card})"),
+        2 => "waiting for the card to run a submission".to_owned(),
+        _ => format!("copying back what a submission wrote ({on_card})"),
     };
     let mut text = format!(
         "the submitting thread was {phase}, of {} lists, for {:.1} ms; {}; objects let go at once {} and after a running submission {}; submissions started {} finished {}",
@@ -1411,8 +1423,8 @@ pub(crate) fn removal_context() -> String {
         crate::pipeline::library_removal_note(),
         RETIREMENTS[0].load(Ordering::Relaxed),
         RETIREMENTS[1].load(Ordering::Relaxed),
-        STARTED.load(Ordering::Relaxed),
-        FINISHED.load(Ordering::Relaxed),
+        started,
+        finished,
     );
     let trail = TRAIL.lock().unwrap_or_else(|e| e.into_inner());
     let _ = write!(text, "; the last {} things done, newest last:", trail.len());
