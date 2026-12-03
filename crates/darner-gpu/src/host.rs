@@ -12025,7 +12025,12 @@ impl Host {
         // SAFETY: the outputs are the runtime's, valid while the device
         // lives; nodes are walked as linked, histories have their counts.
         unsafe {
-            if let Ok(fault) = dred.GetPageFaultAllocationOutput1()
+            let fault = dred.GetPageFaultAllocationOutput1();
+            if fault.as_ref().is_ok_and(|f| f.PageFaultVA == 0) {
+                // A hang (0x887A0006) is a timeout, not a bad address: no fault to name.
+                text.push_str("; no page fault (a hang or a reset, not a bad address)");
+            }
+            if let Ok(fault) = fault
                 && fault.PageFaultVA != 0
             {
                 let va = fault.PageFaultVA;
@@ -12060,6 +12065,12 @@ impl Host {
             // The plain output: the extended one (with marker texts) came
             // back without stopped lists on this host.
             if dred_faults() {
+                return text;
+            }
+            // Breadcrumbs not asked for at the device's making: the runtime answers
+            // DXGI_ERROR_UNSUPPORTED (0x887A0004), which says nothing about the loss.
+            if !dred_kept().1 {
+                text.push_str("; breadcrumbs not kept in this run");
                 return text;
             }
             let crumbs = match dred.GetAutoBreadcrumbsOutput() {
