@@ -44,12 +44,18 @@ impl Row {
         saved(lines, self.key).unwrap_or_else(|| self.values.first().map_or("", |(v, _)| v))
     }
 
-    /// The label F1 shows for `value`: its listed label, else the value itself.
+    /// The label F1 shows for `value`: its listed label (in the menu's language), else the
+    /// value itself.
     pub fn label_of<'a>(&self, value: &'a str) -> &'a str {
         self.values
             .iter()
             .find(|(v, _)| *v == value)
-            .map_or(value, |(_, label)| label)
+            .map_or(value, |(_, label)| darner_core::i18n::text(label))
+    }
+
+    /// The row's name as F1 shows it, in the menu's language.
+    pub fn name(&self) -> &'static str {
+        darner_core::i18n::text(self.label)
     }
 }
 

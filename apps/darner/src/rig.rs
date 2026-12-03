@@ -181,7 +181,7 @@ pub(crate) fn run(home: Option<PathBuf>, write_it: bool, apply: bool) -> Result<
         let (label, shown) = rows
             .iter()
             .find(|r| r.key == *key)
-            .map_or(("", *value), |r| (r.label, r.label_of(value)));
+            .map_or(("", *value), |r| (r.name(), r.label_of(value)));
         let now = match settings::saved(&lines, key) {
             Some(v) => format!("now {v:?}, {}", origin_word(rig::origin(key, &lines))),
             None => "now not set".to_owned(),
