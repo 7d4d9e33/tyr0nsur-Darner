@@ -434,10 +434,13 @@ pub fn init(asked: &Asked) -> Available {
                     folder = %asked.dir.display(),
                     "Streamline: {why}; DLSS and frame generation stay off, the title's own upscaling and our present run"
                 );
+                // Files there that did not start (a failed signature check, slInit refused) are
+                // not "not found": players looked and found them.
+                let there = asked.dir.join(INTERPOSER).is_file();
                 InitOutcome {
                     available: Available::default(),
-                    no_dlss: asked.dlss.then_some(NoDlss::FilesMissing),
-                    no_dlss_fg: asked.framegen.then_some(NoDlssFg::FilesMissing),
+                    no_dlss: asked.dlss.then_some(if there { NoDlss::Other(-1) } else { NoDlss::FilesMissing }),
+                    no_dlss_fg: asked.framegen.then_some(if there { NoDlssFg::Other(-1) } else { NoDlssFg::FilesMissing }),
                 }
             }
         }
@@ -634,6 +637,7 @@ fn notice_of(f: &Facts, dlss_live: bool, fsr_live: bool) -> Vec<String> {
             // A card that has it can still be refused for an OS or driver reason not named.
             NoDlssFg::Card if dlss_framegen_card(&f.adapter) => lines.push("DLSS FRAME GEN: UNAVAILABLE (CHECK HAGS AND LOG)".into()),
             NoDlssFg::Card => lines.push("DLSS FRAME GEN: NOT ON THIS CARD (RTX 40 AND UP)".into()),
+            NoDlssFg::Other(-1) => lines.push("DLSS FRAME GEN: NVIDIA FILES DID NOT START (SEE THE LOG)".into()),
             NoDlssFg::Other(_) => lines.push("DLSS FRAME GEN: NOT AVAILABLE (SEE THE LOG)".into()),
         }
     }
