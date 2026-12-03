@@ -414,6 +414,27 @@ impl Drop for Call {
     }
 }
 
+/// For a crash report (the crashing thread runs it): the library calls running, this
+/// thread's marked. Never waits on the list's lock (the crash may be inside it).
+pub(crate) fn running_calls_at_crash() -> String {
+    let Ok(calls) = CALLS.try_lock() else {
+        return String::new();
+    };
+    let (me, now) = (crate::host::thread_id(), crate::host::now_us());
+    let mut text = String::new();
+    for (thread, what, name, since) in calls.iter() {
+        use std::fmt::Write;
+        let _ = write!(
+            text,
+            "{}pipeline {what} of {name} for {:.1} ms{}",
+            if text.is_empty() { "" } else { "; " },
+            now.saturating_sub(*since) as f64 / 1000.0,
+            if *thread == me { " (this thread)" } else { "" }
+        );
+    }
+    text
+}
+
 /// For the report when the host device is removed: the library calls
 /// running at that moment, whether this run replaced the mapped file and
 /// let its pages go, and how many pages of the mapping read as zeros now.
@@ -1915,6 +1936,17 @@ pub(crate) fn note_used(key: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// A crash names the pipeline being made, on the crashing thread.
+    #[test]
+    fn a_crash_names_the_pipeline_being_made() {
+        label("[vertex 1, pixel 2]".to_owned());
+        let made = call("make", "crash-test-pipeline");
+        let note = running_calls_at_crash();
+        assert!(note.contains("make of crash-test-pipeline") && note.contains("(this thread)"), "{note}");
+        drop(made);
+        assert!(!running_calls_at_crash().contains("crash-test-pipeline"));
+    }
+
     /// A page that reads as zeros in the view is read again from the file:
     /// zeros there count as the library's own, data there as lost.
     #[test]

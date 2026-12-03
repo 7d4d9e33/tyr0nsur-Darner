@@ -885,6 +885,8 @@ pub fn run(
     }
     darner_loader::report_crashes();
     darner_loader::log_crashes_to(temp.with_file_name("crashes.log"));
+    // A driver's compiler that faults while making a pipeline: the crash names the pipeline.
+    darner_loader::note_at_crash(darner_hle::running_calls_at_crash);
     darner_hle::runtime::use_console_timers();
     // SAFETY: the title image is mapped and bound, and no title thread runs yet.
     unsafe { darner_hle::mousehook::install(image.base()) };

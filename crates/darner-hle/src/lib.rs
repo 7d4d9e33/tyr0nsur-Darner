@@ -57,6 +57,8 @@ pub use darner_gpu::dxr;
 /// DLSS and frame generation (`DARNER_DLSS`, `DARNER_FRAMEGEN`).
 #[cfg(windows)]
 pub use darner_gpu::streamline;
+#[cfg(windows)]
+pub use darner_gpu::pipeline::running_calls_at_crash;
 pub use darner_gpu::save_share;
 /// Lines the start adds to the notice at the top of the picture.
 #[cfg(windows)]

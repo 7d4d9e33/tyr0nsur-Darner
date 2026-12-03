@@ -1283,6 +1283,13 @@ pub(crate) fn trim_library() {
     library::trim();
 }
 
+/// For a crash report: the pipeline library calls running (the crashing thread's
+/// marked), or nothing. A driver's compiler that faults names no pipeline itself.
+#[cfg(windows)]
+pub fn running_calls_at_crash() -> String {
+    library::running_calls_at_crash()
+}
+
 /// The pipeline library's part of the report when the host device is
 /// removed (`library::removal_note`).
 #[cfg(windows)]
