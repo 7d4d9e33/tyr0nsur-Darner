@@ -1279,6 +1279,25 @@ pub(crate) fn upscaled_lately() -> Option<(&'static str, [u32; 2], [u32; 2], Opt
     })
 }
 
+/// The PC FidelityFX upscaler: AMD's provider version behind its context
+/// (such as "4.1.2"; `None` where AMD did not say) and when it last upscaled
+/// (for the F3 panel).
+static HOST_UPSCALER: std::sync::Mutex<(Option<String>, Option<std::time::Instant>)> = std::sync::Mutex::new((None, None));
+
+/// A PC FidelityFX upscaler context was made, with AMD's provider `version`.
+pub fn host_upscaler_made(version: Option<String>) {
+    HOST_UPSCALER.lock().unwrap_or_else(|e| e.into_inner()).0 = version;
+}
+
+/// The PC FidelityFX upscaler's provider version if it upscaled in the last
+/// two seconds ("?" where AMD did not say which).
+pub(crate) fn host_upscaled_lately() -> Option<String> {
+    let last = HOST_UPSCALER.lock().unwrap_or_else(|e| e.into_inner());
+    let (version, at) = &*last;
+    at.filter(|at| at.elapsed() < std::time::Duration::from_secs(2))
+        .map(|_| version.clone().unwrap_or_else(|| "?".to_owned()))
+}
+
 /// The render width over the output width of the last DLSS upscaling, as bits
 /// (0: none yet).
 static RENDER_RATIO: AtomicU32 = AtomicU32::new(0);
@@ -1643,6 +1662,7 @@ pub fn record_host_upscale(
         }
         if record(&host.list, textures) {
             crate::external::output_written(up.resources[OUTPUT].0);
+            HOST_UPSCALER.lock().unwrap_or_else(|e| e.into_inner()).1 = Some(std::time::Instant::now());
             if fsr::noting() {
                 note(host, &up, id, false);
             }
