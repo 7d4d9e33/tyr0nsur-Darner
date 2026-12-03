@@ -6112,27 +6112,29 @@ impl Drop for CopyBatch {
 }
 
 /// Whether `ListViews` persists across command-list switches within the same
-/// frame (`DARNER_LIST_VIEWS_FRAME=0` restores per-recording clearing).
+/// frame (`DARNER_LIST_VIEWS_FRAME=1`; off by default until a run checks it, #311).
 fn list_views_frame() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("DARNER_LIST_VIEWS_FRAME").is_none_or(|v| v != "0"))
+    *ON.get_or_init(|| crate::switch::on("DARNER_LIST_VIEWS_FRAME"))
 }
 
 /// Whether dynamic-slot CBVs (`index >= self.count`, exclusively owned by the
 /// unsubmitted list) are created directly in the shader-visible heap instead
-/// of staging + `CopyDescriptorsSimple(1)` (`DARNER_DIRECT_DYNAMIC_CBV=0` disables).
+/// of staging + `CopyDescriptorsSimple(1)` (`DARNER_DIRECT_DYNAMIC_CBV=1`; off by default, #311).
 fn direct_dynamic_cbv() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("DARNER_DIRECT_DYNAMIC_CBV").is_none_or(|v| v != "0"))
+    *ON.get_or_init(|| crate::switch::on("DARNER_DIRECT_DYNAMIC_CBV"))
 }
 
 /// Whether `ListViews` v2 optimizations (32K-slot cache, per-entry `shadow_gen`
 /// validation instead of full cache wipes, cached `buffer_copy` for `readable`,
 /// hoisted `settle()`, direct `drop(old)` on landed dynamic slots, and 32-slot
-/// per-list dynamic slab) are enabled (`DARNER_FAST_LIST_VIEWS=0` disables).
+/// per-list dynamic slab) are enabled (`DARNER_FAST_LIST_VIEWS=1`; off by default until a run
+/// checks it, #311: a texture entry is not checked again when shadows change, and a dynamic
+/// slot's old resource is dropped at once rather than retired).
 pub(crate) fn fast_list_views() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("DARNER_FAST_LIST_VIEWS").is_none_or(|v| v != "0"))
+    *ON.get_or_init(|| crate::switch::on("DARNER_FAST_LIST_VIEWS"))
 }
 
 pub(crate) type CachedBufCopy = (std::sync::Arc<crate::shadow::Shadow>, u64, u64);

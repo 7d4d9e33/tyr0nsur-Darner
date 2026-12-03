@@ -8294,7 +8294,8 @@ fn table_same() -> bool {
     if let Some(on) = crate::ab::pick("DARNER_TABLE_SAME") {
         return on;
     }
-    crate::toggled!("DARNER_TABLE_SAME")
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("DARNER_TABLE_SAME"))
 }
 
 /// A hash of records' words: 64 bits, two multiplications a record. (The
