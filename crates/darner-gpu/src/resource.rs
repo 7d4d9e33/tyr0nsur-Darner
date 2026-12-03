@@ -563,6 +563,10 @@ pub(crate) struct Twin {
     /// through: no colour format shares a family with a depth-stencil
     /// format, but the host copies between a buffer and one plane.
     pub(crate) through: Option<windows::Win32::Graphics::Direct3D12::ID3D12Resource>,
+    /// `through` holds a stencil plane (its subresources follow the depth
+    /// plane's in the depth texture); else, with `DARNER_TWIN_VIA_BUFFER=1`,
+    /// the one plane of a depth format without stencil.
+    pub(crate) stencil: bool,
     /// For a depth texture with a stencil plane: the twin of its depth
     /// plane, 16 bits a texel for the console's 16-bit depth-stencil
     /// formats and a 32-bit float otherwise. No host colour format holds
@@ -767,7 +771,13 @@ fn twin_texture(
     // The buffer a stencil plane and its twin are copied through: as big
     // as the plane's mips and slices laid out for a copy (they follow the
     // depth plane's in the texture's subresources).
-    let through = if stencil {
+    // `DARNER_TWIN_VIA_BUFFER=1` (off; a test for AMD hangs right after
+    // new depth twins, 2026-12-03): one-plane depth textures and their twins
+    // are copied through a buffer as well, not by a whole-texture copy
+    // between a depth and a colour texture.
+    static VIA_BUFFER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let via_buffer = *VIA_BUFFER.get_or_init(|| crate::switch::on("DARNER_TWIN_VIA_BUFFER"));
+    let through = if stencil || via_buffer {
         // SAFETY: a live texture.
         let of = unsafe { depth.GetDesc() };
         let planes = u32::from(of.MipLevels) * u32::from(of.DepthOrArraySize);
@@ -838,6 +848,7 @@ fn twin_texture(
         colour: std::sync::Arc::new(HostTexture::new(texture, UNORDERED_ACCESS)),
         behind: std::sync::atomic::AtomicU32::new(0),
         through,
+        stencil,
         plane,
         plane_views: Default::default(),
     }))

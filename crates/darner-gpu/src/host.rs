@@ -3623,7 +3623,13 @@ fn record_twin_copy(
             None,
         );
     }
-    let (first_from, first_to) = if colour { (planes, 0) } else { (0, planes) };
+    // A stencil plane's subresources follow the depth plane's; one plane
+    // (`DARNER_TWIN_VIA_BUFFER`) starts at 0 on both sides.
+    let (first_from, first_to) = match (twin.stencil, colour) {
+        (false, _) => (0, 0),
+        (true, true) => (planes, 0),
+        (true, false) => (0, planes),
+    };
     let subresource = |texture: &ID3D12Resource, index: u32| D3D12_TEXTURE_COPY_LOCATION {
         // SAFETY: a borrowed pointer the location never releases.
         pResource: unsafe { std::mem::transmute_copy(texture) },
