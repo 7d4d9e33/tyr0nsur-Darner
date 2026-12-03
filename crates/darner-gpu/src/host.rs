@@ -19108,9 +19108,11 @@ impl Meter {
         }
         let Some(caption) = &self.caption else { return };
         // With frame generation showing more frames than are rendered, both rates.
+        // (With the build's name, so a player can tell which exe runs: #306, #307.)
+        let build = crate::start_notice::BUILD;
         let text = match crate::streamline::shown_per_frame() {
-            1 => format!(" | Darner {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame"),
-            per => format!(" | Darner {fps:.0} fps (frame gen {:.0} fps) {ms:.1} ms/frame {draws:.0} draws/frame", fps * f64::from(per)),
+            1 => format!(" | Darner {build} {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame"),
+            per => format!(" | Darner {build} {fps:.0} fps (frame gen {:.0} fps) {ms:.1} ms/frame {draws:.0} draws/frame", fps * f64::from(per)),
         };
         let mut text: Vec<u16> = caption.iter().copied().chain(text.encode_utf16()).collect();
         text.push(0);
@@ -19360,14 +19362,22 @@ impl Host {
             copy.reset();
             copy.keep(texture);
             let list = &copy.list;
+            // `DARNER_SHARPEN` with two planes: the scene sharpened before the
+            // interface goes over it; what is composed, and what frame
+            // generation is given as the colour without the interface.
+            let sharpened = match planes {
+                Some((_, Some(_))) if p.composer.is_some() => crate::sharpen::at_present(self, copy, texture, state, video),
+                _ => None,
+            };
+            let (scene, scene_state) = sharpened.as_ref().map_or((texture, state), |(t, s)| (t, *s));
             let composed = if let Some((base_fmt, over)) = planes {
                 if let Some((over, ..)) = over {
                     copy.keep(over);
                 }
                 if let Some(composer) = p.composer.as_mut() {
                     let mut pre = Vec::with_capacity(3);
-                    if state != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE {
-                        pre.push(transition(texture, state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE));
+                    if scene_state != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE {
+                        pre.push(transition(scene, scene_state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE));
                     }
                     if let Some((over, over_state, _)) = over
                         && over_state != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE
@@ -19381,7 +19391,7 @@ impl Host {
                         self,
                         compose_slot,
                         list,
-                        (texture, base_fmt, placement[0]),
+                        (scene, base_fmt, placement[0]),
                         over.map(|(over, _, over_fmt)| (over, over_fmt, placement[1])),
                         &back,
                         (width, height),
@@ -19407,8 +19417,8 @@ impl Host {
                         );
                     }
                     let mut post = Vec::with_capacity(3);
-                    if state != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE {
-                        post.push(transition(texture, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, state));
+                    if scene_state != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE {
+                        post.push(transition(scene, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, scene_state));
                     }
                     if let Some((over, over_state, _)) = over
                         && over_state != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE
@@ -19572,7 +19582,7 @@ impl Host {
                 list,
                 [width, height],
                 format,
-                (texture, state_u32),
+                (scene, scene_state.0 as u32),
                 composed && overlay.is_some(),
                 video,
             );
@@ -19627,7 +19637,7 @@ impl Host {
             let presenting = crate::streamline::present_begins(
                 frame,
                 crate::streamline::Planes {
-                    base: (texture, state_u32),
+                    base: (scene, scene_state.0 as u32),
                     overlay: overlay.filter(|_| composed),
                     size: [width, height],
                 },
