@@ -119,6 +119,7 @@ The name Darner was suggested by [u/Virtual_Spare_3037](https://www.reddit.com/u
 - Diego
 - Diego Casares
 - DiosET3RN0
+- ditugapt
 - divyeshganta
 - DocBlack89
 - Dominik Fuchs
@@ -369,6 +370,7 @@ The name Darner was suggested by [u/Virtual_Spare_3037](https://www.reddit.com/u
 - tharun-37
 - thatb1end
 - thatblend
+- The-DarkMatter
 - Theconesfm
 - TheDarkDnKTv
 - theOleksiyHoncharov
