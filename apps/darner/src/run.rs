@@ -980,6 +980,8 @@ fn redraw_prompts(
         if let Some(keys) = darner_hle::modules::gameinput::prompt_keys() {
             darner_game::prompts::use_bound_keys(keys);
         }
+        // Letters as the player's keyboard prints them (Z for forward on AZERTY).
+        darner_game::prompts::use_printed_letters(darner_hle::modules::gameinput::printed_letters());
     }
     // SAFETY: the original executable's hash matched this build. The mapped
     // image is bound and no title thread is running yet.

@@ -3802,7 +3802,9 @@ impl State {
                     let placed = crate::descriptor::host::placed_texture(&view);
                     if let Some(&View::Shader(resource, _)) = placed.as_ref().or(Some(&view)) {
                         let resource = resource as This;
-                        let Ok(texture) = crate::resource::host_resource_for_upload(resource) else {
+                        let Ok(texture) = crate::resource::with_bake_fallback(|| {
+                            crate::resource::host_resource_for_upload(resource)
+                        }) else {
                             host.restore_pending_list_flip(item);
                             continue;
                         };
@@ -4012,7 +4014,7 @@ impl State {
             }
             let shown = host.texture_slot_made_from(index, handle);
             let had_copy = crate::resource::made_copy(resource).is_some();
-            let Some(texture) = crate::resource::host_resource(resource) else {
+            let Some(texture) = crate::resource::with_bake_fallback(|| crate::resource::host_resource(resource)) else {
                 // The host refused it (its creation failed).
                 n[8] += 1;
                 bake_source_failed(index, &view, "the host has no copy of it (refused)");

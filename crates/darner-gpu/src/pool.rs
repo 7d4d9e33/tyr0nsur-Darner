@@ -2600,9 +2600,13 @@ pub(crate) unsafe fn texture(
             }
             Pooled::Made(made)
         }
+        (Err(e), _) if parked && e.code() == windows::Win32::Foundation::E_OUTOFMEMORY => {
+            lock(pool).give(piece, now());
+            Pooled::Deferred
+        }
         _ => {
             lock(pool).give(piece, now());
-            if parked { Pooled::Deferred } else { Pooled::Unpooled }
+            Pooled::Unpooled
         }
     }
 }

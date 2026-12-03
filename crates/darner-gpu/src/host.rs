@@ -8316,6 +8316,7 @@ pub(crate) use hdr::{hdr_active, paper_white, set_plane_color_space};
 mod menu;
 pub use menu::{settings_pad_capture, settings_pad_key};
 mod pace;
+mod low_commit;
 mod panel;
 mod overlay;
 mod specs;
@@ -18181,6 +18182,8 @@ struct Presenter {
     panel: panel::Panel,
     /// What the card does for frame generation, for the first seconds.
     notice: panel::Notice,
+    /// Windows is almost out of commit ([`low_commit`]): said once a run, after the start's notice.
+    low_commit: low_commit::Watch,
     advisor: panel::Advisor,
     /// The F1 settings menu.
     menu: menu::Menu,
@@ -19628,6 +19631,11 @@ impl Host {
             let flicker_slot = p.flicker.as_mut().and_then(|d| d.record(self, list, &back, format, (width, height), frame));
             p.panel.draw(self, copy, &back, (width, height), format);
             p.notice.draw(self, copy, &back, (width, height), format);
+            if !p.notice.showing()
+                && let Some(n) = p.low_commit.due()
+            {
+                n.draw(self, copy, &back, (width, height), format);
+            }
             p.advisor.draw(self, copy, &back, (width, height), format, p.notice.showing());
             p.menu.draw(self, copy, &back, (width, height), format);
             #[cfg(not(feature = "diagnostics"))]
@@ -19934,6 +19942,7 @@ impl Host {
                 single: None,
                 panel: panel::Panel::new(),
                 notice: panel::Notice::new(),
+                low_commit: low_commit::Watch::default(),
                 advisor: panel::Advisor::new(),
                 menu: menu::Menu::new(),
                 tearing,
