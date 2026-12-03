@@ -263,13 +263,11 @@ fn picked_folder(row: &str) -> String {
     folder_lines().into_iter().find(|(k, _)| k == key).map(|(_, v)| v).unwrap_or_default()
 }
 
-/// The folders this run uses: `DARNER_HOME` (else `%LOCALAPPDATA%\darner`), and
-/// `DARNER_CACHE_DIR` (else the Darner folder's `cache`).
-fn folders_in_use() -> (std::path::PathBuf, std::path::PathBuf) {
+/// The home in use and the cache root selected at startup, including a cache set in darner.toml.
+fn folders_in_use() -> (std::path::PathBuf, Option<std::path::PathBuf>) {
     let set = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
     let home = set("DARNER_HOME").or_else(|| set("LOCALAPPDATA").map(|b| b.join("darner"))).unwrap_or_default();
-    let cache = set("DARNER_CACHE_DIR").unwrap_or_else(|| home.join("cache"));
-    (home, cache)
+    (home, crate::pipeline::cache_root())
 }
 
 /// A folder as the menu's letters can show it (they have no backslash).
@@ -286,7 +284,7 @@ fn folder_choices(cache: bool) -> &'static [(&'static str, &'static str)] {
     (if cache { &CACHE } else { &HOME }).get_or_init(|| {
         let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
         let mut all: Vec<(&'static str, &'static str)> =
-            vec![("", if cache { "IN THE DARNER FOLDER" } else { "DEFAULT (APPDATA ON C:)" })];
+            vec![("", if cache { "DEFAULT CACHE FOLDER" } else { "DEFAULT (APPDATA ON C:)" })];
         for (letter, free_gb) in fixed_drives() {
             let path = if cache { format!("{letter}:\\darner-cache") } else { format!("{letter}:\\darner") };
             let shown = format!("{} ({free_gb} GB FREE)", shown_folder(&path));
@@ -344,13 +342,16 @@ fn save_folders(picked: &[(&str, String)]) -> io::Result<()> {
         let Some((_, key, from)) = FOLDER_KEYS.iter().find(|(r, _, _)| r == row) else { continue };
         lines.retain(|(k, _)| k != key);
         lines.push(((*key).to_owned(), value.clone()));
-        if !lines.iter().any(|(k, _)| k == from) {
-            let now = if *row == HOME_ROW { &home } else { &cache };
+        let now = if *row == HOME_ROW { Some(&home) } else { cache.as_ref() };
+        if let Some(now) = now && !lines.iter().any(|(k, _)| k == from) {
             lines.push(((*from).to_owned(), now.display().to_string()));
         }
     }
     // A cache in the Darner folder goes along when that folder moves.
-    if picked.iter().any(|(r, _)| *r == HOME_ROW) && !lines.iter().any(|(k, _)| k == "MOVE_CACHE_FROM") {
+    if let Some(cache) = cache
+        && picked.iter().any(|(r, _)| *r == HOME_ROW)
+        && !lines.iter().any(|(k, _)| k == "MOVE_CACHE_FROM")
+    {
         lines.push(("MOVE_CACHE_FROM".to_owned(), cache.display().to_string()));
     }
     let mut text = String::from("# The folders picked in F1 (TOOLS). Empty: the default.\r\n");
@@ -546,7 +547,7 @@ const ITEMS: &[Item] = &[
     Item { var: "DARNER_ASYNC_SUBMIT", label: "ASYNC SUBMIT (FRAME GEN WITHOUT THIN)", values: UNSET_ON, live: false },
     // TOOLS: where our files are kept (`folder_choices`).
     Item { var: HOME_ROW, label: "DARNER FOLDER", values: &[("", "DEFAULT (APPDATA ON C:)")], live: false },
-    Item { var: CACHE_ROW, label: "SHADER CACHE FOLDER", values: &[("", "IN THE DARNER FOLDER")], live: false },
+    Item { var: CACHE_ROW, label: "SHADER CACHE FOLDER", values: &[("", "DEFAULT CACHE FOLDER")], live: false },
 ];
 /// What the HDR row says about this display, and in which colour; none when
 /// Windows did not say (the row's own lines then).
@@ -3162,6 +3163,35 @@ mod binds {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_pick_records_the_cache_used_by_the_renderer() {
+        const CHILD: &str = "DARNER_TEST_CACHE_FOLDER_PICK";
+        if std::env::var_os(CHILD).is_some() {
+            let picked = std::env::current_dir().unwrap().join("new-cache");
+            crate::pipeline::use_pipeline_cache("configured-cache/pipelines".into());
+            std::env::set_current_dir("game").unwrap();
+            save_folders(&[(CACHE_ROW, picked.display().to_string())]).unwrap();
+            return;
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let local = tmp.path().join("AppData");
+        std::fs::create_dir(tmp.path().join("game")).unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap()])
+            .current_dir(tmp.path())
+            .env(CHILD, "1")
+            .env("LOCALAPPDATA", &local)
+            .env_remove("DARNER_HOME")
+            .env_remove("DARNER_CACHE_DIR")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let record = std::fs::read_to_string(local.join("darner/folders.txt")).unwrap();
+        let from = format!("MOVE_CACHE_FROM={}", tmp.path().join("configured-cache").display());
+        assert!(record.lines().any(|line| line == from), "{record}");
+    }
 
     /// Held by the tests that set where [`settings_file`] points: they run in one process.
     static SETTINGS_FILE_ENV: Mutex<()> = Mutex::new(());

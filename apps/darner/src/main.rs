@@ -701,7 +701,8 @@ fn main() -> Result<()> {
             // (After the clearing above: a cache left without made pipelines is preloaded as well, #4176.)
             let mark = play::preload_needed(&ready);
             if preload || mark.is_some() {
-                play::preload(&ready.exe, mark.as_deref());
+                // F1's PRELOAD SHADERS records a completed preload too: the next start does not ask again.
+                play::preload(&ready.exe, mark.as_deref().or(ready.preload_mark.as_deref()));
             }
             darner_core::logging::init("info");
             // F1's MFG UNLOCKER: the mod, before the layer makes its device or loads Streamline.

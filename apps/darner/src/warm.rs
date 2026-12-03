@@ -21,9 +21,51 @@ const LONGEST: Duration = Duration::from_secs(180);
 /// As the runs count one that takes long.
 const SLOW_MS: f64 = 1000.0;
 
+/// Processes in a row that end before they begin a pipeline after which a
+/// worker stops: they did not start for want of something the system has
+/// (0xc0000142, the PC out of resources), and no pipeline is to blame.
+const STARTS: u32 = 5;
+
+/// What a worker does after a process of its own ended with `rest` left,
+/// `ended` badly or not, and `at` the pipeline it had begun and not made.
+#[derive(Debug, PartialEq)]
+enum After {
+    /// Nothing left, or it ended well.
+    Done,
+    /// The pipeline at this place in `rest` ended it: noted as bad, and
+    /// the rest goes on after it.
+    Blame(usize),
+    /// It ended before it began one: no pipeline is noted, and it is tried
+    /// again after a pause.
+    Again,
+}
+
+fn after(rest: &[usize], ended: bool, at: Option<usize>) -> After {
+    if !ended || rest.is_empty() {
+        return After::Done;
+    }
+    at.and_then(|n| rest.iter().position(|&m| m == n)).map_or(After::Again, After::Blame)
+}
+
+/// Processes in a row that ended without a pipeline made, after one that made `made` and
+/// ended between pipelines (`After::Again`): one that made progress is no failed start, and
+/// the count begins again.
+fn failed_in_a_row(before: u32, made: usize) -> u32 {
+    if made > 0 { 0 } else { before + 1 }
+}
+
+/// The pause before the `tries`th start again: 2, 4, 8 … seconds, at most 30.
+fn pause(tries: u32) -> Duration {
+    Duration::from_secs((1u64 << tries.clamp(1, 5)).min(30))
+}
+
 fn folder() -> Result<PathBuf> {
     let cfg = darner_core::Config::load()?;
     Ok(cfg.cache_subdir("shaders")?.with_file_name("pipelines"))
+}
+
+fn pipeline_keys(dir: &Path) -> Result<Vec<String>> {
+    known::try_keys(dir).with_context(|| format!("reading {}", dir.join("known-pipelines.bin").display()))
 }
 
 /// What the pipelines made here are made for (`known::fingerprint`'s translator
@@ -136,6 +178,7 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
     let began = Instant::now();
     // (A first preload on a PC no run has written pipelines down on yet: none known.)
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    let keys = pipeline_keys(&dir)?;
     darner_hle::known_pipelines::use_translations(dir.with_file_name("shaders"));
     // The driver keeps what is made here by program path and card: made by
     // another copy of this program, or on the other card of a PC with two, a
@@ -160,7 +203,6 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
     }
     let done_file = dir.join("warm-done.txt");
     let bad_file = dir.join("warm-bad.txt");
-    let keys = known::keys(&dir);
     let listed = std::fs::read_to_string(&done_file).unwrap_or_default();
     // A shared mark means "stored in the library": without the library's file it is not trusted.
     let library_dir = library_folder(&dir, std::env::var_os("DARNER_LIBRARY_DIR"));
@@ -224,10 +266,11 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
         std::thread::scope(|s| {
             for _ in 0..jobs.min(chunks.len()) {
                 s.spawn(|| {
-                    while let Some(&chunk) = chunks.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    'chunks: while let Some(&chunk) = chunks.get(next.fetch_add(1, Ordering::Relaxed)) {
                         let mut rest = chunk;
+                        let mut failed_starts = 0;
                         while !rest.is_empty() {
-                            let (made, ended) = child(rest, |n, ms, there| {
+                            let (made, ended, at) = child(rest, |n, ms, there| {
                                 if ms >= SLOW_MS {
                                     let _ = writeln!(lock(&slow_out), "\n{} {ms:.0}", keys[n]);
                                 }
@@ -254,16 +297,34 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
                                 }
                             });
                             rest = &rest[made.min(rest.len())..];
-                            match (ended, rest.split_first()) {
-                                (Some(why), Some((&n, after))) => {
-                                    // The one it was at.
+                            match after(rest, ended.is_some(), at) {
+                                After::Done => break,
+                                After::Blame(i) => {
+                                    let n = rest[i];
+                                    let why = ended.unwrap_or_default();
                                     println!("pipeline {n} {}: {why}", keys[n]);
                                     let _ = writeln!(lock(&bad_out), "{} fp={fingerprint} {why}", keys[n]);
                                     lock(&answered).insert(n);
                                     lock(&state).2 += 1;
-                                    rest = after;
+                                    rest = &rest[i + 1..];
+                                    failed_starts = 0;
                                 }
-                                _ => break,
+                                After::Again => {
+                                    failed_starts = failed_in_a_row(failed_starts, made);
+                                    if failed_starts == 0 {
+                                        continue;
+                                    }
+                                    let why = ended.unwrap_or_default();
+                                    if failed_starts >= STARTS {
+                                        println!(
+                                            "a process to make pipelines ended {STARTS} times before it began one ({why}): this worker stops for this round"
+                                        );
+                                        break 'chunks;
+                                    }
+                                    let delay = pause(failed_starts);
+                                    println!("a process to make pipelines ended before it began one ({why}); again in {} s", delay.as_secs());
+                                    std::thread::sleep(delay);
+                                }
                             }
                         }
                     }
@@ -449,9 +510,9 @@ fn spawn_library_worker<'scope, 'env>(
 /// pipelines is what `AT_ONCE` keeps `run` from.
 pub fn into_library(jobs: Option<usize>) -> Result<()> {
     let dir = folder()?;
+    let keys = pipeline_keys(&dir)?;
     let cfg = darner_core::Config::load()?;
     known::use_library(cfg.cache_subdir("shaders")?);
-    let keys = known::keys(&dir);
     let read = |file: &str| std::fs::read_to_string(dir.join(file)).unwrap_or_default();
     let (bad, early, slow) = (read("warm-bad.txt"), read("early-pipelines.txt"), read("slow-pipelines.txt"));
     // As `run` took them: one that ended a process for another translator,
@@ -497,12 +558,27 @@ pub fn into_library(jobs: Option<usize>) -> Result<()> {
     Ok(())
 }
 
+/// Wait until the output reader finishes or the worker goes silent.
+fn watchdog_hung(heard: &Mutex<Instant>, over: &AtomicBool, tick: Duration, longest: Duration) -> bool {
+    loop {
+        std::thread::park_timeout(tick);
+        if over.load(Ordering::Acquire) {
+            return false;
+        }
+        if lock(heard).elapsed() > longest {
+            return true;
+        }
+    }
+}
+
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Has a process make `these`; how many it made, and how it ended if not well.
-fn child(these: &[usize], mut each: impl FnMut(usize, f64, bool)) -> (usize, Option<String>) {
+/// Has a process make `these`; how many it made, how it ended if not well,
+/// and the one it had begun and not made (none: it ended between them, or
+/// before it began any).
+fn child(these: &[usize], mut each: impl FnMut(usize, f64, bool)) -> (usize, Option<String>, Option<usize>) {
     let list: Vec<String> = these.iter().map(usize::to_string).collect();
     let spawned = std::env::current_exe().and_then(|exe| {
         use std::os::windows::process::CommandExt;
@@ -515,47 +591,57 @@ fn child(these: &[usize], mut each: impl FnMut(usize, f64, bool)) -> (usize, Opt
             .creation_flags(IDLE_PRIORITY_CLASS)
             .spawn()
     });
-    let Ok(mut process) = spawned else { return (these.len(), None) };
-    let Some(out) = process.stdout.take() else { return (these.len(), None) };
+    // (A process that could not be started made none: it is a failed start, tried again,
+    // not a chunk taken as made.)
+    let mut process = match spawned {
+        Ok(process) => process,
+        Err(e) => return (0, Some(format!("not started: {e}")), None),
+    };
+    let Some(out) = process.stdout.take() else {
+        let _ = process.kill();
+        return (0, Some("no output from the process".into()), None);
+    };
     let process = Mutex::new(process);
     let (heard, over) = (Mutex::new(Instant::now()), AtomicBool::new(false));
     let hung = AtomicBool::new(false);
     let mut made = 0;
+    let mut at = None;
     std::thread::scope(|s| {
-        s.spawn(|| {
-            while !over.load(Ordering::Relaxed) {
-                std::thread::sleep(Duration::from_millis(500));
-                if lock(&heard).elapsed() > LONGEST {
-                    hung.store(true, Ordering::Relaxed);
-                    let _ = lock(&process).kill();
-                    return;
-                }
+        let watchdog = s.spawn(|| {
+            if watchdog_hung(&heard, &over, Duration::from_millis(500), LONGEST) {
+                hung.store(true, Ordering::Relaxed);
+                let _ = lock(&process).kill();
             }
         });
         for line in BufReader::new(out).lines().map_while(Result::ok) {
             *lock(&heard) = Instant::now();
             let mut words = line.split(' ');
-            if words.next() == Some("made")
+            let word = words.next();
+            if word == Some("at") {
+                at = words.next().and_then(|n| n.parse::<usize>().ok());
+            } else if word == Some("made")
                 && let (Some(n), Some(ms), Some(there)) = (words.next(), words.next(), words.next())
                 && let (Ok(n), Ok(ms)) = (n.parse(), ms.parse())
             {
                 made += 1;
+                at = None;
                 each(n, ms, there == "1");
             }
         }
-        over.store(true, Ordering::Relaxed);
+        over.store(true, Ordering::Release);
+        watchdog.thread().unpark();
     });
     let status = lock(&process).wait();
     let well = status.as_ref().is_ok_and(|s| s.success());
     if well {
-        return (these.len(), None);
+        return (these.len(), None, None);
     }
     let why = if hung.load(Ordering::Relaxed) {
         format!("hung for {} s", LONGEST.as_secs())
     } else {
         status.map_or_else(|e| e.to_string(), |s| format!("{s}"))
     };
-    (made, Some(why))
+    (made, Some(why), at)
 }
 
 /// What such a process does.
@@ -734,5 +820,40 @@ mod tests {
         assert_ne!(a, mark_fingerprint("driver2+samplers", "p", "card", false));
         assert_ne!(a, mark_fingerprint("driver+samplers", "p2", "card", false));
         assert_ne!(a, mark_fingerprint("driver+samplers", "p", "card2", false));
+    }
+
+    /// A process that ended at a pipeline it had begun blames that one, where
+    /// it lies in what is left (pipelines with no entry are passed over
+    /// without a line, so it need not be the first).
+    #[test]
+    fn the_pipeline_a_process_ended_in_is_blamed() {
+        assert_eq!(after(&[7, 8, 9], true, Some(7)), After::Blame(0));
+        assert_eq!(after(&[7, 8, 9], true, Some(9)), After::Blame(2));
+        assert_eq!(after(&[7, 8, 9], false, None), After::Done);
+        assert_eq!(after(&[], true, Some(7)), After::Done);
+    }
+
+    /// One that ended before it began a pipeline (0xc0000142 with the PC out
+    /// of resources) blames none and is tried again after a pause.
+    #[test]
+    fn a_process_that_never_began_blames_no_pipeline() {
+        assert_eq!(after(&[7, 8, 9], true, None), After::Again);
+        assert_eq!(after(&[7, 8, 9], true, Some(42)), After::Again);
+        assert_eq!(pause(1), Duration::from_secs(2));
+        assert_eq!(pause(2), Duration::from_secs(4));
+        assert_eq!(pause(4), Duration::from_secs(16));
+        assert_eq!(pause(9), Duration::from_secs(30));
+    }
+
+    /// Only processes that made no pipeline count toward stopping a worker: five that each
+    /// made one and ended between two never stop it, and one with progress after four empty
+    /// ones starts the count again (@ANDREANIADS's two sequences on #1931).
+    #[test]
+    fn a_process_that_made_pipelines_is_no_failed_start() {
+        let run = |made: &[usize]| made.iter().fold(0, |n, &m| failed_in_a_row(n, m));
+        assert_eq!(run(&[1, 1, 1, 1, 1]), 0);
+        assert_eq!(run(&[0, 0, 0, 0, 1]), 0);
+        assert_eq!(run(&[0, 0, 0, 0, 0]), STARTS);
+        assert_eq!(run(&[0, 0, 1, 0, 0]), 2);
     }
 }

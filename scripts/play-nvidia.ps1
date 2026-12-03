@@ -63,7 +63,7 @@ param(
     [switch]$Preload,
     # The preload shows its progress in a window (scripts\preload-window.ps1) over the title's own splash screen
     # (SplashScreenImage in MicrosoftGame.config beside -Exe), or over the picture -Splash names: a file, or an
-    # http(s) URL fetched once into %LOCALAPPDATA%\darner\splash. -NoPreloadWindow: in this window only.
+    # http(s) URL fetched once into splash under DARNER_HOME (default %LOCALAPPDATA%\darner). -NoPreloadWindow: in this window only.
     [string]$Splash = '',
     [switch]$NoPreloadWindow,
     [switch]$WarmUsed,
@@ -88,6 +88,7 @@ $clearShaders = $env:DARNER_CLEAR_SHADERS -eq '1'
 # What the F1 menu saved: its own choices (DARNER_MENU_...) stand in for this script's options, and its
 # switches go over the settings below. An empty value unsets a switch.
 $homeDir = if ($env:DARNER_HOME) { $env:DARNER_HOME } else { Join-Path $env:LOCALAPPDATA 'darner' }
+$homeDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($homeDir)
 $menuDir = if ($env:DARNER_HOME) { $homeDir } else { $repo }
 $menuFile = Join-Path $menuDir 'darner-settings.txt'
 $menu = [ordered]@{}
@@ -361,6 +362,13 @@ if (-not (Test-Path -LiteralPath $Exe)) { Write-Host "No $Exe."; exit 1 }
 # Absolute before the folder changes below: the title is started from the repository's folder, where a
 # relative path would not be found (the check above looks from the folder the launcher was started in).
 $Exe = (Resolve-Path -LiteralPath $Exe).ProviderPath
+# If the dump's folder is provided, append the real exe to it, so it is used later (eg, with preloading
+# shaders)
+if (Test-Path -LiteralPath $Exe -PathType Container) {
+    $inside = Join-Path $Exe 'game_scarlett_master.exe'
+    if (-not (Test-Path -LiteralPath $inside -PathType Leaf)) { Write-Host "No game_scarlett_master.exe in $Exe."; exit 1 }
+    $Exe = $inside
+}
 # Every translated shader is SM 6.6. Windows 10's own Direct3D 12 stops at 6.5, and with no D3D12\D3D12Core.dll
 # beside darner.exe it makes no device at all ("none"); `darner get-d3d12` fetches Microsoft's newer runtime
 # there, as `darner play` does. Asked only while that folder is missing; nothing is fetched at 6.6 or above.
@@ -435,8 +443,8 @@ try {
         Write-Host 'Preloading shaders before the game starts. This takes a while (see the lines below).'
         $began = Get-Date
         if (-not $NoPreloadWindow) {
-            $preloadWindow = Start-PreloadWindow -Splash (Get-SplashImage $Exe $Splash) -Icon (Get-SplashIcon $Exe) `
-                -StateFile (Join-Path $env:LOCALAPPDATA 'darner\preload-last.txt')
+            $preloadWindow = Start-PreloadWindow -Splash (Get-SplashImage $Exe $Splash $homeDir) -Icon (Get-SplashIcon $Exe) `
+                -StateFile (Join-Path $homeDir 'preload-last.txt')
         }
         # (Split-Path -LiteralPath with -Parent: no such parameter set in Windows PowerShell 5.1.)
         & $darner preload ([IO.Path]::GetDirectoryName($Exe)) 2>&1 | ForEach-Object {

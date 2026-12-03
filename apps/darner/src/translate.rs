@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use darner_shader::emit::host::{self, Host};
 use darner_shader::emit::{self, validator::Validator};
 use darner_shader::structure::{self, Atom, LaneExit};
@@ -155,6 +155,15 @@ struct Checks<'a> {
     host: Option<(Host, emit::HostShader)>,
 }
 
+/// A missing scan root is an input error. Once inside a title folder, keep
+/// walking past inaccessible entries so the rest can still be translated.
+fn scan_entries(root: &Path) -> impl Iterator<Item = Result<walkdir::DirEntry>> {
+    walkdir::WalkDir::new(root).into_iter().filter_map(|entry| match entry {
+        Err(e) if e.depth() > 0 => None,
+        entry => Some(entry.context("cannot scan shader input")),
+    })
+}
+
 /// `translate --warm <file>`: the containers whose hash the file names are
 /// translated into the run's shader cache, on `jobs` threads; nothing is
 /// made on the GPU. A run of the title then finds them there instead of
@@ -192,7 +201,8 @@ pub fn warm(paths: Vec<PathBuf>, file: &Path, jobs: Option<usize>) -> Result<()>
     let done = Mutex::new(HashSet::new());
     let counts = [const { AtomicUsize::new(0) }; 5];
     for root in &paths {
-        for entry in walkdir::WalkDir::new(root).into_iter().filter_map(Result::ok) {
+        for entry in scan_entries(root) {
+            let entry = entry?;
             // Avoid reading common texture, media, audio, and metadata packs.
             // They cannot contain shader containers and are frequent in title dumps.
             if !entry.file_type().is_file()
@@ -296,10 +306,8 @@ pub fn run(
     let seen = Mutex::new(HashSet::new());
     let total = Mutex::new(Tally::default());
     for root in &paths {
-        for entry in walkdir::WalkDir::new(root)
-            .into_iter()
-            .filter_map(Result::ok)
-        {
+        for entry in scan_entries(root) {
+            let entry = entry?;
             if !entry.file_type().is_file()
                 || !may_hold_shaders(entry.path())
                 || entry.metadata().map_or(0, |m| m.len()) > MAX_FILE
@@ -564,7 +572,8 @@ pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>) -> Result<()> {
     // Counted first, from metadata alone, so progress has a total to print against.
     let mut files = Vec::new();
     for root in &paths {
-        for entry in walkdir::WalkDir::new(root).into_iter().filter_map(Result::ok) {
+        for entry in scan_entries(root) {
+            let entry = entry?;
             if !entry.file_type().is_file() || !may_hold_shaders(entry.path()) {
                 continue;
             }
