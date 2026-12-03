@@ -1071,7 +1071,48 @@ pub(crate) fn park_card_target() -> u64 {
     // the world loads, taken off as megabytes. It is the same on every card (render targets,
     // copies of title buffers and frame generation came to 2.3 GB at 1440p), so a share of
     // the budget left a 12 GB card too little and a 16 GB card more than it needed.
-    park_target_less_kept(park_target_with(CARD_BUDGET.load(Ordering::Relaxed), limit, given, percent), PARK_LESS.load(Ordering::Relaxed))
+    let less = if PARK_LESS_SETTLED.load(Ordering::Relaxed) { 0 } else { PARK_LESS.load(Ordering::Relaxed) };
+    park_target_less_kept(park_target_with(CARD_BUDGET.load(Ordering::Relaxed), limit, given, percent), less)
+}
+
+/// `DARNER_TEX_PARK_LESS_SETTLE=1` (off, under test): the room `DARNER_TEX_PARK_LESS_MB` takes
+/// off is for what comes onto the card after the textures placed while the world loads (render
+/// targets, copies of title buffers, frame generation). Once that has come, DXGI's figure the
+/// target is weighed against already holds it, and taking it off again stopped a 16 GB card
+/// (budget 12,288 MB, frame generation 4x) at 7.5 GB with 4.5 GB free while 9.1 GB of
+/// textures waited in the PC's shared memory: blur, cars showing late, stalls of 3-5 s.
+fn park_less_settle_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("DARNER_TEX_PARK_LESS_SETTLE").is_some_and(|v| v == "1"))
+}
+
+/// The card's use that is not texture blocks (DXGI's figure less the card's texture blocks)
+/// when first weighed, and whether it has since grown by `DARNER_TEX_PARK_LESS_MB`
+/// ([`park_less_settled`]).
+static PARK_LESS_BASE: AtomicU64 = AtomicU64::new(u64::MAX);
+static PARK_LESS_SETTLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the room taken off has come: the card's other use grew by `less` since `base`.
+pub(crate) fn park_less_settled(base: u64, other: u64, less: u64) -> bool {
+    less != 0 && base != u64::MAX && other >= base.saturating_add(less)
+}
+
+/// Weighs [`park_less_settled`] for a pass that found the card at `used` bytes.
+fn park_less_settle(used: u64) {
+    if !park_less_settle_on() || PARK_LESS_SETTLED.load(Ordering::Relaxed) {
+        return;
+    }
+    let less = PARK_LESS.load(Ordering::Relaxed);
+    let [_, _, card_blocks, _] = park_blocks();
+    let other = used.saturating_sub(card_blocks * BLOCK);
+    let base = PARK_LESS_BASE.fetch_min(other, Ordering::Relaxed).min(other);
+    if park_less_settled(base, other, less) {
+        PARK_LESS_SETTLED.store(true, Ordering::Relaxed);
+        tracing::info!(
+            "texture park: the room kept for what comes after the textures has come ({} MB more on the card besides textures);              the target no longer takes it off (DARNER_TEX_PARK_LESS_SETTLE=1)",
+            (other - base) >> 20
+        );
+    }
 }
 
 /// `DARNER_TEX_PARK_LESS_MB`, in bytes ([`park_card_target`]).
@@ -1145,7 +1186,8 @@ pub(crate) fn park_target_less_kept(target: u64, kept: u64) -> u64 {
 /// The texture pass's word on card blocks ([`card_may_grow`]) and parked
 /// blocks ([`refresh_park_shared_room`]).
 pub(crate) fn park_card_room(room: bool, memory: Option<[u64; 4]>) {
-    if let Some([budget, _, shared_budget, shared_used]) = memory {
+    if let Some([budget, used, shared_budget, shared_used]) = memory {
+        park_less_settle(used);
         CARD_BUDGET.store(budget, Ordering::Relaxed);
         PC_SHARED[0].store(shared_budget, Ordering::Relaxed);
         PC_SHARED[1].store(shared_used, Ordering::Relaxed);
@@ -4015,6 +4057,15 @@ mod tests {
         assert_eq!(park_spares(false, true, false, true), 0);
         assert_eq!(park_spares(false, false, true, true), 0);
         assert_eq!(park_spares(false, false, false, false), 0);
+    }
+
+    #[test]
+    fn the_room_kept_for_later_goes_once_it_has_come() {
+        let gb = 1u64 << 30;
+        assert!(!park_less_settled(u64::MAX, 5 * gb, 2 * gb));
+        assert!(!park_less_settled(2 * gb, 3 * gb, 2 * gb));
+        assert!(park_less_settled(2 * gb, 4 * gb, 2 * gb));
+        assert!(!park_less_settled(2 * gb, 9 * gb, 0));
     }
 
     #[test]

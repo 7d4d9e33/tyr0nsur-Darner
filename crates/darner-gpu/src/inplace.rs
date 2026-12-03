@@ -676,6 +676,12 @@ fn views_mut() -> std::sync::RwLockWriteGuard<'static, Views> {
     VIEWS.write().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Reserved bytes of the title's live physical-page sections. Aliased views
+/// share a section and do not add to its size.
+pub(crate) fn live_section_bytes() -> u64 {
+    views().sections.iter().fold(0u64, |total, &(_, bytes, _, _)| total.saturating_add(bytes))
+}
+
 /// The runtime made a section of `bytes` for physical pages;
 /// `native_importable` says this exact backing may be opened as a host heap.
 /// In particular, disk-backed mappings under Wine are never eligible even

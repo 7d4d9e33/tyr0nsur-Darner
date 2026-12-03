@@ -148,7 +148,7 @@ mod tests {
             use windows_sys::Win32::System::Memory::{MEM_FREE, MEMORY_BASIC_INFORMATION, VirtualQuery};
             let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
             let n = unsafe { VirtualQuery(at as *const _, &mut info, size_of::<MEMORY_BASIC_INFORMATION>()) };
-            (n != 0).then(|| (info.BaseAddress as usize, info.RegionSize, info.State == MEM_FREE))
+            (n != 0).then_some((info.BaseAddress as usize, info.RegionSize, info.State == MEM_FREE))
         })
         .iter()
         .map(|r| r.1)
