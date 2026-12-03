@@ -843,6 +843,7 @@ const ULTRA_LEAVE_OUT: &str = "02384a60fda6f2d0,731a39171b568298";
 /// The saved choices a safe start leaves out ([`safe_start`]).
 const SAFE_START_LEAVES_OUT: &[&str] = &[
     "DARNER_MENU_RES",
+    "DARNER_MENU_S_OUT",
     "DARNER_MENU_RT",
     "DARNER_MENU_PRESET",
     "DARNER_MENU_ULTRA",
@@ -1072,6 +1073,8 @@ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (
         .and_then(|r| S_SIZES.iter().find(|(h, _)| *h == r))
         .or_else(|| S_SIZES.iter().find(|(_, m)| *m == dlss))
         .map_or("720", |(h, _)| *h);
+    // Series S picture above 1920x1080 (needs DLSS, like the sizes above).
+    let s_out = saved("DARNER_MENU_S_OUT").filter(|o| series_s && s_output_switches(Some(o)).is_some());
     if ultra {
         // DLSS's upscaling makes 960x540 the scene; without NVIDIA's files the start falls
         // back to the game's own 1280x720 (the other sizes need DLSS). Not 640x360: there the
@@ -1121,6 +1124,9 @@ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (
         set("DARNER_DLSS", "1");
         set("DARNER_DLSS_MODE", dlss);
         set("DARNER_STREAMLINE_DIR", &dir.to_string_lossy());
+        for (k, v) in s_output_switches(s_out).unwrap_or_default() {
+            set(k, v);
+        }
         if framegen {
             framegen_x = Some(times);
         } else if o.framegen_ready && !o.no_framegen_ready {
@@ -1225,6 +1231,7 @@ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (
     set("DARNER_MENU_CONSOLE", if series_s { "series-s" } else { "series-x" });
     set("DARNER_MENU_RES", res);
     set("DARNER_MENU_S_RES", if dlss_on { s_res } else { "720" });
+    set("DARNER_MENU_S_OUT", s_out.filter(|_| dlss_on).unwrap_or(""));
     // A failed SDK download disables the runtime for this start. F1 still edits the saved mode.
     set("DARNER_MENU_DLSS", if dlss_on { dlss } else { saved_dlss.unwrap_or("off") });
     let menu_framegen = if pc_fsr && framegen { times } else { framegen_x.unwrap_or(0) };
@@ -1239,11 +1246,26 @@ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (
         if series_s && s_res != "720" {
             off.push("SERIES S PICTURE SET BACK TO 1280X720: OTHER SIZES NEED DLSS");
         }
+        if series_s && s_out.is_some() {
+            off.push("SERIES S PICTURE SIZE SET BACK TO 1920X1080: LARGER NEEDS DLSS");
+        }
         if !off.is_empty() {
             set(NO_DLSS_NOTE, &off.join("\n"));
         }
     }
     (s, series_s)
+}
+
+/// F1's Series S PICTURE SIZE (`DARNER_MENU_S_OUT`): the switches of a larger
+/// output, `None` for the game's 1920x1080. The 3840x2160 one also makes the
+/// game's render-target heap and scene pool the Series X's sizes (run.rs
+/// does that by itself; a `--set` of either still wins).
+fn s_output_switches(saved: Option<&str>) -> Option<&'static [(&'static str, &'static str)]> {
+    match saved? {
+        "1440" => Some(&[("DARNER_NATIVE_1440P", "1")]),
+        "4k" => Some(&[("DARNER_NATIVE_1440P", "1"), ("DARNER_NATIVE_SIZE", "3840x2160")]),
+        _ => None,
+    }
 }
 
 /// `year-month-day-hour-minute-second` (UTC) of `seconds` since 1970.
@@ -3025,6 +3047,38 @@ DARNER_MENU_ULTRA=1
         assert_eq!((get("DARNER_AMBIENT"), get("DARNER_EARLY_DEPTH")), (Some("0.5"), None));
         assert_eq!(get("DARNER_BVH_BUILDER"), None);
         assert_eq!(get("DARNER_MENU_FRAMEGEN"), Some("6"));
+    }
+
+    #[test]
+    fn the_series_s_picture_size_sets_its_switches() {
+        let get = |s: &BTreeMap<String, String>, k: &str| s.get(k).cloned();
+        let s_menu = |more: &str| parse_menu(&format!("DARNER_MENU_CONSOLE=series-s
+DARNER_MENU_DLSS=performance
+{more}"));
+        let (s, _) = settings(&options(), &s_menu(""), Some(Path::new("x")));
+        assert_eq!((get(&s, "DARNER_NATIVE_1440P"), get(&s, "DARNER_MENU_S_OUT").as_deref()), (None, Some("")));
+        let (s, _) = settings(&options(), &s_menu("DARNER_MENU_S_OUT=1440
+"), Some(Path::new("x")));
+        assert_eq!((get(&s, "DARNER_NATIVE_1440P").as_deref(), get(&s, "DARNER_NATIVE_SIZE")), (Some("1"), None));
+        assert_eq!(get(&s, "DARNER_MENU_S_OUT").as_deref(), Some("1440"));
+        // 4K: the output size too (run.rs gives it the Series X's heap and pool sizes)
+        let (s, _) = settings(&options(), &s_menu("DARNER_MENU_S_OUT=4k
+"), Some(Path::new("x")));
+        assert_eq!((get(&s, "DARNER_NATIVE_1440P").as_deref(), get(&s, "DARNER_NATIVE_SIZE").as_deref()), (Some("1"), Some("3840x2160")));
+        // no DLSS (no NVIDIA files): the game's 1920x1080, and a note says so
+        let (s, _) = settings(&options(), &s_menu("DARNER_MENU_S_OUT=4k
+"), None);
+        assert_eq!((get(&s, "DARNER_NATIVE_1440P"), get(&s, "DARNER_MENU_S_OUT").as_deref()), (None, Some("")));
+        assert!(get(&s, NO_DLSS_NOTE).is_some_and(|n| n.contains("1920X1080")));
+        // Series X: not its row
+        let (s, series_s) = settings(&options(), &parse_menu("DARNER_MENU_CONSOLE=series-x
+DARNER_MENU_DLSS=quality
+DARNER_MENU_S_OUT=4k
+"), Some(Path::new("x")));
+        assert!(!series_s);
+        // (DARNER_NATIVE_1440P there is RESOLUTION's 2560x1440, not this row's.)
+        assert_eq!(get(&s, "DARNER_NATIVE_SIZE"), None);
+        assert_eq!(get(&s, "DARNER_MENU_S_OUT").as_deref(), Some(""));
     }
 
     #[test]
