@@ -20693,6 +20693,14 @@ impl Host {
             };
             let supported = ok && options.GPUUploadHeapSupported.as_bool();
             tracing::info!(supported, "card memory the CPU maps");
+            if !supported {
+                // A quarter of players' logs (72 of 266 on 2026-12-03); the title's graphics
+                // heap then has no twin on the card and the card copies take slower ways.
+                tracing::warn!(
+                    "the CPU cannot map the card's memory: Resizable BAR is off in the BIOS (or Windows or the driver is too old for GPU upload heaps); slower, and less tested"
+                );
+                crate::start_notice::add(&["Resizable BAR is off: turn it on in the BIOS", "(Above 4G Decoding and Re-Size BAR) for speed", ""]);
+            }
             supported
         })
     }
