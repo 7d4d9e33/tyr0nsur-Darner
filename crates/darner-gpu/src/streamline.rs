@@ -1322,6 +1322,45 @@ pub(crate) fn upscaled_lately() -> Option<(&'static str, [u32; 2], [u32; 2], Opt
     })
 }
 
+/// The PC FidelityFX upscaler, for the F3 panel: `None` before a context was
+/// made, then AMD's provider version behind it (such as "4.1.2"; `None` where
+/// AMD did not say).
+static HOST_UPSCALER: std::sync::Mutex<Option<Option<String>>> = std::sync::Mutex::new(None);
+
+/// When the PC FidelityFX upscaler last upscaled: milliseconds since
+/// `host_upscale_epoch`, plus one (0: never).
+static HOST_UPSCALED_AT: AtomicU64 = AtomicU64::new(0);
+
+fn host_upscale_epoch() -> std::time::Instant {
+    static EPOCH: OnceLock<std::time::Instant> = OnceLock::new();
+    *EPOCH.get_or_init(std::time::Instant::now)
+}
+
+/// The scale the PC FidelityFX upscaler's scene was set to at the start.
+static HOST_UPSCALE_MODE: OnceLock<Mode> = OnceLock::new();
+
+/// The scale the PC FidelityFX upscaler's scene was set to (the app's `DARNER_DLSS_MODE`, as
+/// it settled it for the console and output).
+pub fn host_upscale_mode(mode: Mode) {
+    let _ = HOST_UPSCALE_MODE.set(mode);
+}
+
+/// A PC FidelityFX upscaler context was made, with AMD's provider `version`.
+pub fn host_upscaler_made(version: Option<String>) {
+    *HOST_UPSCALER.lock().unwrap_or_else(|e| e.into_inner()) = Some(version);
+}
+
+/// Once a PC FidelityFX upscaler context was made: its provider version ("?"
+/// where AMD did not say which), its scale, and whether it upscaled in the
+/// last two seconds.
+pub(crate) fn host_upscaler() -> Option<(String, Option<Mode>, bool)> {
+    let version = HOST_UPSCALER.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+    let at = HOST_UPSCALED_AT.load(Relaxed);
+    let now = host_upscale_epoch().elapsed().as_millis() as u64 + 1;
+    let upscaling = at != 0 && now.saturating_sub(at) < 2000;
+    Some((version.unwrap_or_else(|| "?".to_owned()), HOST_UPSCALE_MODE.get().copied(), upscaling))
+}
+
 /// The render width over the output width of the last DLSS upscaling, as bits
 /// (0: none yet).
 static RENDER_RATIO: AtomicU32 = AtomicU32::new(0);
@@ -1686,6 +1725,7 @@ pub fn record_host_upscale(
         }
         if record(&host.list, textures) {
             crate::external::output_written(up.resources[OUTPUT].0);
+            HOST_UPSCALED_AT.store(host_upscale_epoch().elapsed().as_millis() as u64 + 1, Relaxed);
             if fsr::noting() {
                 note(host, &up, id, false);
             }
@@ -3170,10 +3210,12 @@ pub(crate) fn set_framegen(times: u32) {
 
 /// For the frame-rate texts: frames shown for each one rendered (1 without frame generation).
 pub(crate) fn shown_per_frame() -> u32 {
-    match framegen_reading() {
-        FramegenReading::Dlss(Some(per)) => per.max(1),
-        FramegenReading::Fsr => 2,
-        _ => 1,
+    if let Some(per) = fsr::shown_per_frame() {
+        return per;
+    }
+    match FG_PER.load(Relaxed) {
+        FG_DISABLED | FG_AWAITING_SAMPLE => 1,
+        count => (count as u32).max(1),
     }
 }
 
@@ -3181,15 +3223,19 @@ pub(crate) enum FramegenReading {
     Off,
     /// The latest count reported by Streamline after presenting.
     Dlss(Option<u32>),
-    /// The FSR backend enables 2x but exposes no presented-frame counter.
-    Fsr,
+    /// The FSR backend enables 2x but exposes no presented-frame counter: the
+    /// version of AMD's frame generation provider, where AMD said which.
+    Fsr(Option<String>),
+    /// FSR 4 frame generation asked for, but left off: the swap chain is HDR.
+    FsrOffHdr,
 }
 
 pub(crate) fn framegen_reading() -> FramegenReading {
     if fsr::shown_per_frame().is_some() {
-        return FramegenReading::Fsr;
+        return FramegenReading::Fsr(fsr::generator_version());
     }
     match FG_PER.load(Relaxed) {
+        FG_DISABLED if fsr::hdr_refused() => FramegenReading::FsrOffHdr,
         FG_DISABLED => FramegenReading::Off,
         FG_AWAITING_SAMPLE => FramegenReading::Dlss(None),
         count => FramegenReading::Dlss(Some(count as u32)),
