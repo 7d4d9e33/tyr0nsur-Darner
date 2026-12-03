@@ -309,6 +309,7 @@ pub mod title_window;
 pub mod upscale_fallback;
 #[cfg(windows)]
 mod sharpen;
+mod stall;
 mod switch;
 mod hot;
 // Also in builds with the `ab` feature alone (A/B in a release build).
