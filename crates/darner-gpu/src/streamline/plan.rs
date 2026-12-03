@@ -112,6 +112,22 @@ impl Mode {
     pub fn on_console(self, series_s: bool) -> Self {
         if series_s && self == Mode::Dlaa { Mode::Quality } else { self }
     }
+
+    /// This mode, or the one taken in its place with the Series S profile at
+    /// a larger `output` (`DARNER_NATIVE_1440P=1`): the largest scene not
+    /// above the 1280x720 the title has room for (performance's at 2560x1440,
+    /// ultra performance's at 3840x2160). Where none fits, ultra performance,
+    /// the smallest.
+    pub fn for_series_s_output(self, output: [u32; 2]) -> Self {
+        let fits = |mode: Mode| mode.render_size(output).iter().zip([1280, 720]).all(|(&v, most)| v <= most);
+        if fits(self) {
+            return self;
+        }
+        [Mode::Quality, Mode::Balanced, Mode::Performance]
+            .into_iter()
+            .find(|&mode| fits(mode))
+            .unwrap_or(Mode::UltraPerformance)
+    }
 }
 
 /// The one render size DLSS answered for every mode, if it answered the same for all.
@@ -512,7 +528,18 @@ mod tests {
             // never above the Series S title's own 1280x720 scene
             let [w, h] = mode.on_console(true).render_size([1920, 1080]);
             assert!(w <= 1280 && h <= 720, "{mode:?}: {w}x{h}");
+            // nor at the 1440p and 2160p outputs
+            for output in [[2560, 1440], [3840, 2160]] {
+                let taken = mode.for_series_s_output(output);
+                let [w, h] = taken.render_size(output);
+                assert!(w <= 1280 && h <= 720, "{mode:?} at {output:?}: {w}x{h}");
+                assert_eq!(taken.for_series_s_output(output), taken);
+            }
+            assert_eq!(mode.for_series_s_output([3840, 2160]), Mode::UltraPerformance);
         }
+        assert_eq!(Mode::UltraPerformance.render_size([3840, 2160]), [1280, 720]);
+        assert_eq!(Mode::Quality.for_series_s_output([2560, 1440]), Mode::Performance);
+        assert_eq!(Mode::UltraPerformance.for_series_s_output([2560, 1440]), Mode::UltraPerformance);
     }
 
     #[test]
