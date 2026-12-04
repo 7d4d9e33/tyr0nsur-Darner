@@ -2096,8 +2096,20 @@ pub(crate) fn note_card(discrete_nvidia: bool) {
     NVIDIA_CARD.store(discrete_nvidia, Ordering::Relaxed);
 }
 
-/// Whether textures of 64 KiB and less are placed at multiples of 4 KiB in
-/// their block, where the host allows it. `DARNER_POOL_SMALL=auto` (the
+/// What a value of `DARNER_POOL_SMALL` asks for, in the environment and in
+/// the `DARNER_HOT_AB` file alike: `0` off, `auto` (or nothing) by the card,
+/// anything else on.
+fn small_wanted(set: &str, discrete_nvidia: bool) -> bool {
+    match set.trim() {
+        "0" => false,
+        "" | "auto" => discrete_nvidia,
+        _ => true,
+    }
+}
+
+/// Whether small textures are placed at multiples of 4 KiB in their block,
+/// where the host allows it: the most detailed level is 64 KiB or less, the
+/// texture with its other levels may be larger. `DARNER_POOL_SMALL=auto` (the
 /// default): with a discrete NVIDIA card, about 2.4 GB less on the card at the
 /// bench and twice as many textures kept while driving; other cards keep 64 KiB
 /// multiples until tested. `1`: on any card; `0`: at multiples of 64 KiB, as
@@ -2124,7 +2136,7 @@ pub(crate) fn note_card(discrete_nvidia: bool) {
 fn small_placement() -> bool {
     // `DARNER_HOT_AB` file: new placements only (each piece keeps the alignment it was made with).
     if let Some(v) = crate::hot::over("DARNER_POOL_SMALL") {
-        return v != "0";
+        return small_wanted(&v, NVIDIA_CARD.load(Ordering::Relaxed));
     }
     #[cfg(any(feature = "diagnostics", feature = "ab"))]
     if let Some(on) = crate::ab::pick("DARNER_POOL_SMALL") {
@@ -2137,11 +2149,7 @@ fn small_placement() -> bool {
             "" => "auto",
             v => v,
         };
-        let on = match set {
-            "0" => false,
-            "auto" => NVIDIA_CARD.load(Ordering::Relaxed),
-            _ => true,
-        };
+        let on = small_wanted(set, NVIDIA_CARD.load(Ordering::Relaxed));
         tracing::info!(
             "small textures at 4 KiB steps: {} (DARNER_POOL_SMALL={set})",
             if on { "on" } else { "off" }
@@ -3199,6 +3207,25 @@ mod tests {
             );
             let checked = std::env::var_os("DARNER_ACCEPTANCE").is_some_and(|v| v == "1");
             assert!(!checked || cfg!(debug_assertions) || ratio >= 5.0, "{kind:?}: {ratio:.2} times as fast, asked for 5");
+        }
+    }
+
+    /// `DARNER_POOL_SMALL` as the environment and the `DARNER_HOT_AB` file
+    /// both read it: only `auto` (or nothing) follows the card.
+    #[test]
+    fn pool_small_auto_follows_the_card_and_other_values_do_not() {
+        // The value, what it gives with a discrete NVIDIA card, and with another card.
+        let cases = [
+            ("0", false, false),
+            ("auto", true, false),
+            ("", true, false),
+            (" auto ", true, false),
+            ("1", true, true),
+            ("on", true, true),
+        ];
+        for (set, nvidia, other) in cases {
+            assert_eq!(small_wanted(set, true), nvidia, "{set:?} with a discrete NVIDIA card");
+            assert_eq!(small_wanted(set, false), other, "{set:?} with another card");
         }
     }
 
