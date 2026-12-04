@@ -3491,6 +3491,49 @@ pub(crate) fn framegen_reading() -> FramegenReading {
     }
 }
 
+/// What the F3 stats panel's `REFLEX` row reports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReflexReading {
+    /// Off, or Streamline/Reflex is not initialized on this run.
+    Off,
+    /// Active (`On` or `Boost`, standalone or with frame generation), with the
+    /// latest PCL sim-to-GPU latency in microseconds when available.
+    Active { mode: ReflexMode, latency_us: Option<u64> },
+}
+
+fn reflex_latency_report(_calls: &Calls, mode: ReflexMode) -> Option<(u64, u32)> {
+    if !mode.enabled() {
+        return None;
+    }
+    let get_state = FUNCTIONS.get().and_then(|f| f.reflex_get_state)?;
+    let mut state = abi::ReflexState::default();
+    // SAFETY: `slReflexGetState` is serialized under `CALLS` with a default-initialized `ReflexState`.
+    let code = unsafe { get_state(&mut state) };
+    if code != abi::RESULT_OK || !state.latency_report_available {
+        return None;
+    }
+    state
+        .frame_report
+        .iter()
+        .rev()
+        .find(|r| r.sim_start_time > 0 && r.gpu_render_end_time > r.sim_start_time)
+        .map(|r| (r.gpu_render_end_time - r.sim_start_time, r.gpu_active_render_time_us))
+}
+
+/// Current NVIDIA Reflex state for the F3 stats panel.
+pub(crate) fn reflex_reading() -> ReflexReading {
+    if !REFLEX_READY.load(Acquire) {
+        return ReflexReading::Off;
+    }
+    let calls = calls();
+    let mode = ReflexMode::from_sl(calls.reflex_mode);
+    if !mode.enabled() {
+        return ReflexReading::Off;
+    }
+    let latency_us = reflex_latency_report(&calls, mode).map(|(e2e_us, _)| e2e_us);
+    ReflexReading::Active { mode, latency_us }
+}
+
 /// After our swap chain's Present: closes the frame's `PRESENT_END` PCL
 /// marker and queries DLSS Frame Generation state when active.
 pub(crate) fn present_ends(presenting: Option<Presenting>) {
@@ -4057,25 +4100,7 @@ pub(crate) fn line(frames: f64) {
         let (mode, report) = {
             let calls = calls();
             let mode = ReflexMode::from_sl(calls.reflex_mode);
-            let report = if mode.enabled()
-                && let Some(get_state) = FUNCTIONS.get().and_then(|f| f.reflex_get_state)
-            {
-                let mut state = abi::ReflexState::default();
-                // SAFETY: `slReflexGetState` is serialized under `CALLS` with a default-initialized `ReflexState`.
-                let code = unsafe { get_state(&mut state) };
-                (code == abi::RESULT_OK && state.latency_report_available)
-                    .then(|| {
-                        state
-                            .frame_report
-                            .iter()
-                            .rev()
-                            .find(|r| r.sim_start_time > 0 && r.gpu_render_end_time > r.sim_start_time)
-                            .map(|r| (r.gpu_render_end_time - r.sim_start_time, r.gpu_active_render_time_us))
-                    })
-                    .flatten()
-            } else {
-                None
-            };
+            let report = reflex_latency_report(&calls, mode);
             (mode, report)
         };
         let sleep_avg = if sleeps > 0 { sleep_us as f64 / 1000.0 / sleeps as f64 } else { 0.0 };
