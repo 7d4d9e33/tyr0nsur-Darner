@@ -135,8 +135,8 @@ const SETTINGS: &[(&str, &str)] = &[
     // The layer's threads a frame waits for, above normal priority (foxhound: cutscene worst second 74.8 -> 63.8 ms)
     ("DARNER_HELPER_PRIORITY", "1"),
     // The title's "highest" job threads held at normal, below the submitting thread and those
-    // helpers; time critical (audio) kept (Series S bench, RTX 5070 + Ryzen 5 7500X3D: frame time
-    // in the heavy part 44.7 -> 40.8 ms, p99 55.6 -> 50.5 ms, textures shown in time far more often)
+    // helpers; time critical (audio) kept: frame time in the heavy part of the Series S bench
+    // about 4 ms lower, p99 about 5 ms lower (#199)
     ("DARNER_TITLE_PRIORITY_MAX", "0"),
     // Shader writes into big write-combined copies stay on the card
     ("DARNER_WC_NO_BACK", "1"),
@@ -154,11 +154,10 @@ const SETTINGS: &[(&str, &str)] = &[
     // Off while foliage flickers in the combined build (#1006 with wave 1, 2026-11-28).
     ("DARNER_PRELUDE_UPLOADS", "1"),
     ("DARNER_SHOW_NEW_LATER", "1"),
-    // Small textures at 4 KiB in the pool. One switch, RTX 2060, Series S:
-    // about 10 fps to 13, about 800 MB less on the card (2026-11-28).
-    // The device losses that kept this off are where the switch is read.
-    // Off again (2026-11-28): with it on, trees flashed in and out in play.
-    ("DARNER_POOL_SMALL", "0"),
+    // Small textures at 4 KiB in blocks of their own with a discrete NVIDIA card: about
+    // 2.4 GB less on the card at the bench, twice as many textures kept while driving.
+    // Other cards keep 64 KiB steps until tested ("1" puts them on any card, "0" off).
+    ("DARNER_POOL_SMALL", "auto"),
     ("DARNER_TABLED_REREAD", "1"),
     ("DARNER_QUEUE_HOST_TEXTURES", "0"),
     // Descriptor heaps' records
