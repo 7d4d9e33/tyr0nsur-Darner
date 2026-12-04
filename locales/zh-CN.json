@@ -578,7 +578,7 @@
     "menu.setting.stats_specs.help.1": "显示 CPU 型号与实时频率、内存容量与速度，",
     "menu.setting.stats_specs.help.2": "以及 GPU 型号与显存。",
     "menu.setting.stats_transparency": "透明度",
-    "menu.setting.stats_transparency.help.1": "调整统计面板背景的透明度。",
+    "menu.setting.stats_transparency.help.1": "调整帧率栏和统计面板背景的透明度。",
     "menu.setting.stats_transparency.help.2": "文字始终清晰显示。此项立即生效。",
     "menu.setting.texture_no_wait": "纹理异步加载",
     "menu.setting.texture_no_wait.help.1": "开启后，先显示纹理已加载的部分，",

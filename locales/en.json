@@ -581,7 +581,7 @@
     "menu.setting.stats_specs.help.1": "THE CPU AND ITS CLOCK NOW, THE RAM AND ITS SPEED,",
     "menu.setting.stats_specs.help.2": "THE GPU AND ITS VIDEO MEMORY.",
     "menu.setting.stats_transparency": "SEE-THROUGH",
-    "menu.setting.stats_transparency.help.1": "HOW MUCH OF THE GAME SHOWS THROUGH THE STATS PANEL.",
+    "menu.setting.stats_transparency.help.1": "HOW MUCH OF THE GAME SHOWS THROUGH THE FPS AND STATS.",
     "menu.setting.stats_transparency.help.2": "ITS TEXT STAYS SOLID. CHANGES AT ONCE.",
     "menu.setting.texture_no_wait": "TEXTURE NO WAIT",
     "menu.setting.texture_no_wait.help.1": "ON: A TEXTURE STILL LOADING IS SHOWN WITH WHAT IS THERE,",
