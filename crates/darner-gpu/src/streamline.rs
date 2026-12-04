@@ -342,6 +342,9 @@ static SIM_STARTED_FRAME: AtomicU32 = AtomicU32::new(0);
 static SIM_ENDED_FRAME: AtomicU32 = AtomicU32::new(0);
 static RENDER_SUBMIT_FRAME: AtomicU32 = AtomicU32::new(0);
 static PRESENT_BEGUN_FRAME: AtomicU32 = AtomicU32::new(0);
+/// The mode last passed to `slReflexSetOptions` (`abi::REFLEX_*`), read
+/// without `CALLS` by [`reflex_active`].
+static REFLEX_SENT: AtomicU32 = AtomicU32::new(abi::REFLEX_OFF);
 static REFLEX_SLEEP_COUNT: AtomicU64 = AtomicU64::new(0);
 static REFLEX_SLEEP_US: AtomicU64 = AtomicU64::new(0);
 
@@ -1573,10 +1576,17 @@ pub(crate) fn reflex_ready() -> bool {
     REFLEX_READY.load(Acquire)
 }
 
-/// Whether NVIDIA Reflex low latency (`On` or `Boost`) is active right now
-/// (standalone or alongside frame generation).
+/// Whether Darner's own Reflex pacing runs now: `slReflexSleep` on the title
+/// thread, and `pace`'s hold left out. Only when the player asked for Reflex
+/// (`DARNER_REFLEX` or F1) and the mode last sent to Streamline is on or boost.
+/// Frame generation alone still turns the driver's low latency mode on (it
+/// needs it) but does not sleep, as before Reflex could be asked for itself.
+/// The sent mode, not the one wanted next, so the sleeps never run while
+/// Streamline was told off (frames before the first upscaled one).
 pub(crate) fn reflex_active() -> bool {
-    REFLEX_READY.load(Acquire) && effective_reflex_now().enabled()
+    REFLEX_READY.load(Acquire)
+        && asked_reflex_mode().enabled()
+        && ReflexMode::from_sl(REFLEX_SENT.load(Acquire)).enabled()
 }
 
 /// Updates the asked Reflex mode from the F1 menu (`off`, `on`, `boost`).
@@ -1665,7 +1675,10 @@ pub(crate) fn render_submit_begin() {
     if !pcl_active() {
         return;
     }
-    let frame = PRESENT_BEGUN_FRAME.load(Acquire).wrapping_add(1).max(1);
+    // The title's frame being made, counted as `simulation_begin` counts it
+    // (`queue::presented`), so a frame id's markers are one title frame's:
+    // the host's presents run behind the title's with the relay.
+    let frame = (crate::queue::presented().wrapping_add(1) as u32).max(1);
     if !advance_frame(&RENDER_SUBMIT_FRAME, frame) {
         return;
     }
@@ -1695,6 +1708,7 @@ fn sync_reflex(functions: &Functions, calls: &mut Calls, mode: ReflexMode) {
     // SAFETY: `slReflexSetOptions` is serialized under `CALLS` with filled options.
     let code = unsafe { reflex(&options) };
     calls.reflex_mode = sl_mode;
+    REFLEX_SENT.store(sl_mode, Release);
     tracing::info!(mode = mode.name(), code, result = abi::result_name(code), "Streamline: Reflex low latency mode");
 }
 
