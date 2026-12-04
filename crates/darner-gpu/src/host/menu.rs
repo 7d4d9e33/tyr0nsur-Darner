@@ -1478,6 +1478,34 @@ fn setting_value<'a>(item: &Item, value: &'a str) -> (&'a str, &'a str) {
     }
 }
 
+/// At larger Series S outputs the saved numbers select upscaling modes. Show the
+/// size the launcher targets with DLSS. A missing SDK or the PC FSR path
+/// can keep the smaller output at startup, so the preview is conditional.
+fn large_series_s_resolution(
+    scene: &str, picture: &str, dlss: &str, pc_fsr: bool, streamline_configured: bool,
+) -> Option<String> {
+    let output = match picture {
+        "1440" => [2560, 1440],
+        "4k" => [3840, 2160],
+        _ => return None,
+    };
+    let (_, mut mode) = *S_MODES.iter().find(|(size, _)| *size == scene)?;
+    if matches!(dlss, "" | "off") {
+        if !pc_fsr {
+            return Some(tr("menu.option.series_s_resolution.720").to_owned());
+        }
+        mode = "quality";
+    }
+    let item = ITEMS.iter().find(|i| i.var == DLSS)?;
+    let choice = shown_value(item, mode);
+    if pc_fsr || !streamline_configured {
+        return Some(choice);
+    }
+    let target = crate::streamline::Mode::from_name(mode)?.for_series_s_output(output);
+    let [width, height] = target.render_size(output);
+    Some(format!("{choice} ({width}X{height})"))
+}
+
 /// [`setting_value`]'s shown text, owned, with an unknown value in capitals (the menu's own
 /// rows, AUTO-DETECT's list of changes).
 fn shown_value(item: &Item, value: &str) -> String {
@@ -2622,6 +2650,11 @@ impl Menu {
                     let (label, _) = setting_value(item, value);
                     let mut shown = match pick {
                         Some(pick) => darner_core::i18n::format("menu.preset.press_enter", &[&shown_value(item, pick)]),
+                        None if item.var == S_RES => large_series_s_resolution(
+                            value, self.value(S_OUT), self.value(DLSS),
+                            self.value("DARNER_MENU_FG_TYPE") == "fsr4", streamline_configured,
+                        )
+                        .unwrap_or_else(|| shown_value(item, value)),
                         None => shown_value(item, value),
                     };
                     if item.var == RT {
@@ -4869,6 +4902,40 @@ mod tests {
         assert_eq!(&menu.lines()[menu.lines().len() - 5..menu.lines().len() - 2], ABOUT_S_RES.map(tr));
         for line in ABOUT_S_RES.map(tr) {
             assert!(line.len() <= COLUMNS as usize && drawable(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn series_s_resolution_row_follows_the_selected_output() {
+        let mut menu = settings_test_menu();
+        let at = |var| ITEMS.iter().position(|item| item.var == var).unwrap();
+        let row = at(S_RES);
+        menu.at = row;
+        menu.values[at(CONSOLE)] = "series-s".into();
+        for (picture, size, mode, provider, sdk, expected) in [
+            ("", "540", "performance", "auto", true, "960X540"),
+            ("1440", "720", "quality", "auto", true, "QUALITY (1280X720)"),
+            ("1440", "626", "balanced", "auto", true, "BALANCED (1280X720)"),
+            ("1440", "540", "performance", "auto", true, "PERFORMANCE (1280X720)"),
+            ("1440", "360", "ultraperformance", "auto", true, "ULTRA PERFORMANCE (853X480)"),
+            ("4k", "360", "ultraperformance", "auto", true, "ULTRA PERFORMANCE (1280X720)"),
+            ("4k", "720", "quality", "auto", true, "QUALITY (1280X720)"),
+            ("4k", "720", "off", "auto", true, "1280X720 (THE GAME)"),
+            ("4k", "360", "ultraperformance", "auto", false, "ULTRA PERFORMANCE"),
+            ("4k", "540", "performance", "fsr4", true, "PERFORMANCE"),
+            ("4k", "720", "off", "fsr4", false, "QUALITY"),
+            ("4k", "custom", "quality", "auto", true, "CUSTOM"),
+        ] {
+            for (var, value) in [(S_OUT, picture), (S_RES, size), (DLSS, mode), ("DARNER_MENU_FG_TYPE", provider)] {
+                menu.values[at(var)] = value.into();
+            }
+            let view = menu.view_with(sdk, || crate::hwrt::Mode::Off);
+            let resolution = view.rows.iter().find_map(|r| match r {
+                Row::Setting { var, value, .. } if *var == S_RES => Some(value.as_str()),
+                _ => None,
+            });
+            assert_eq!(resolution, Some(expected), "{picture} / {size} / {provider} / {sdk}");
+            assert_eq!(menu.value(S_RES), size);
         }
     }
 
