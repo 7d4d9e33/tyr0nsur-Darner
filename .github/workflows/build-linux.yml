@@ -90,13 +90,13 @@ jobs:
           # cargo clean is because https://github.com/cross-rs/cross/issues/724
           cargo clean
           if [ "${{ matrix.profile }}" = "release" ]; then
-            cargo build --locked --release -p darner --target ${{ matrix.target }}
+            cross build --locked --release -p darner --target ${{ matrix.target }}
           elif [ "${{ matrix.profile }}" = "diag" ]; then
-            cargo build --locked --profile diag -p darner --features diagnostics --target ${{ matrix.target }}
+            cross build --locked --profile diag -p darner --features diagnostics --target ${{ matrix.target }}
           elif [ "${{ matrix.profile }}" = "fast" ]; then
-            cargo build --locked --profile fast -p darner --target ${{ matrix.target }}
+            cross build --locked --profile fast -p darner --target ${{ matrix.target }}
           elif [ "${{ matrix.profile }}" = "debug" ]; then
-            cargo build --locked -p darner --target ${{ matrix.target }}
+            cross build --locked -p darner --target ${{ matrix.target }}
           else
             echo "Unknown build profile! ${{ matrix.profile }}"
             exit 1
