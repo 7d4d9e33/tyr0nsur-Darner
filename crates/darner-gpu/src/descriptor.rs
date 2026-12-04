@@ -3706,6 +3706,15 @@ mod tests {
                 assert_eq!(seen, expected);
             }
         }
+        // A write limited to the first byte of the second page: only the
+        // record that crosses into it, once.
+        for step in [16usize, 32] {
+            let start = page - 8;
+            assert_eq!(
+                sync_record_parts(vec![(page, page + 1)], start, step as u64, 4),
+                vec![(start, start + step)]
+            );
+        }
     }
 
     #[test]
