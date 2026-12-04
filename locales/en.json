@@ -46,6 +46,7 @@
     "cli.command.get_dlss": "Fetch NVIDIA's DLSS and frame generation files from NVIDIA's GitHub (about 70 MB) to where `play` looks for them.",
     "cli.command.get_fsr": "Fetch AMD's FSR 3 frame generation and FSR 4 upscaler files from AMD's GitHub (about 85 MB) to where `play` looks for them: frame generation on cards without DLSS frame generation, and FSR 4 upscaling.",
     "cli.command.get_mfg": "Fetch MFG Unlocker (someone else's mod, github.com/dashdogy/MFG-Unlocker, about 5 MB): DLSS frame generation on RTX 20 and 30 cards, which NVIDIA does not support. `play` loads it with F1's MFG UNLOCKER on, and fetches it by itself then.",
+    "cli.command.nv_profile": "Raise NVIDIA's shader heap for the game (512 MiB by default) to 2 GiB, or --mb 1024, in a driver profile of its own: with ray tracing the device was lost (0x887A0005) once the heap filled (#4, #100). Run from an administrator prompt; --status shows the setting now, --remove deletes the profile.",
     "cli.command.inspect": "Summarise one PE image: headers, sections, imports, TLS, build id.",
     "cli.command.lib_exports": "List the `dll!export` pairs an import library describes.",
     "cli.command.pads": "Show the pads the game would read and, live, what each generic HID pad (a no-name USB pad and the like) sends: its button numbers, for `DARNER_PAD_BUTTONS` in `darner-settings.txt`, its sticks and hat, and the console pad's buttons they make.",

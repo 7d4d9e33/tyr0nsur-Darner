@@ -49,6 +49,7 @@
     "cli.command.get_dlss": "从 NVIDIA 的 GitHub 下载 DLSS 和帧生成文件（约 70 MB）。",
     "cli.command.get_fsr": "从 AMD 的 GitHub 下载 FSR 3 帧生成和 FSR 4 超分辨率文件（约 85 MB），供不支持 DLSS 帧生成的显卡及 FSR 4 超分辨率使用。",
     "cli.command.get_mfg": "下载 MFG Unlocker 第三方模组（约 5 MB）。它为 RTX 20／30 系列提供 DLSS 帧生成，可从 F1 中启用。",
+    "cli.command.nv_profile": "在单独的驱动配置文件中把 NVIDIA 着色器堆（默认 512 MiB）调到 2 GiB（或 --mb 1024），避免光线追踪时堆满导致设备丢失（0x887A0005）。需在管理员终端运行；--status 查看当前设置，--remove 删除该配置文件。",
     "cli.command.inspect": "检查 PE 映像的头部、节区、导入、TLS 和构建 ID。",
     "cli.command.lib_exports": "列出导入库中声明的 `dll!export` 项。",
     "cli.command.pads": "显示游戏可识别的手柄，以及 HID 手柄实时发送的按钮、摇杆、方向键和主机手柄映射。",
