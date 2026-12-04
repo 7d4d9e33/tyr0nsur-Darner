@@ -101,19 +101,14 @@ jobs:
             echo "Unknown build profile! ${{ matrix.profile }}"
             exit 1
           fi
+
       - name: Upload artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: darner-${{ matrix.profile }}-${{ matrix.target }}
           path: |
-            target/${{ matrix.target }}/release/darner
-            target/${{ matrix.target }}/release/darner.exe
-            target/${{ matrix.target }}/diag/darner
-            target/${{ matrix.target }}/diag/darner.exe
-            target/${{ matrix.target }}/fast/darner
-            target/${{ matrix.target }}/fast/darner.exe
-            target/${{ matrix.target }}/debug/darner
-            target/${{ matrix.target }}/debug/darner.exe
+            target/${{ matrix.target }}/${{ matrix.profile }}/darner
+            target/${{ matrix.target }}/${{ matrix.profile }}/darner.exe
             darner.example.toml
           compression-level: 9
           if-no-files-found: error
