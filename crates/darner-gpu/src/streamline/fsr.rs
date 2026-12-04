@@ -919,6 +919,13 @@ pub(crate) fn before_present(
         };
         let depth = Resource::texture(&inputs.depth.0, inputs.depth.1);
         let motion = Resource::texture(&inputs.motion.0, inputs.motion.1);
+        // The list keeps the snapshot from the moment it records a copy from it (the bar
+        // detector's, here), whether or not the prepare then succeeds: kept only on success, a
+        // failed prepare let a later upscale take the snapshot's slot before this list ran
+        // (tyr0nsur's check in #139, RTX 4060: the bars read the later frame's motion).
+        if let Some(snapshot) = &inputs.snapshot {
+            host_list.keep_fg_snapshot(snapshot.clone());
+        }
         live.bars.before_prepare(list, &camera, size, (&inputs.depth.0, inputs.depth.1), (&inputs.motion.0, inputs.motion.1));
         // SAFETY: live textures.
         let (depth_desc, motion_desc) = unsafe { (inputs.depth.0.GetDesc(), inputs.motion.0.GetDesc()) };
@@ -950,9 +957,6 @@ pub(crate) fn before_present(
         let code = unsafe { (ffx.dispatch)(&mut **context, (&raw mut prepare).cast()) };
         if code == OK {
             prepared = true;
-            if let Some(snapshot) = &inputs.snapshot {
-                host_list.keep_fg_snapshot(snapshot.clone());
-            }
             once!(
                 info,
                 render = ?camera.render,
