@@ -494,6 +494,7 @@ input gets slightly more delay.
 | **WHAT LIMITS FPS (F2)** *(live)* | OFF, ON | **OFF** | A line at the top says what holds your frame rate back (the card, the CPU, or shaders still being built) and what may help. **F2** turns it on or off while playing. | Negligible. The best first step when the game runs slowly. |
 | **FPS AT THE TOP** *(live)* | ON, OFF | **ON** | The line at the top of the screen with the frame rate and how long each frame takes. | Negligible. |
 | **FULLSCREEN (NO BORDER)** | OFF, ON | **OFF** | ON fills the screen with a borderless window. OFF is a normal window you can move and resize. | No real difference. |
+| **SKIP INTRO VIDEOS** | OFF, ON | **OFF** | ON skips the logos and intro videos at the start (`DARNER_SKIP_BINK=1`). Videos during play still play. Applies at the next start. | Shorter start. |
 
 ### STATS PANEL
 
@@ -503,7 +504,7 @@ input gets slightly more delay.
 | Setting | Options | Default | What it does |
 | --- | --- | --- | --- |
 | **STATS PANEL (F3)** | OFF, ON | **OFF** | The panel of numbers in the top corner. |
-| **SEE-THROUGH** | OFF (SOLID), 25%, 50%, 75% | **OFF (SOLID)** | How much of the game shows through the panel's background. The text stays solid. |
+| **SEE-THROUGH** | OFF (SOLID), 25%, 50%, 75%, 100% | **OFF (SOLID)** | How much of the game shows through the panel's background and the FPS line's. The text stays solid. |
 | **FPS AND FRAME TIME** | SHOWN, HIDDEN | **SHOWN** | Frames per second, how long a frame takes, and the longest recent frame (stutters show up there). |
 | **CONSOLE AND BUILD** | SHOWN, HIDDEN | **SHOWN** | Which console the game runs as, and which build of this program. |
 | **RESOLUTION, DLSS, RAYS** | SHOWN, HIDDEN | **SHOWN** | The size drawn and shown, DLSS and its model, frame generation, and which ray tracing runs. |
@@ -1430,7 +1431,7 @@ For logs and tests:
 | --- | --- | --- | --- | --- |
 | `DARNER_MENU_CONSOLE` | series-x, series-s | series-x | Which Xbox the game believes it runs on, as saved by the F1 menu. Series X has more detail, longer view distance and larger textures; Series S is the cut-down version. Also in F1: PICTURE > CONSOLE. | Series S is much lighter on GPU, CPU, RAM and VRAM; use it on 8 GB cards or slower PCs. |
 | `DARNER_SKIP_TITLE_ASSERTS` | 1 = on | off (not set) | *Under test.* When the game stops on one of its own checks ("unhandled exception 0x80000003 ... breakpoint" in the play log) at a place where its code would go on, the check is stepped over and logged once instead. Seen at start (+0x31f50, +0x1dac734) and in the intro movies (+0x1330a44, #360). A check that failed may still end the game later. | None while nothing stops. |
-| `DARNER_SKIP_BINK` | 1 = movies that play once, all = every movie | off (not set) | Skips the game's videos until the game world is first shown. 1 skips logos and intros; all also skips looping videos such as menu backgrounds, which then stay dark. Videos during play (mission cutscenes) always play: skipping one crashed the game (#211). | None. |
+| `DARNER_SKIP_BINK` | 1 = movies that play once, all = every movie | off (not set) | Skips the game's videos until the game world is first shown. 1 skips logos and intros; all also skips looping videos such as menu backgrounds, which then stay dark. Videos during play (mission cutscenes) always play: skipping one crashed the game (#211). Also in F1: DISPLAY AND INFO > SKIP INTRO VIDEOS (1). | None. |
 | `DARNER_ALLOW_MODDED` | 1 = on | off (not set) | *Advanced.* Lets the 1440p picture and the DLSS/FSR upscaling patches be applied to a game executable that is not the known retail build (for example a modded copy). Without it, such a copy is refused with a message instead of being patched. | None. |
 | `DARNER_CACHE_CORES` | 1 = on | off (not set) | *Advanced.* On processors with two parts, one with a larger cache (such as AMD X3D chips), keeps the whole game on the larger-cache part. Off: on a 9950X3D it lost about a third of the frame rate in cutscenes; only a boat scene gained about 9%. | Slower in most scenes in that test. |
 | `DARNER_CLZERO_ASK` | 1 = on | off (not set) | *Advanced.* When emulating console-only CPU instructions, ask Windows about the memory every time instead of remembering its answers. Remembering saved many seconds of CPU per frame. | 1 is much slower. |

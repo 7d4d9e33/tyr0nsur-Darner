@@ -215,7 +215,7 @@ fn page_of(var: &str) -> &'static str {
         "DARNER_INPLACE_VIEW" | "DARNER_VRAM_BUDGET_MB" | "DARNER_SOFT_VIEWS" | "DARNER_TEXTURE_NO_WAIT"
         | "DARNER_TEXTURE_QUALITY" | "DARNER_WC_NO_BACK" => "memory",
         FRAMEGEN | "DARNER_MENU_FG_TYPE" | "DARNER_MOVIE_GATE" | MFG | FORCE_MFG => "framegen",
-        "DARNER_ADVISOR" | "DARNER_FPS_LINE" | HUD_SIDE | "DARNER_FULLSCREEN" | "DARNER_HDR" | LANGUAGE => "display",
+        "DARNER_ADVISOR" | "DARNER_FPS_LINE" | HUD_SIDE | "DARNER_FULLSCREEN" | "DARNER_HDR" | LANGUAGE | "DARNER_SKIP_BINK" => "display",
         v if v == "DARNER_PANEL" || v.starts_with("DARNER_PANEL_") => "stats",
         "DARNER_CONTROLS" | "DARNER_MOUSE_CAPTURE" | "DARNER_MNK" | BINDS | "DARNER_VEHICLE_AUTO_CENTER"
         | "DARNER_IME_ENGLISH" | "DARNER_KEY_STICK_MENU" => "controls",
@@ -534,6 +534,8 @@ const ITEMS: &[Item] = &[
     Item { var: "DARNER_FPS_LINE", label: "menu.setting.fps_hud", values: &[("1", "menu.value.on"), ("0", "menu.value.off")], live: true },
     Item { var: HUD_SIDE, label: "menu.setting.hud_position", values: &[("left", "menu.option.hud_position.left"), ("right", "menu.option.hud_position.right"), ("bottom-left", "menu.option.hud_position.bottom_left"), ("bottom-right", "menu.option.hud_position.bottom_right")], live: true },
     Item { var: LANGUAGE, label: "menu.setting.interface_language", values: &[("auto", "menu.language.system")], live: false },
+    // The logos and intro movies at the start (darner-hle bink.rs; bound at start only).
+    Item { var: "DARNER_SKIP_BINK", label: "menu.setting.skip_intro", values: UNSET_ON, live: false },
     Item { var: "DARNER_PANEL", label: "menu.setting.stats_panel", values: &[("0", "menu.value.off"), ("1", "menu.value.on")], live: true },
     // What the stats panel shows, and how much of the game shows through it (panel.rs).
     Item { var: "DARNER_PANEL_SEE", label: "menu.setting.stats_transparency", values: &[("", "menu.option.stats_transparency.default"), ("25", "25%"), ("50", "50%"), ("75", "75%"), ("100", "100%")], live: true },
@@ -758,6 +760,11 @@ fn about_item(var: &str) -> [&'static str; 3] {
             "menu.setting.reflex.help.1",
             "menu.setting.reflex.help.2",
             "menu.setting.reflex.help.3",
+        ],
+        "DARNER_SKIP_BINK" => [
+            "menu.setting.skip_intro.help.1",
+            "menu.setting.skip_intro.help.2",
+            "",
         ],
         "DARNER_FPS_LINE" => [
             "menu.setting.fps_hud.help.1",
@@ -2287,6 +2294,9 @@ fn render_hits(view: &View, layout: &Layout) -> Option<(Canvas, Hits)> {
     c.shade((p(LIST_LEFT), p(652.0), p(w - LIST_LEFT), p(652.0) + hair), theme::BORDER, theme::BORDER, 1.0, 1.0);
     let link = REPO.to_ascii_lowercase();
     let link_w = c.text_mid(px(w - 36.0), px(674.0), &link, foot, theme::MUTED, true);
+    // The build, as the F3 panel names it, left of the link: what a report should say.
+    let build = format!("darner {}", crate::start_notice::BUILD);
+    let link_w = link_w + px(18.0) + c.text_mid(px(w - 36.0) - link_w - px(18.0), px(674.0), &build, foot, theme::LABEL, true);
     let note = sentence(&view.note);
     let note = c.fitted(&note, foot, px(w - 72.0) - link_w - px(24.0)).to_owned();
     c.text_mid(px(36.0), px(674.0), &note, foot, theme::AMBER, false);
