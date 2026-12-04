@@ -77,8 +77,10 @@ jobs:
         uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
           build-warnings: warn
+          target: ${{ matrix.target }}
 
       - name: Build
+        shell: bash
         run: |
           if [ "${{ matrix.profile }}" = "release" ]; then
             cargo build --locked --release -p darner --target ${{ matrix.target }}
