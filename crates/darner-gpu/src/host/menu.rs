@@ -175,6 +175,12 @@ const ABOUT_FRAMEGEN_RESTART: [&str; 3] = [
     "menu.help.framegen_restart.3",
 ];
 const FRAMEGEN: &str = "DARNER_MENU_FRAMEGEN";
+const REFLEX: &str = "DARNER_REFLEX";
+const ABOUT_REFLEX_RESTART: [&str; 3] = [
+    "menu.help.reflex_restart.1",
+    "menu.help.reflex_restart.2",
+    "menu.help.reflex_restart.3",
+];
 /// The console, and the picture row of each: only the one of the console picked is shown.
 const CONSOLE: &str = "DARNER_MENU_CONSOLE";
 const X_RES: &str = "DARNER_MENU_RES";
@@ -203,7 +209,7 @@ const PRELOAD_JOBS: &str = "DARNER_PRELOAD_JOBS";
 /// The page a row is on (PRESETS and PAGE are on every page).
 fn page_of(var: &str) -> &'static str {
     match var {
-        X_RES | S_RES | S_OUT | CONSOLE | DLSS | RT | ADAPTER | "DARNER_DLSS_PRESET" | SHARPEN | SHARPENER | MIP_BIAS | "DARNER_MENU_FPS" => "picture",
+        X_RES | S_RES | S_OUT | CONSOLE | DLSS | RT | REFLEX | ADAPTER | "DARNER_DLSS_PRESET" | SHARPEN | SHARPENER | MIP_BIAS | "DARNER_MENU_FPS" => "picture",
         "DARNER_AMBIENT" | "DARNER_SHADOW_LIFT" | "DARNER_PROBE_NEUTRAL" | "DARNER_AMBIENT_SPECULAR"
         | "DARNER_AMBIENT_AIR" | "DARNER_WATER_LIGHT" | "DARNER_LEAVE_OUT" | "DARNER_PAINTED_EVERY" => "lighting",
         "DARNER_INPLACE_VIEW" | "DARNER_VRAM_BUDGET_MB" | "DARNER_SOFT_VIEWS" | "DARNER_TEXTURE_NO_WAIT"
@@ -524,6 +530,7 @@ const ITEMS: &[Item] = &[
     Item { var: MFG, label: "menu.setting.mfg_unlocker", values: UNSET_ON, live: false },
     Item { var: FORCE_MFG, label: "menu.setting.force_mfg_rtx40", values: UNSET_ON, live: false },
     Item { var: "DARNER_MENU_FPS", label: "menu.setting.frame_rate_cap", values: &[("1000", "menu.value.none"), ("120", "120"), ("60", "60"), ("30", "menu.option.frame_rate_cap.30")], live: false },
+    Item { var: REFLEX, label: "menu.setting.reflex", values: &[("", "menu.value.off"), ("on", "menu.value.on"), ("boost", "menu.option.reflex.boost")], live: false },
     Item { var: "DARNER_FPS_LINE", label: "menu.setting.fps_hud", values: &[("1", "menu.value.on"), ("0", "menu.value.off")], live: true },
     Item { var: HUD_SIDE, label: "menu.setting.hud_position", values: &[("left", "menu.option.hud_position.left"), ("right", "menu.option.hud_position.right"), ("bottom-left", "menu.option.hud_position.bottom_left"), ("bottom-right", "menu.option.hud_position.bottom_right")], live: true },
     Item { var: LANGUAGE, label: "menu.setting.interface_language", values: &[("auto", "menu.language.system")], live: false },
@@ -746,6 +753,11 @@ fn about_item(var: &str) -> [&'static str; 3] {
             "menu.setting.frame_rate_cap.help.1",
             "menu.setting.frame_rate_cap.help.2",
             "menu.setting.frame_rate_cap.help.3",
+        ],
+        REFLEX => [
+            "menu.setting.reflex.help.1",
+            "menu.setting.reflex.help.2",
+            "menu.setting.reflex.help.3",
         ],
         "DARNER_FPS_LINE" => [
             "menu.setting.fps_hud.help.1",
@@ -1364,7 +1376,9 @@ fn new_console(command_line: &str, cwd: Option<&std::ffi::OsStr>) -> std::io::Re
 /// Whether a change of `item` shows at once. Frame generation does when this run started with
 /// it ready (the launcher asks for that whenever Streamline is there).
 fn live(item: &Item) -> bool {
-    item.live || (item.var == "DARNER_MENU_FRAMEGEN" && crate::streamline::framegen_live())
+    item.live
+        || (item.var == "DARNER_MENU_FRAMEGEN" && crate::streamline::framegen_live())
+        || (item.var == REFLEX && crate::streamline::reflex_ready())
 }
 
 /// Whether the frame-rate line is shown at the top while the menu is closed
@@ -1859,7 +1873,7 @@ fn value_colour(var: &str, shown: &str) -> Rgb {
         return theme::PINK;
     }
     match shown {
-        "menu.value.on" | "menu.value.shown" | "2X" | "3X" | "4X" | "5X" | "menu.option.frame_generation.6" => theme::MINT,
+        "menu.value.on" | "menu.value.shown" | "menu.option.reflex.boost" | "2X" | "3X" | "4X" | "5X" | "menu.option.frame_generation.6" => theme::MINT,
         "menu.value.off" | "menu.value.hidden" | "menu.value.none" | "menu.option.gray_shadow_lift.0"
         | "menu.option.stats_transparency.default" | "menu.value.stage_off" | "menu.option.join_parts.default" | "menu.value.not_set" => theme::MUTED,
         _ if matches!(var, PRESET | DLSS | X_RES | S_RES | CONSOLE | BINDS) => theme::CYAN,
@@ -2410,6 +2424,12 @@ impl Menu {
                             }
                         },
                     )
+                } else if i.var == REFLEX {
+                    match crate::streamline::ReflexMode::from_env_value(&v) {
+                        crate::streamline::ReflexMode::Off => String::new(),
+                        crate::streamline::ReflexMode::On => "on".to_owned(),
+                        crate::streamline::ReflexMode::Boost => "boost".to_owned(),
+                    }
                 } else if i.var == "DARNER_VEHICLE_AUTO_CENTER" && v != "1" {
                     String::new()
                 } else if i.var == HOME_ROW || i.var == CACHE_ROW {
@@ -2691,6 +2711,15 @@ impl Menu {
             && !matches!(self.values[self.at].as_str(), "" | "0")
         {
             (ABOUT_FRAMEGEN_RESTART, theme::AMBER)
+        } else if ITEMS.get(self.at).is_some_and(|i| i.var == REFLEX)
+            && !matches!(self.values[self.at].as_str(), "" | "off")
+            && !streamline_configured
+        {
+            (ABOUT_NO_DLSS, theme::AMBER)
+        } else if ITEMS.get(self.at).is_some_and(|i| i.var == REFLEX && !live(i))
+            && !matches!(self.values[self.at].as_str(), "" | "off")
+        {
+            (ABOUT_REFLEX_RESTART, theme::AMBER)
         } else if self.at == ITEMS.len() + SAVE_RESTART {
             (ABOUT_SAVE_RESTART, theme::PINK)
         } else if self.at == ITEMS.len() + SAVE_NEXT {
@@ -2807,6 +2836,9 @@ impl Menu {
         if item.var == FRAMEGEN && !live(item) && !matches!(self.values[i].as_str(), "" | "0") {
             "menu.notice.frame_generation_restart_required".clone_into(&mut self.note);
         }
+        if item.var == REFLEX && !live(item) && !matches!(self.values[i].as_str(), "" | "off") {
+            "menu.notice.reflex_restart_required".clone_into(&mut self.note);
+        }
         if item.var == S_OUT && self.values[i] == "4k" {
             S_OUT_4K_NOTE.clone_into(&mut self.note);
         }
@@ -2903,6 +2935,7 @@ impl Menu {
         match var {
             // Off (0) or the frames shown for each one rendered, from the next present on.
             "DARNER_MENU_FRAMEGEN" => crate::streamline::set_framegen(value.parse().unwrap_or(0)),
+            REFLEX => crate::streamline::set_reflex_mode(value),
             "DARNER_FPS_LINE" => fps_line_on().store(value != "0", Ordering::Relaxed),
             HUD_SIDE => {
                 hud_right().store(hud_side_right(value), Ordering::Relaxed);
@@ -4167,7 +4200,7 @@ mod tests {
             assert!(!about[0].is_empty(), "{} ({}) says nothing", item.label, item.var);
             about.map(tr).iter().for_each(|l| fits(l));
         }
-        for about in [ABOUT_SAVE_RESTART, ABOUT_SAVE_NEXT, ABOUT_RESET, ABOUT_CLOSE, super::ABOUT_AUTO, super::ABOUT_AUTO_DONE] {
+        for about in [ABOUT_SAVE_RESTART, ABOUT_SAVE_NEXT, ABOUT_RESET, ABOUT_CLOSE, super::ABOUT_AUTO, super::ABOUT_AUTO_DONE, super::ABOUT_FRAMEGEN_RESTART, super::ABOUT_REFLEX_RESTART] {
             about.map(tr).iter().for_each(|l| fits(l));
         }
         for line in [super::AUTO_TITLE, super::AUTO_HELP, super::AUTO_HINT_PAD, super::AUTO_HELP_PAD, super::AUTO_UNDO, super::AUTO_SAME, "SAVED. SOME APPLY AFTER SAVE AND RESTART NOW", "YOU CHANGED 12 OF THE 12 AUTO-DETECT SETTINGS", "AUTO-DETECT HAS NOT SET THESE SETTINGS"] {
